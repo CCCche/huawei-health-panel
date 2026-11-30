@@ -6,13 +6,14 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal class KeyCache(context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "auto-key.bin"))
+internal class KeyCache(context: Context, fileName: String = DEFAULT_FILE_NAME) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, fileName))
 
     @Synchronized
     fun hasKey(): Boolean = file.baseFile.exists() && loadHex() != null
@@ -102,11 +103,20 @@ internal class KeyCache(context: Context) {
         }
     }
 
-    private companion object {
-        const val VERSION: Byte = 1
-        const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        const val KEY_ALIAS = "xyz.orachen.health.panel.dbkey"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val GCM_TAG_BITS = 128
+    companion object {
+        private const val VERSION: Byte = 1
+        private const val DEFAULT_FILE_NAME = "auto-key.bin"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "xyz.orachen.health.panel.dbkey"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+
+        fun forResearchDatabase(context: Context, name: String): KeyCache {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(name.toByteArray(Charsets.UTF_8))
+                .take(8)
+                .joinToString("") { "%02x".format(it) }
+            return KeyCache(context, "research-key-$digest.bin")
+        }
     }
 }

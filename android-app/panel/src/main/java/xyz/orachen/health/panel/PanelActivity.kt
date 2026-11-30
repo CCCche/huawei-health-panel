@@ -89,6 +89,10 @@ class PanelActivity : ComponentActivity() {
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri -> finishPanelExport(uri) }
 
+    private val zipExporter = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri -> finishPanelExport(uri) }
+
     private val keyExporter = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri -> finishPanelExport(uri) }
@@ -120,8 +124,9 @@ class PanelActivity : ComponentActivity() {
         if (uri == null || selection == null) return
         notifyUser("正在准备导出…")
         PanelSyncManager.queueFileOperation {
-            val saved = runCatching { selection.write(applicationContext, uri) }.isSuccess
-            notifyUser(if (saved) "已保存导出文件" else "导出失败，请检查数据、Root 权限和存储空间")
+            val saved = runCatching { selection.write(applicationContext, uri) }
+            notifyUser(if (saved.isSuccess) saved.getOrNull() ?: "已保存导出文件"
+                else (saved.exceptionOrNull() as? SyncError)?.message ?: "导出失败，请检查数据、Root 权限和存储空间")
         }
     }
 
@@ -340,7 +345,7 @@ class PanelActivity : ComponentActivity() {
     private inner class PanelNativeBridge {
         @JavascriptInterface
         fun exportEcg(id: String, format: String, image: String) {
-            val recordId = id.toLongOrNull()?.takeIf { it > 0 } ?: return
+            val recordId = id.toLongOrNull()?.takeIf { it != 0L } ?: return
             if (format !in setOf("PNG", "PDF", "CSV") || image.length > 6_000_000) return
             runOnUiThread {
                 if (isDestroyed || isFinishing || pendingEcgExportFile != null) return@runOnUiThread
@@ -481,6 +486,12 @@ class PanelActivity : ComponentActivity() {
                 }
                 PanelSyncManager.currentState(applicationContext)
             }
+            "/api/v1/local/clear-research-archive" -> {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing && !inProgress) confirmResearchArchiveClear()
+                }
+                PanelSyncManager.currentState(applicationContext)
+            }
             "/api/v1/local/clear" -> {
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) confirmAndClear()
@@ -571,7 +582,11 @@ class PanelActivity : ComponentActivity() {
         if (pendingPanelExport != null) return
         pendingPanelExport = selection
         PanelSyncManager.suppressNextAutoSync()
-        val launcher = if (selection == PanelExport.KEY) keyExporter else databaseExporter
+        val launcher = when (selection) {
+            PanelExport.KEY -> keyExporter
+            PanelExport.DECRYPTED -> zipExporter
+            else -> databaseExporter
+        }
         launcher.launch(selection.filename())
     }
 
@@ -688,14 +703,149 @@ class PanelActivity : ComponentActivity() {
             val plain = runCatching { open(uri).use { input ->
                 val header = ByteArray(16)
                 if (readBlock(input, header) != header.size) throw ImportError("数据库文件不完整")
-                DatabaseDecryptor.isPlain(header)
+                when {
+                    header[0] == 0x50.toByte() && header[1] == 0x4b.toByte() &&
+                        header[2] == 3.toByte() && header[3] == 4.toByte() -> "zip"
+                    DatabaseDecryptor.isPlain(header) -> "sqlite"
+                    else -> "encrypted"
+                }
             } }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 inProgress = false
-                plain.onSuccess { if (it) importSnapshot(uri, null) else promptForKey(uri) }
+                plain.onSuccess { format ->
+                    when (format) {
+                        "zip" -> prepareResearchArchive(uri)
+                        "sqlite" -> importSnapshot(uri, null)
+                        else -> promptForKey(uri)
+                    }
+                }
                     .onFailure { notifyUser(it.message ?: "无法读取选中的文件") }
             }
+        }
+    }
+
+    private fun prepareResearchArchive(uri: Uri) {
+        inProgress = true
+        progressDialog = AlertDialog.Builder(this).setMessage("正在检查研究数据库…")
+            .setCancelable(false).show()
+        worker.execute {
+            val directory = runCatching {
+                java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "research-zip-").toFile()
+            }
+            val prepared = directory.mapCatching { folder ->
+                val zip = File(folder, "source.zip")
+                open(uri).use { input ->
+                    zip.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > 1024L * 1024 * 1024) throw ImportError("ZIP 文件超过 1 GB")
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                val stage = File(folder, "prepared.sqlite")
+                val offset = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+                val result = panelPython(applicationContext).callAttr(
+                    "prepare_research_archive", zip.path, stage.path, offset,
+                )
+                zip.delete()
+                stage to JSONObject(result.toString())
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    directory.getOrNull()?.deleteRecursively()
+                    return@runOnUiThread
+                }
+                progressDialog?.dismiss()
+                progressDialog = null
+                prepared.onSuccess { (stage, report) ->
+                    val counts = report.getJSONObject("counts")
+                    val labels = mapOf(
+                        "research_heart" to "心脏健康与心电图", "research_breath" to "呼吸健康",
+                        "research_sleep" to "睡眠呼吸暂停", "research_vascular" to "血管健康",
+                        "research_plateau" to "高原血氧", "research_pressure" to "血压研究",
+                    )
+                    val message = buildString {
+                        for ((metric, label) in labels) {
+                            val fields = counts.optJSONObject(metric) ?: continue
+                            appendLine("$label · ${fields.keys().asSequence().sumOf { fields.getInt(it) }} 条")
+                        }
+                        val skipped = report.optJSONArray("skipped")
+                        if (skipped != null && skipped.length() > 0) {
+                            appendLine("已跳过")
+                            for (index in 0 until skipped.length()) appendLine(skipped.getString(index))
+                        }
+                    }
+                    val dialog = AlertDialog.Builder(this).setTitle("合入异机研究记录？")
+                        .setMessage(message).setNegativeButton("取消", null)
+                        .setPositiveButton("导入", null).create()
+                    var commit = false
+                    dialog.setOnShowListener {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            commit = true
+                            dialog.dismiss()
+                            commitResearchArchive(stage)
+                        }
+                    }
+                    dialog.setOnDismissListener {
+                        if (!commit) {
+                            stage.parentFile?.deleteRecursively()
+                            inProgress = false
+                        }
+                    }
+                    dialog.show()
+                }.onFailure {
+                    directory.getOrNull()?.deleteRecursively()
+                    inProgress = false
+                    android.util.Log.w("PanelImport", "Research archive validation failed", it)
+                    notifyUser("无法导入研究 ZIP，请检查文件是否完整且包含已解密的研究记录")
+                }
+            }
+        }
+    }
+
+    private fun commitResearchArchive(stage: File) {
+        progressDialog = AlertDialog.Builder(this).setMessage("正在合入研究记录…")
+            .setCancelable(false).show()
+        worker.execute {
+            val result = runCatching {
+                panelPython(applicationContext).callAttr("commit_research_archive", database.path, stage.path)
+            }
+            stage.parentFile?.deleteRecursively()
+            finishResearchArchiveChange(result, "已导入异机研究记录")
+        }
+    }
+
+    private fun confirmResearchArchiveClear() {
+        AlertDialog.Builder(this).setTitle("清除异机研究记录？")
+            .setMessage("将清除从已解密 ZIP 导入的研究记录和心电图。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清除") { _, _ ->
+                if (inProgress) return@setPositiveButton
+                inProgress = true
+                worker.execute {
+                    val result = runCatching {
+                        panelPython(applicationContext).callAttr("clear_research_archive", database.path)
+                    }
+                    finishResearchArchiveChange(result, "已清除异机研究记录")
+                }
+            }.show()
+    }
+
+    private fun finishResearchArchiveChange(result: Result<*>, message: String) {
+        if (result.isSuccess) PanelSyncManager.notifyExternalUpdate(applicationContext, message)
+        runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            inProgress = false
+            progressDialog?.dismiss()
+            progressDialog = null
+            result.onFailure { android.util.Log.w("PanelImport", "Research archive update failed", it) }
+            notifyUser(if (result.isSuccess) message else "无法更新异机研究记录")
         }
     }
 

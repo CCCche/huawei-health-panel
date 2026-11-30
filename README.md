@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求"><img src="https://img.shields.io/badge/Root-Required-red.svg" alt="Root Required" /></a>
-    <a href="https://github.com/CCCche/huawei-health-panel/releases/tag/v1.0.9"><img src="https://img.shields.io/badge/Release-v1.0.9-orange.svg" alt="Release v1.0.9" /></a>
+    <a href="https://github.com/CCCche/huawei-health-panel/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-v1.1.0-orange.svg" alt="Release v1.1.0" /></a>
   </p>
 </div>
 
@@ -54,7 +54,7 @@
 
 ### 3. 配套独立解密工具与工程模块
 - [`decrypt_db.py`](decrypt_db.py)：独立 Python CLI 工具，支持通过 OpenSSL `libcrypto`（`ctypes`）离线解密华为运动健康 `hihealth_003.db`（SQLCipher 4：`PBKDF2-HMAC-SHA512`、`page_size=4096`、`reserve=80`），并可选 `--recover-key` 与 `--verify-all-hmac`。
-- [`android-app/panel`](android-app/panel)：核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP Server），`v1.0.9`（`versionCode = 31`）。
+- [`android-app/panel`](android-app/panel)：核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP Server），`v1.1.0`（`versionCode = 62`）。
 - [`android-app/offline`](android-app/offline)：轻量原生离线壳模块（Jetpack Compose + COUI-Kit + C 原生密钥恢复助推器）。
 - [`android-app/app`](android-app/app)：早期示例容器模块（已脱敏，域名与路径均为示例占位）。
 
@@ -106,10 +106,10 @@
 ## 快速开始
 
 ### 方式一：直接安装 Release APK（推荐）
-1. 前往 [Releases v1.0.9](https://github.com/CCCche/huawei-health-panel/releases/tag/v1.0.9) 下载 `health-panel-v1.0.9-vc31.apk`。
+1. 下载 [Health Panel v1.1.0 预发行 APK](https://github.com/CCCche/huawei-health-panel/releases/download/v1.1.0/health-panel-v1.1.0-vc62.apk)。
 2. 在手机安装后打开 **Health Panel**：
    - 若设备已 Root 且安装有华为运动健康，点击同步即可自动定位/恢复密钥并解密导入 `hihealth_003.db`；
-   - 或手动选择本地数据库副本进行导入分析。
+   - 或在「更多」中手动导入本地数据库副本或已解密的全量导出 ZIP。
 3. 如需接入 AI 客户端，可在面板内开启 **MCP Server**：
    - Endpoint：`http://127.0.0.1:18765/mcp`
    - Header：`Authorization: Bearer <面板生成的Token>`
@@ -138,6 +138,19 @@ python3 decrypt_db.py \
   --dst /path/to/hihealth_plain.sqlite \
   --recover-key
 ```
+
+### 华为创新研究全量解密
+
+在已启动华为创新研究及相关插件的 Android Root 环境中，准备同一安装的 `base.apk` 和应用私有 `databases` 目录快照，保留目录中的所有文件及其原始文件名。然后运行：
+
+```bash
+python3 decrypt_db.py \
+  --research-dir /path/to/research-snapshot/databases \
+  --research-apk /path/to/research-snapshot/base.apk \
+  --dst /path/to/new-research-export
+```
+
+输出目录包含快照中的全部数据库，保留原始文件名和所有表。脚本从主进程或插件进程逐库验证密钥，对加密库进行逐页 HMAC 校验，并对所有输出执行 SQLite 完整性检查。若库未打开、快照有未合并的加密日志或完整性检查失败，脚本会列出该库并返回非零状态。
 
 ---
 
@@ -189,6 +202,13 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.1.0`（`versionCode = 62`，预发行）
+
+- 新增华为创新研究分类，支持查看心脏、血管、呼吸、睡眠呼吸暂停、高原血氧和血压相关数据。
+- 重构血管和呼吸研究面板，共用周期切换、日期导航和玻璃详情弹窗。血管页新增同龄 PWV 参考曲线，呼吸页展示已确认的肺功能结论和夜间测量。
+- 支持导入已解密全量 ZIP。睡眠呼吸暂停优先使用有效的创新研究记录，必要时回退到华为运动健康记录。
+- 修复心电图序列读取、前台同步和已打开详情的刷新，增加部分研究库暂不可读的提示。
 
 ### `v1.0.9`（`versionCode = 31`）
 

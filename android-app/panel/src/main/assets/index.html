@@ -45,7 +45,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=93">
+  <link rel="stylesheet" href="/static/style.css?v=98">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
 <body>
@@ -353,6 +353,18 @@
         <div id="browse-categories" class="card grouped-card"></div>
 
         <div class="section-head">
+          <h2 id="browse-research-title">华为创新研究</h2>
+        </div>
+        <section class="card grouped-card" aria-labelledby="browse-research-title">
+          <button type="button" class="grouped-row" data-metric="research_heart"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="heart_rate" aria-hidden="true" style="color:var(--apple-red);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">心脏健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_vascular"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-blue);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血管健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_breath"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-teal);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">呼吸健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_sleep"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="sleep" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">睡眠呼吸暂停研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_plateau"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">高原血氧研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_pressure"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血压相关研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+        </section>
+
+        <div class="section-head">
           <h2>单日全景快照</h2>
         </div>
         <div class="day-controls">
@@ -454,7 +466,8 @@
             <div id="sys-status-box" class="kv-list"></div>
           </div>
 
-          <button id="more-logout-btn" class="local-action-full" type="button">手动导入本地数据库</button>
+          <button id="more-logout-btn" class="local-action-full" type="button">手动导入数据库或已解密 ZIP</button>
+          <button id="clear-research-archive-btn" class="local-action-full" type="button">清除异机导入的研究记录</button>
           <button id="more-clear-btn" class="ios-btn-danger" type="button">清除本地数据与缓存密钥</button>
         </div>
       </section>
@@ -569,6 +582,35 @@
   <div class="glass-modal-backdrop" aria-hidden="true"></div>
 
   <!-- 训练指数说明液态玻璃悬浮窗 -->
+  <dialog id="heart-detection-dialog" class="glass-modal-dialog training-info-dialog" aria-labelledby="heart-detection-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <h2 id="heart-detection-title" class="glass-modal-title">结果详情</h2>
+        <button id="heart-detection-close" class="glass-modal-close-btn" type="button">完成</button>
+      </div>
+      <div id="heart-detection-body" class="training-info-scroll"></div>
+    </div>
+  </dialog>
+  <dialog id="vascular-history-dialog" class="glass-modal-dialog training-info-dialog vascular-history-dialog" aria-labelledby="vascular-history-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <h2 id="vascular-history-title" class="glass-modal-title">测量详情</h2>
+        <button id="vascular-history-close" class="glass-modal-close-btn" type="button">完成</button>
+      </div>
+      <div id="vascular-history-body" class="training-info-scroll"></div>
+    </div>
+  </dialog>
+  <div class="glass-modal-backdrop" aria-hidden="true"></div>
+  <dialog id="respiratory-history-dialog" class="glass-modal-dialog training-info-dialog vascular-history-dialog" aria-labelledby="respiratory-history-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <h2 id="respiratory-history-title" class="glass-modal-title">测量统计</h2>
+        <button class="glass-modal-close-btn" type="button">完成</button>
+      </div>
+      <div id="respiratory-history-body" class="training-info-scroll"></div>
+    </div>
+  </dialog>
+  <div class="glass-modal-backdrop" aria-hidden="true"></div>
   <dialog id="training-info-dialog" class="glass-modal-dialog training-info-dialog" aria-labelledby="training-info-title">
     <div class="glass-modal-surface">
       <div class="glass-modal-header">
@@ -587,6 +629,6 @@
 
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
-  <script src="/static/app.js?v=98"></script>
+  <script src="/static/app.js?v=119"></script>
 </body>
 </html>

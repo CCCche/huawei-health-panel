@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS devices (
     firmware_version TEXT
 );
 
+CREATE TABLE IF NOT EXISTS sleep_apnea_results (
+    start_ms INTEGER PRIMARY KEY,
+    end_ms INTEGER NOT NULL,
+    risk_code INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ecg_records (
     start_ms INTEGER PRIMARY KEY,
     end_ms INTEGER NOT NULL,

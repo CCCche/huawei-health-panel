@@ -885,3 +885,53 @@ def extract_daily_summary(
     return rows_out
 
 
+
+
+def extract_ecg(con: sqlite3.Connection, tz: datetime.timezone, now_ms: int):
+    """Read full Huawei ECG sequences. simple_data holds only a thumbnail."""
+    from ecg import MAX_SAMPLES, encode_waveform
+    import io
+    import json
+
+    rows = []
+    for start, end, raw, metadata in con.execute("""
+        SELECT start_time, end_time, data, meta_data
+        FROM sample_sequence
+        WHERE type_id = 700009 AND merged = 0 AND start_time > 0
+        ORDER BY modified_time, start_time
+    """):
+        try:
+            meta = json.loads(metadata or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        signal = None
+        duration = (end - start) / 1000 if end and end > start else None
+        try:
+            encoded = raw.encode("latin-1") if isinstance(raw, str) else raw
+            with gzip.GzipFile(fileobj=io.BytesIO(encoded or b"")) as stream:
+                decoded = stream.read(3_000_001)
+            if len(decoded) > 3_000_000:
+                raise ValueError("ECG payload too large")
+            samples = json.loads(decoded)
+            if (not isinstance(samples, list) or not 1 <= len(samples) <= MAX_SAMPLES
+                    or len(samples) * 4 != meta.get("ecgDataLength")
+                    or duration is None or abs(len(samples) / 500 - duration) > 1):
+                raise ValueError("Unrecognized Huawei ECG format")
+            signal = encode_waveform([sample / 1_000_000 for sample in samples])
+            duration = len(samples) / 500
+        except (OSError, EOFError, ValueError, TypeError, OverflowError):
+            pass
+        code = meta.get("ecgArrhyType")
+        device = meta.get("dataSources")
+        rows.append({
+            "start_ms": start, "end_ms": end or start, "date": ms_to_date(start, tz),
+            "start_iso": ms_to_iso(start, tz), "classification": "华为心电图记录",
+            "classification_code": code if type(code) is int else None,
+            "avg_hr": _clean_float(meta.get("averageHeartRate"), 1, 300),
+            "sample_rate_hz": 500 if signal else None, "duration_s": duration,
+            "device_name": device if isinstance(device, str) else None,
+            "waveform_gz": signal, "updated_at_ms": now_ms,
+        })
+    return rows

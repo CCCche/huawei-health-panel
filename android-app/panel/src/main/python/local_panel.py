@@ -3,6 +3,7 @@
 from contextlib import closing
 import datetime as dt
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -15,9 +16,14 @@ from dashboard_api import (
     get_workout_detail_full, get_workouts_list,
 )
 from db import open_health_db, upsert_batch
+from research import extract_sleep_apnea, get_research, update_summary
 from ecg import get_record, list_records
+from research_archive import archive_path, commit_archive, prepare_archive
+from research_records import VASCULAR
+import vascular_research as vascular
+import respiratory_research as respiratory
 from health_import import (
-    extract_daily_summary, extract_devices, extract_sleep_sessions, extract_vitals, extract_workouts,
+    extract_daily_summary, extract_devices, extract_ecg, extract_sleep_sessions, extract_vitals, extract_workouts,
 )
 
 # _import_lock serializes background import_snapshot / clear_database calls;
@@ -30,7 +36,7 @@ _optional_tables = {
     "hihealth_stat_day": "date stat_type value modified_time _id",
     "sample_sequence": "start_time end_time type_id sub_type_id meta_data data modified_time merged",
     "sample_session_core": "start_time end_time type_id merged",
-    "sample_point_health": "type_id start_time value merged modified_time",
+    "sample_point_health": "type_id start_time end_time value merged modified_time",
     "sample_point_health_stress": "type_id start_time value merged modified_time",
     "sample_point": "type_id start_time value merged",
 }
@@ -175,7 +181,13 @@ def import_snapshot(
                             "sync_meta": meta,
                         })
                         vitals = extract_vitals(source_db, timezone, now_ms, min_mod_ms, hourly_start_ms)
-                        upsert_batch(target, {"vitals_points": vitals})
+                        upsert_batch(target, {"vitals_points": vitals,
+                                              "ecg_records": extract_ecg(source_db, timezone, now_ms)})
+                        with target:
+                            target.executemany("""
+                                INSERT OR REPLACE INTO sleep_apnea_results(start_ms, end_ms, risk_code)
+                                VALUES (?, ?, ?)
+                            """, extract_sleep_apnea(source_db))
                         temperature_days = sorted({point["date"] for point in vitals
                                                    if point["metric"] == "body_temperature"})
                         temperature_summary = []
@@ -209,7 +221,75 @@ def import_snapshot(
 def clear_database(database_path):
     with _import_lock:
         with _db_lock:
-            _remove_database(Path(database_path))
+            database = Path(database_path)
+            _remove_database(database)
+            _remove_database(archive_path(database))
+            _remove_database(database.with_name(vascular.LOCAL_NAME))
+            database.with_name("research-summary.json").unlink(missing_ok=True)
+            database.with_name("respiratory-refresh.json").unlink(missing_ok=True)
+            respiratory.invalidate(database)
+
+
+def update_research_summary(source, output, plugin_state="absent", main_state="absent"):
+    from time import time
+    import tempfile
+    changed = False
+    states = {"plugin": plugin_state, "main": main_state}
+    with _import_lock, _db_lock:
+        try:
+            changed = update_summary(source, output, respiratory_state=states) if source else False
+        except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+            logging.warning("Research summary: %s", type(exc).__name__)
+        health = Path(output).with_name("respiratory-refresh.json")
+        try:
+            previous = json.loads(health.read_text()) if health.is_file() else {}
+        except (OSError, ValueError):
+            previous = {}
+        state = {
+            key: {"state": value, "last_success_ms": int(time() * 1000) if value == "ok" else
+                  previous.get(key, {}).get("last_success_ms")}
+            for key, value in states.items()
+        }
+        if state != previous:
+            with tempfile.NamedTemporaryFile(dir=health.parent, delete=False, mode="w", encoding="utf-8") as out:
+                staging = Path(out.name)
+                try:
+                    json.dump(state, out)
+                    out.close()
+                    staging.replace(health)
+                finally:
+                    staging.unlink(missing_ok=True)
+            changed = changed or any(previous.get(key, {}).get("state") != value["state"] for key, value in state.items())
+        path = Path(source) / VASCULAR
+        if path.is_file():
+            try:
+                changed = vascular.refresh(path, Path(output).with_name(vascular.LOCAL_NAME)) or changed
+            except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+                logging.warning("Vascular index: %s", type(exc).__name__)
+    return changed
+
+
+def prepare_research_archive(path, prepared, offset):
+    return prepare_archive(path, prepared, offset)
+
+
+def commit_research_archive(database, prepared):
+    with _import_lock, _db_lock:
+        commit_archive(database, prepared)
+        respiratory.invalidate(database, imported_only=True)
+
+
+def clear_research_archive(database):
+    with _import_lock, _db_lock:
+        _remove_database(archive_path(database))
+        respiratory.invalidate(database, imported_only=True)
+
+
+def _ecg_record(database, record_id):
+    if record_id < 0:
+        return {**get_record(archive_path(database), -record_id),
+                "start_ms": -record_id, "archive_id": record_id}
+    return get_record(database, record_id)
 
 
 def _finalize(connection):
@@ -234,13 +314,21 @@ def request(database, path, query):
         return args.get(key, [default])[0]
 
     try:
+        if path == "/api/v1/dashboard/research" and arg("type") == respiratory.METRIC and arg("view") == "respiratory-v2":
+            status, payload = respiratory.request(database, archive_path(database), arg, _db_lock)
+            return _reply(status, payload)
         with _db_lock:
+            if path == "/api/v1/dashboard/research":
+                if arg("view") == "vascular-v2" and arg("type") == vascular.METRIC:
+                    status, result = vascular.request(database, archive_path(database), arg)
+                    return _reply(status, result)
+                return _reply(200, get_research(database, arg("type"), arg("section"), max(0, int(arg("offset", "0")))))
             if path == "/api/v1/dashboard/overview":
                 return _reply(200, get_overview(database, int(arg("days", "30"))))
             if path == "/api/v1/dashboard/insights":
                 return _reply(200, get_pro_insights(database))
             if path == "/api/v1/dashboard/ecg.csv":
-                record = get_record(database, int(arg("id", "0")))
+                record = _ecg_record(database, int(arg("id", "0")))
                 hz = record["sample_rate_hz"]
                 samples = record["waveform_mv"]
                 if not samples or not hz:
@@ -251,7 +339,7 @@ def request(database, path, query):
             if path == "/api/v1/dashboard/ecg":
                 record_id = arg("id")
                 if record_id is not None:
-                    return _reply(200, get_record(database, int(record_id)))
+                    return _reply(200, _ecg_record(database, int(record_id)))
                 return _reply(200, list_records(database, include_preview=True))
             if path == "/api/v1/dashboard/metric":
                 metric = arg("type", "")
@@ -298,3 +386,25 @@ def mcp_read(database, tool, arguments):
     with _db_lock:
         return json.dumps(read(database, tool, json.loads(arguments)), ensure_ascii=False,
                           separators=(",", ":"), allow_nan=False)
+
+
+def research_cipher_apk_range(apk):
+    import struct
+    import zipfile
+
+    with zipfile.ZipFile(apk) as archive, open(apk, "rb") as stream:
+        entry = archive.getinfo("lib/arm64-v8a/libsqlcipher.so")
+        if entry.compress_type != zipfile.ZIP_STORED:
+            return ""
+        stream.seek(entry.header_offset + 26)
+        name_size, extra_size = struct.unpack("<HH", stream.read(4))
+        return f"{entry.header_offset + 30 + name_size + extra_size} {entry.file_size}"
+
+
+def merge_plain_research_snapshot(source, target):
+    with open(source, "rb") as stream:
+        if stream.read(16) != b"SQLite format 3\x00":
+            raise ValueError("加密库存在未合并日志")
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+    verify_exported_sqlite(target)

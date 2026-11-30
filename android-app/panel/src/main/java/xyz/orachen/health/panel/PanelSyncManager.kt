@@ -23,7 +23,8 @@ internal object PanelSyncManager {
     private const val PREFS_NAME = "panel_prefs"
     private const val KEY_AUTO_SYNC = "auto_sync_on_open"
     private const val KEY_SOURCE_SIG = "source_db_signature"
-    private const val AUTO_SYNC_COOLDOWN_MS = 15_000L
+    private const val KEY_IMPORT_SCHEMA = "source_import_schema"
+    private const val IMPORT_SCHEMA = 1
 
     enum class SyncTrigger { AUTO, PULL, MANUAL }
 
@@ -61,8 +62,6 @@ internal object PanelSyncManager {
     fun queueFileOperation(operation: () -> Unit) = syncExecutor.execute(operation)
 
     private var initialized = false
-    private var hasAutoSyncedOnce = false
-    private var lastAutoSyncAttemptMs = 0L
     private var suppressNextAutoSync = false
     private var listener: ((SyncState) -> Unit)? = null
     @Volatile
@@ -97,15 +96,11 @@ internal object PanelSyncManager {
     }
 
     @Synchronized
-    fun resetAutoSyncCooldown() {
-        lastAutoSyncAttemptMs = 0L
-    }
-
-    @Synchronized
     fun clearSourceDbSignature(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_SOURCE_SIG)
+            .remove(KEY_IMPORT_SCHEMA)
             .apply()
     }
 
@@ -155,12 +150,7 @@ internal object PanelSyncManager {
         val cur = currentState(appContext)
         if (!cur.autoSyncOnOpen || cur.busy) return
 
-        val now = System.currentTimeMillis()
-        if (!hasAutoSyncedOnce || cur.needsHuaweiHealth || (now - lastAutoSyncAttemptMs >= AUTO_SYNC_COOLDOWN_MS)) {
-            hasAutoSyncedOnce = true
-            lastAutoSyncAttemptMs = now
-            startSync(appContext, forceRecoverKey = false, trigger = SyncTrigger.AUTO)
-        }
+        startSync(appContext, forceRecoverKey = false, trigger = SyncTrigger.AUTO)
     }
 
     @Synchronized
@@ -172,8 +162,6 @@ internal object PanelSyncManager {
         val appContext = context.applicationContext
         val cur = currentState(appContext)
         if (cur.busy) return cur
-        lastAutoSyncAttemptMs = System.currentTimeMillis()
-        hasAutoSyncedOnce = true
 
         val initialMsg = when (trigger) {
             SyncTrigger.AUTO -> "正在检查华为运动健康数据更新…"
@@ -207,6 +195,9 @@ internal object PanelSyncManager {
             val database = File(appContext.noBackupFilesDir, "panel.sqlite")
             runCatching { panelPython(appContext).callAttr("clear_database", database.path) }
             KeyCache(appContext).clear()
+            appContext.noBackupFilesDir.listFiles()?.filter {
+                it.name.startsWith("research-key-") && it.name.endsWith(".bin")
+            }?.forEach(File::delete)
             clearSourceDbSignature(appContext)
             cleanupTempFiles(appContext)
             val next = synchronized(this) {
@@ -230,7 +221,6 @@ internal object PanelSyncManager {
     }
 
     fun launchHuaweiHealth(context: Context): Boolean {
-        resetAutoSyncCooldown()
         val intent = context.packageManager.getLaunchIntentForPackage(HuaweiHealthSync.HUAWEI_HEALTH_PACKAGE)
             ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -262,10 +252,17 @@ internal object PanelSyncManager {
         val snapshotFile = File(context.noBackupFilesDir, "huawei-snapshot.db")
         val keyCache = KeyCache(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val ifChangedMeta = if (!forceRecoverKey && trigger != SyncTrigger.MANUAL && database.exists()) {
+        val ifChangedMeta = if (!forceRecoverKey && trigger != SyncTrigger.MANUAL && database.exists() &&
+            prefs.getInt(KEY_IMPORT_SCHEMA, 0) == IMPORT_SCHEMA) {
             prefs.getString(KEY_SOURCE_SIG, null)
         } else {
             null
+        }
+
+        fun refreshResearch(): PanelExport.Companion.ResearchRefresh {
+            publishProgress("正在检查华为创新研究…", "研究数据")
+            return runCatching { PanelExport.refreshResearchSummary(context) }
+                .getOrDefault(PanelExport.Companion.ResearchRefresh(false, 3))
         }
 
         var finalState: SyncState? = null
@@ -283,15 +280,30 @@ internal object PanelSyncManager {
                 )
 
                 if (snapResult.unchanged && database.exists()) {
-                    val unchangedMsg = if (trigger == SyncTrigger.PULL) "已是最新健康数据" else null
-                    val unchangedShort = if (trigger == SyncTrigger.PULL) "已是最新" else null
+                    val research = refreshResearch()
+                    val unchangedMsg = when {
+                        research.changed -> "华为创新研究数据已更新"
+                        research.missing > 0 -> "运动健康数据已是最新，${research.missing} 个研究数据源暂不可读"
+                        trigger == SyncTrigger.PULL -> "已是最新健康数据"
+                        else -> null
+                    }
+                    val unchangedShort = when {
+                        research.missing > 0 -> "部分研究库暂不可读"
+                        trigger == SyncTrigger.PULL && !research.changed -> "已是最新"
+                        else -> null
+                    }
                     finalState = currentState(context).copy(
                         busy = false,
                         message = unchangedMsg,
                         shortLabel = unchangedShort,
                         error = false,
                         needsHuaweiHealth = false,
-                        syncResult = "unchanged",
+                        revision = if (research.changed) state.revision + 1 else state.revision,
+                        syncResult = when {
+                            research.missing > 0 -> "partial"
+                            research.changed -> "updated"
+                            else -> "unchanged"
+                        },
                         syncTrigger = trigger.name.lowercase(),
                         eventSeq = state.eventSeq + 1,
                     )
@@ -353,9 +365,16 @@ internal object PanelSyncManager {
                     keyCache.saveHex(effectiveHex)
                 }
                 if (!snapResult.dbMeta.isNullOrBlank()) {
-                    prefs.edit().putString(KEY_SOURCE_SIG, snapResult.dbMeta).apply()
+                    prefs.edit().putString(KEY_SOURCE_SIG, snapResult.dbMeta)
+                        .putInt(KEY_IMPORT_SCHEMA, IMPORT_SCHEMA).apply()
                 }
 
+                val research = refreshResearch()
+                val researchStatus = when {
+                    research.missing > 0 -> "；${research.missing} 个研究数据源暂不可读"
+                    research.changed -> "；已更新华为创新研究"
+                    else -> ""
+                }
                 val dailyCount = resultJson.optInt("daily", 0)
                 val workoutCount = resultJson.optInt("workouts", 0)
                 val usedIncremental = resultJson.optBoolean("incremental", false)
@@ -371,13 +390,13 @@ internal object PanelSyncManager {
                 }
                 finalState = currentState(context).copy(
                     busy = false,
-                    message = "$prefix（$keyStatus）：$dailyCount 天记录，$workoutCount 项训练",
-                    shortLabel = null,
+                    message = "$prefix（$keyStatus）：$dailyCount 天记录，$workoutCount 项训练$researchStatus",
+                    shortLabel = if (research.missing > 0) "部分研究库暂不可读" else null,
                     error = false,
                     needsHuaweiHealth = false,
                     hasCachedKey = keyCache.hasKey(),
                     revision = state.revision + 1,
-                    syncResult = "updated",
+                    syncResult = if (research.missing > 0) "partial" else "updated",
                     syncTrigger = trigger.name.lowercase(),
                     eventSeq = state.eventSeq + 1,
                 )

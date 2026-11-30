@@ -112,6 +112,9 @@ internal object HelperProtocol {
         if (exitCode == 78) {
             throw SyncError("未找到内置密钥恢复组件，请重新安装本 APK$extra")
         }
+        if (exitCode == 79) {
+            throw SyncError("数据库正在写入中（存在未合并的 WAL/Journal 日志），请稍后重试$extra")
+        }
         throw SyncError("自动读取或解密失败（退出码 $exitCode$extra）")
     }
 
@@ -179,6 +182,10 @@ internal object HuaweiHealthSync {
         cachedKeyHex: String?,
         forceRecoverKey: Boolean,
         ifChangedMeta: String? = null,
+        sourcePath: String = HUAWEI_DB_PATH,
+        researchProcess: String? = null,
+        researchApkRange: String = "",
+        onDiagnostic: (String) -> Unit = {},
         onProgress: (String) -> Unit,
     ): SnapshotResult {
         val nativeDir = context.applicationInfo.nativeLibraryDir
@@ -197,10 +204,22 @@ internal object HuaweiHealthSync {
         } else {
             ""
         }
+        val source = HelperProtocol.shellQuote(sourcePath)
+        val researchFlags = researchProcess?.let {
+            val range = if (researchApkRange.matches(Regex("[0-9]+ [0-9]+")))
+                " --research-apk-range $researchApkRange" else ""
+            " --process ${HelperProtocol.shellQuote(it)}$range"
+        }.orEmpty()
+        val sidecarCheck = if (researchProcess != null)
+            "if [ -s ${source}-wal ] || [ -s ${source}-journal ]; then exit 79; fi" else ""
         val command = """if [ "$(id -u)" != 0 ]; then exit 77; fi
             |printf 'HEALTH_ROOT_OK\n'
             |if [ ! -x ${HelperProtocol.shellQuote(helper.absolutePath)} ]; then exit 78; fi
-            |exec ${HelperProtocol.shellQuote(helper.absolutePath)} ${HelperProtocol.shellQuote(HUAWEI_DB_PATH)} ${HelperProtocol.shellQuote(snapshotFile.absolutePath)}$forceFlag$ifChangedFlag""".trimMargin()
+            |$sidecarCheck
+            |${HelperProtocol.shellQuote(helper.absolutePath)} $source ${HelperProtocol.shellQuote(snapshotFile.absolutePath)}$forceFlag$ifChangedFlag$researchFlags
+            |status=$?
+            |$sidecarCheck
+            |exit ${'$'}status""".trimMargin()
 
         onProgress("正在请求 Root 权限并检查数据库…")
         val process = try {
@@ -238,32 +257,59 @@ internal object HuaweiHealthSync {
             }
         }
 
-        val lines = mutableListOf<String>()
-        process.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
-            seq.forEach { line ->
-                lines += line
-                when {
-                    line == "HEALTH_ROOT_OK" -> onProgress("已获取 Root 权限，正在检查数据库快照…")
-                    line.startsWith("STATUS:COPY_DONE:") -> onProgress("数据库快照已复制，正在校验密钥…")
-                    line == "STATUS:CACHED_KEY_INVALID" -> onProgress("缓存密钥已失效，正在从华为运动健康内存恢复…")
-                    line == "STATUS:RECOVERING_KEY" -> onProgress("正在从华为运动健康内存恢复密钥…")
+        val lines = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val stdoutDrain = Thread {
+            runCatching {
+                process.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
+                    seq.forEach { line ->
+                        lines += line
+                        when {
+                            line == "HEALTH_ROOT_OK" -> onProgress("已获取 Root 权限，正在检查数据库快照…")
+                            line.startsWith("STATUS:COPY_DONE:") -> onProgress("数据库快照已复制，正在校验密钥…")
+                            line == "STATUS:CACHED_KEY_INVALID" -> onProgress("缓存密钥已失效，正在重新取钥…")
+                            line == "STATUS:RECOVERING_KEY" -> onProgress("正在从应用进程内存恢复密钥…")
+                        }
+                    }
                 }
             }
+        }.apply {
+            isDaemon = true
+            start()
         }
 
-        val finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
+        val finished = try {
+            process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
         }
-        runCatching { stderrDrain.join(500) }
+        stdoutDrain.join(1000)
+        stderrDrain.join(500)
+        val resultLines = synchronized(lines) { lines.toList() }
 
         val exitCode = if (finished) process.exitValue() else -1
-        val parsed = HelperProtocol.parseLines(
-            lines = lines,
+        if (researchProcess != null) {
+            val events = resultLines.mapNotNull { line ->
+                when {
+                    line.startsWith("RESULT:KEY:") -> "RESULT:KEY_RECOVERED"
+                    line in setOf("HEALTH_ROOT_OK", "RESULT:PLAIN", "RESULT:CACHED_OK",
+                        "STATUS:CACHED_KEY_INVALID", "STATUS:RECOVERING_KEY") -> line
+                    line.matches(Regex("ERR:[A-Z0-9_]+|STATUS:COPY_DONE:[0-9]+")) -> line
+                    else -> null
+                }
+            }
+            onDiagnostic("$researchProcess · exit=$exitCode · timeout=${!finished} · ${events.joinToString(", ")}")
+        }
+        val parsed = try { HelperProtocol.parseLines(
+            lines = resultLines,
             exitCode = exitCode,
             timedOut = !finished,
             stderr = stderrBuf.toString(),
-        )
+        ) } catch (error: SyncError) {
+            if (researchProcess != null && resultLines.any { it == "ERR:NO_DAEMON" || it == "ERR:NO_SALT" || it == "ERR:NO_LIBSQLCIPHER" }) {
+                throw SyncError("华为创新研究进程未运行或尚未打开该数据库")
+            }
+            throw error
+        }
 
         return when {
             parsed.unchanged -> SnapshotResult(

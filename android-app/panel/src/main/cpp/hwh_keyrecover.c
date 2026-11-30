@@ -496,6 +496,8 @@ static int parse_maps_line(
     return 1;
 }
 
+static uint64_t research_apk_offset, research_apk_size;
+
 static int parse_maps_stream(FILE *f, MapsInfo *out) {
     memset(out, 0, sizeof(*out));
     char line[4096];
@@ -521,7 +523,12 @@ static int parse_maps_stream(FILE *f, MapsInfo *out) {
         }
 
         int is_rw = (perms[0] == 'r' && perms[1] == 'w');
-        if (strstr(name, "libsqlcipher.so") != NULL) {
+        unsigned long long file_offset = 0;
+        int apk_cipher = research_apk_size > 0 &&
+            strstr(name, "/com.huawei.study.hiresearch-") != NULL && strstr(name, "/base.apk") != NULL &&
+            sscanf(line, "%*s %*s %llx", &file_offset) == 1 &&
+            file_offset >= research_apk_offset && file_offset - research_apk_offset < research_apk_size;
+        if (strstr(name, "libsqlcipher.so") != NULL || apk_cipher) {
             if (out->lib_base == 0) {
                 out->lib_base = s;
             }
@@ -1140,6 +1147,9 @@ int main(int argc, char **argv) {
             snapshot_only = 1;
         } else if (strcmp(argv[i], "--process") == 0 && i + 1 < argc) {
             custom_proc = argv[++i];
+        } else if (strcmp(argv[i], "--research-apk-range") == 0 && i + 2 < argc) {
+            research_apk_offset = strtoull(argv[++i], NULL, 10);
+            research_apk_size = strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--if-changed") == 0 && i + 1 < argc) {
             if_changed_meta = argv[++i];
         } else if (argv[i][0] == '-') {

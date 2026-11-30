@@ -104,6 +104,10 @@ class HuaweiHealthSyncTest {
             HelperProtocol.parseLines(listOf("HEALTH_ROOT_OK"), exitCode = -1, timedOut = true)
         }
         assertTrue(timedOut.message!!.contains("超时"))
+        val sidecar = assertThrows(SyncError::class.java) {
+            HelperProtocol.parseLines(listOf("HEALTH_ROOT_OK"), exitCode = 79)
+        }
+        assertTrue(sidecar.message!!.contains("WAL/Journal"))
         assertEquals("'/a/b c/d'\"'\"'e'", HelperProtocol.shellQuote("/a/b c/d'e"))
     }
 

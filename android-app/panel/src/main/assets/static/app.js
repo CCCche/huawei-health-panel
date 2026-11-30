@@ -578,7 +578,9 @@
     });
     const data = await resp.json();
     if (!resp.ok) {
-      throw new Error(data.message || data.error || `HTTP ${resp.status}`);
+      const error = new Error(data.message || data.error || `HTTP ${resp.status}`);
+      error.status = resp.status;
+      throw error;
     }
     return data;
   }
@@ -906,6 +908,11 @@
     fetch("/api/v1/local/import", { method: "POST" }).catch(() => window.location.assign("/local/import"));
   }
 
+  $("clear-research-archive-btn")?.addEventListener("click", () => {
+    apiJson("/api/v1/local/clear-research-archive", { method: "POST" })
+      .catch(() => showToast("无法清除异机研究记录"));
+  });
+
   let localSyncState = {
     busy: false,
     message: null,
@@ -1141,7 +1148,7 @@
           triggerNativeHaptic("reject");
         } else {
           indicator.classList.add("is-done");
-          label.textContent = st.sync_result === "unchanged" ? "已是最新数据" : "增量同步完成";
+          label.textContent = st.short_label || (st.sync_result === "unchanged" ? "已是最新数据" : "增量同步完成");
         }
         settleTimer = setTimeout(resetIdle, st.error ? 1800 : 1200);
       },
@@ -1276,19 +1283,28 @@
     }
     try {
       if (!(await loadOverview(30, { afterSync: true }))) return;
+      const route = navigationRoute;
       if (currentTab === "workouts") {
-        await loadWorkouts(currentSportFilter, { skipDetail: navigationRoute.view === "workout" || navigationRoute.view === "overlay" });
+        await loadWorkouts(currentSportFilter, { skipDetail: route.view === "workout" || route.view === "overlay" });
       } else if (currentTab === "browse") {
         await loadDaySnapshot(selectedDay);
       }
-      if (proInsightsOpen) {
-        await fetchAndRenderProInsights();
+      if (activeCt || restoringNavigation) {
+        dashboardRefreshPending = true;
+        return;
       }
+      if (route !== navigationRoute) return;
+      if (allHealthOpen && overviewCache) renderAllHealthView(overviewCache);
+      if (detailState) await fetchAndRenderMetricDetail({ keepDisplay: true });
+      else if (proInsightsOpen) await fetchAndRenderProInsights();
+      else if (route.view === "workout" && route.workoutId) await loadWorkoutDetail(route.workoutId);
     } catch (_) {}
   }
 
   window.__onLocalSyncStatus = function (st) {
     if (!st || typeof st !== "object") return;
+    if (Number(st.revision || 0) < Number(localSyncState.revision || 0) ||
+        Number(st.event_seq || 0) < Number(localSyncState.event_seq || 0)) return;
     localSyncState = { ...localSyncState, ...st };
     const rev = Number(localSyncState.revision || 0);
     const eventSeq = Number(localSyncState.event_seq || 0);
@@ -1688,6 +1704,9 @@
     }
     if (el.closest("#workout-list") && wid) {
       return `#workout-list .wo-list-item[data-wid="${CSS.escape(wid)}"]`;
+    }
+    if (el.closest("[aria-labelledby=browse-research-title]") && metric) {
+      return `#tab-browse [data-metric="${CSS.escape(metric)}"]`;
     }
     if (el.closest("#browse-categories") && metric) {
       return `#browse-categories .grouped-row[data-metric="${CSS.escape(metric)}"]`;
@@ -2693,6 +2712,979 @@
   $("browse-pro-insights-btn")?.addEventListener("click", (e) => openProInsightsView("load", "browse", e.currentTarget));
 
   // Push / Pop Metric Detail Stack
+  const RESEARCH_PANELS = {
+    research_heart: { title: "心脏健康研究", trend: "周期筛查平均心率", unit: "次/分", color: "var(--apple-red)" },
+    research_breath: { title: "呼吸健康研究", trend: "夜间平均呼吸率", unit: "次/分", color: "var(--apple-teal)" },
+    research_vascular: { title: "血管健康研究", trend: "脉搏波传导速度", unit: "米/秒", color: "var(--apple-blue)" },
+    research_plateau: { title: "高原血氧研究", trend: "血氧饱和度", unit: "%", color: "var(--apple-indigo)" },
+    research_pressure: { title: "血压相关研究", trend: "收缩压", unit: "mmHg", color: "var(--apple-red)" },
+    research_sleep: { title: "睡眠呼吸暂停研究", trend: "整夜平均血氧", unit: "%", color: "var(--apple-indigo)" },
+  };
+
+  document.querySelectorAll("[data-research-icon]").forEach(icon => {
+    icon.innerHTML = icon.dataset.researchIcon === "vascular"
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 19V6m0 8c7 0 8-8 14-8M5 17c6 0 8 2 14 2"/><circle cx="19" cy="6" r="1"/><circle cx="19" cy="19" r="1"/></svg>'
+      : appleCategoryIconSvg(icon.dataset.researchIcon);
+  });
+
+  document.querySelectorAll("#tab-browse button[data-metric^='research_']").forEach(button => {
+    button.addEventListener("click", () =>
+      openMetricDetail(button.dataset.metric, { fromTab: "browse" }, button));
+  });
+
+  function renderSleepApneaDetail(body, data) {
+    const levels = [
+      { label: "未见异常", range: "AHI < 5", color: "var(--apple-green)" },
+      { label: "疑似轻度", range: "5 ≤ AHI ≤ 15", color: "var(--apple-yellow, #EAB620)" },
+      { label: "疑似中度", range: "15 < AHI ≤ 30", color: "var(--apple-orange)" },
+      { label: "疑似重度", range: "AHI > 30", color: "var(--apple-red)" },
+    ];
+    const dateKey = date => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(value => String(value).padStart(2, "0")).join("-");
+    const byDay = new Map();
+    for (const report of data.reports) {
+      const date = new Date(report.time);
+      const key = dateKey(date);
+      if (!byDay.has(key)) byDay.set(key, report);
+    }
+    const latest = data.reports[0];
+    const first = data.reports.at(-1);
+    const levelFor = report => {
+      if (Number.isFinite(report?.ahi) && report.ahi >= 0) {
+        return levels[report.ahi < 5 ? 0 : report.ahi <= 15 ? 1 : report.ahi <= 30 ? 2 : 3];
+      }
+      return report?.risk_code === 1 ? levels[0] : null;
+    };
+    const latestLevel = levelFor(latest);
+    const counts = levels.map(level => [...byDay.values()].filter(report => levelFor(report) === level).length);
+    const unknownDays = byDay.size - counts.reduce((sum, count) => sum + count, 0);
+    const week = latest ? Array.from({ length: 7 }, (_, i) => {
+      const day = new Date(latest.time);
+      day.setDate(day.getDate() + i - 6);
+      return { day, report: byDay.get(dateKey(day)) };
+    }) : [];
+    const gaugeSegments = levels.map((level, index) =>
+      `<line x1="${20 + index * 74}" x2="${82 + index * 74}" y1="35" y2="35"
+        stroke="${level.color}" stroke-width="8" stroke-linecap="round"/>`).join("");
+    const weekGrid = levels.map((level, index) => {
+      const y = 115 - index * 28;
+      return `<line x1="22" x2="239" y1="${y}" y2="${y}" stroke="var(--border)"/>
+        <text x="252" y="${y + 4}" fill="var(--text-2)" font-size="11">${level.label}</text>`;
+    }).join("");
+    const weekPoints = week.map(({ day, report }, index) => {
+      const x = 22 + index * 36;
+      const level = levelFor(report);
+      return `${level ? `<circle cx="${x}" cy="${115 - levels.indexOf(level) * 28}" r="4" fill="${level.color}"/>` : ""}
+        <text x="${x}" y="140" text-anchor="middle" fill="var(--text-2)" font-size="11">${dateKey(day).slice(5)}</text>`;
+    }).join("");
+    body.dataset.mountedMetric = data.metric;
+    body.innerHTML = `
+      <div class="section-head"><h2>最新检测</h2></div>
+      <div class="card apple-chart-card">
+        ${latest ? `<p class="card-note">${dateKey(new Date(latest.time))}</p>
+        <div class="scrub-main-row"><strong class="scrub-value" style="color:${latestLevel?.color || "var(--text)"}">
+          ${latestLevel?.label || `设备等级 ${latest.risk_code}`}
+        </strong></div>
+        <svg class="apple-svg-chart" viewBox="0 0 324 51" role="img" aria-label="AHI 四级参考标尺">
+          ${gaugeSegments}
+          ${latestLevel ? `<path d="M43 17h16l-8 9z" fill="var(--text)" transform="translate(${levels.indexOf(latestLevel) * 74} 0)"/>` : ""}
+        </svg>
+        <div class="chart-legend-row">${levels.map(level => `
+          <span class="chart-legend-item"><span class="ring-swatch" style="background:${level.color}"></span>
+          ${level.label} <small>${escapeHtml(level.range)}</small></span>`).join("")}</div>
+        <p class="card-note">数据来源 · ${escapeHtml(data.source || "")}${latest.origin ? " · " + escapeHtml(latest.origin) : ""}${latest.ahi == null ? "" : " · AHI " + fmtNum(latest.ahi, 1)}</p>` :
+        '<p class="card-note">暂无检测结果</p>'}
+      </div>
+      ${latest ? `
+        <div class="section-head"><h2>检测分布</h2></div>
+        <div class="card">
+          <p class="card-note">${dateKey(new Date(first.time))} 至 ${dateKey(new Date(latest.time))} · 每日取最后一次检测</p>
+          <div class="kv-list">${levels.map((level, index) => `
+            <div class="kv-row"><span class="kv-k">${level.label}</span>
+            <strong class="kv-v">${counts[index]} 天</strong></div>`).join("")}
+            ${unknownDays ? `<div class="kv-row"><span class="kv-k">等级待识别</span><strong class="kv-v">${unknownDays} 天</strong></div>` : ""}
+          </div>
+        </div>
+        <div class="section-head"><h2>近 7 天趋势</h2></div>
+        <div class="card apple-chart-card">
+          <p class="card-note">${week.filter(entry => entry.report).length} 天有检测结果</p>
+          <svg class="apple-svg-chart" viewBox="0 0 324 150" role="img" aria-label="最近七天睡眠呼吸暂停检测分布">
+            ${weekGrid}${weekPoints}
+          </svg>
+        </div>
+        <div class="card grouped-card">
+          ${week.map(({ day, report }) => `<div class="grouped-row"><span>${dateKey(day).slice(5)}</span>
+          <strong style="color:${levelFor(report)?.color || "var(--text)"}">${levelFor(report)?.label || (report ? `设备等级 ${report.risk_code}` : "暂无检测")}</strong></div>`).join("")}
+        </div>` : ""}
+      ${data.samples.length ? `<div class="section-head"><h2>整夜血氧与心率</h2></div>
+        <div class="card"><div class="kv-list">${data.samples.slice(-14).reverse().map(row => `
+          <div class="kv-row"><span class="kv-k">${escapeHtml(row.date)}${row.origin ? " · " + escapeHtml(row.origin) : ""}${row.supplement ? " · " + escapeHtml(row.supplement) : ""}</span>
+          <span class="kv-v">${row.value == null ? "—" : fmtNum(row.value, 1) + "%"} ·
+          ${row.heart_rate == null ? "—" : fmtNum(row.heart_rate, 0) + " 次/分"}</span></div>`).join("")}</div></div>` : ""}
+    `;
+  }
+
+  const heartDetectionDialog = $("heart-detection-dialog");
+  $("heart-detection-close").addEventListener("click", () => heartDetectionDialog.close());
+  heartDetectionDialog.addEventListener("cancel", () => heartDetectionDialog.close());
+  heartDetectionDialog.addEventListener("close", () => syncNativeBackState());
+
+  function showHeartDetection(row, label, detail) {
+    const { min, max, intervals = [], classes = [], amplitudes = [] } = detail || {};
+    const beats = [];
+    let elapsed = 0;
+    // The first RR interval precedes the measurement timeline.
+    intervals.slice(1).forEach((interval, index) => {
+      if (!Number.isFinite(interval) || interval <= 0) return;
+      const start = elapsed;
+      elapsed += interval / 1000;
+      beats.push({ start, end: elapsed, bpm: 60000 / interval, kind: classes[index + 1], amplitude: amplitudes[index + 1] });
+    });
+    const maxAmplitude = Math.max(1, ...beats.filter(beat => beat.kind !== 6 && Number.isFinite(beat.amplitude))
+      .map(beat => beat.amplitude));
+    const palette = { 3: "var(--apple-red)", 6: "var(--text-3)", 8: "var(--apple-orange)" };
+    const charts = Array.from({ length: Math.ceil(elapsed / 15) }, (_, index) => {
+      const start = index * 15;
+      const stop = start + 15;
+      const visible = beats.filter(beat => beat.start < stop && beat.end > start);
+      const points = visible.filter(beat => beat.end >= start && beat.end < stop && beat.kind !== 6);
+      const values = points.map(beat => beat.bpm);
+      const lo = values.length ? Math.floor(Math.min(...values) / 10) * 10 : 40;
+      const hi = values.length ? Math.max(lo + 10, Math.ceil(Math.max(...values) / 10) * 10) : 90;
+      const x = time => 17 + (time - start) / 15 * 263;
+      const y = bpm => 86 - (bpm - lo) / (hi - lo) * 64;
+      const uid = ++svgUid;
+      const paths = [];
+      let run = [];
+      for (const beat of visible) {
+        if (beat.kind === 6) {
+          if (run.length) paths.push(run);
+          run = [];
+        } else if (beat.end >= start && beat.end < stop) {
+          run.push(beat);
+        }
+      }
+      if (run.length) paths.push(run);
+      return `<div class="card apple-chart-card">
+        <h3 class="card-title">${start}–${stop} 秒测量数据</h3>
+        <svg class="apple-svg-chart" viewBox="0 0 320 162" role="img" aria-label="${start} 至 ${stop} 秒逐搏心率与心搏分类">
+          <defs><clipPath id="heart-beats-${uid}"><rect x="17" y="18" width="263" height="127"/></clipPath></defs>
+          <path d="M17 22H280 M17 54H280 M17 86H280 M17 145H280" stroke="var(--border)" fill="none"/>
+          <text x="286" y="26" font-size="11" fill="var(--text-2)">${hi}</text>
+          <text x="286" y="90" font-size="11" fill="var(--text-2)">${lo}</text>
+          <g clip-path="url(#heart-beats-${uid})">
+            ${visible.map(beat => {
+              const left = x(beat.start);
+              const right = x(beat.end);
+              const width = right - left;
+              const color = palette[beat.kind] || "var(--apple-teal)";
+              const peak = 145 - 44 * beat.amplitude / maxAmplitude;
+              return beat.kind === 6
+                ? `<rect x="${left}" y="22" width="${width}" height="123" fill="${color}" opacity=".23"/>`
+                : Number.isFinite(beat.amplitude) ? `<path data-beat-peak="${peak}" d="M${left} 145 C${left + width * .22} 143 ${left + width * .22} ${peak} ${left + width * .5} ${peak}
+                   S${right - width * .22} 143 ${right} 145 Z"
+                   fill="${color}" fill-opacity=".32" stroke="${color}" stroke-width=".7"/>` : "";
+            }).join("")}
+            ${paths.map(group => `<polyline points="${group.map(beat => `${x(beat.end)},${y(beat.bpm)}`).join(" ")}"
+              fill="none" stroke="var(--apple-teal)" stroke-width="1.6"/>`).join("")}
+            ${points.map(beat => `<circle cx="${x(beat.end)}" cy="${y(beat.bpm)}" r="2" fill="var(--apple-teal)"/>`).join("")}
+          </g>
+          ${[0, 5, 10, 15].map(offset => `<text x="${x(start + offset)}" y="159" text-anchor="middle"
+            font-size="10" fill="var(--text-2)">${start + offset}s</text>`).join("")}
+        </svg>
+      </div>`;
+    }).join("");
+    $("heart-detection-body").innerHTML = `
+      <div class="card">
+        <p class="card-note">${escapeHtml(new Date(row.time).toLocaleString("zh-CN", { hour12: false }))}</p>
+        <h3 class="card-title" style="color:var(--apple-orange)">${escapeHtml(label)}</h3>
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-k">平均心率</span><strong class="kv-v">${fmtNum(row.value, 0)} 次/分</strong></div>
+          ${min > 0 && max >= min ? `<div class="kv-row"><span class="kv-k">心率范围</span><strong class="kv-v">${fmtNum(min, 0)}–${fmtNum(max, 0)} 次/分</strong></div>` : ""}
+        </div>
+        <p class="card-note">华为创新研究设备筛查结果，仅供参考。</p>
+      </div>
+      ${charts ? '<p class="card-note">上方折线为逐搏心率；下方按 RR 间期和 PPG 相对振幅绘制心搏，青色为普通心搏，粉色为不规则标记，橙色为疑似早搏，灰色为干扰。</p>' + charts :
+        '<div class="card"><p class="card-note">此记录无逐搏明细。</p></div>'}`;
+    heartDetectionDialog.showModal();
+    $("heart-detection-body").scrollTop = 0;
+    syncNativeBackState();
+  }
+
+  function renderHeartResearchDetail(body, data) {
+    const rows = data.detections || [];
+    const labels = {0: "未见异常", 4: "疑似房颤", 8: "不规则心律（疑似早搏）"};
+    const color = code => code === 0 ? "var(--apple-green)" : labels[code] ? "var(--apple-orange)" : "var(--text-2)";
+    const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
+    const latest = rows.at(-1);
+    const scopes = ["日", "周", "月", "6个月", "年"];
+    body.dataset.mountedMetric = data.metric;
+    body.innerHTML = `
+      <div class="section-head"><h2>测量统计</h2></div>
+      <div class="card apple-chart-card">
+        <div class="scope-seg has-thumb" role="group" aria-label="测量统计周期">
+          <div class="seg-thumb" data-heart-scope-thumb style="--seg-count:5;--seg-idx:0" aria-hidden="true"></div>
+          ${scopes.map((title, index) => `<button type="button" class="scope-btn" data-heart-scope="${index}">${title}</button>`).join("")}
+        </div>
+        <input class="ios-date-input" type="date" aria-label="统计日期" ${latest ? `value="${dateKey(latest.time)}" max="${dateKey(latest.time)}" min="${dateKey(rows[0].time)}"` : "disabled"}>
+        <div data-heart-stat></div>
+      </div>
+      <div class="section-head"><h2>检测记录</h2></div>
+      <div class="card grouped-card">
+        <div class="scope-seg has-thumb" style="grid-template-columns: repeat(2, minmax(0, 1fr))" role="group" aria-label="检测记录来源">
+          <div class="seg-thumb" data-heart-mode-thumb style="--seg-count:2;--seg-idx:0" aria-hidden="true"></div>
+          <button type="button" class="scope-btn" data-heart-mode="automatic">自动测量</button>
+          <button type="button" class="scope-btn" data-heart-mode="reports">筛查报告</button>
+        </div>
+        <div data-heart-history></div>
+        <button type="button" data-heart-more class="grouped-row hidden">加载更多</button>
+      </div>`;
+    let scope = 0;
+    let mode = "automatic";
+    const dateInput = body.querySelector("input");
+    const stat = body.querySelector("[data-heart-stat]");
+    const history = body.querySelector("[data-heart-history]");
+    const more = body.querySelector("[data-heart-more]");
+    let shown = 30;
+    function render() {
+      const from = new Date(dateInput.value + "T00:00:00");
+      const to = new Date(from);
+      if (scope === 1) from.setDate(from.getDate() - 6);
+      if (scope === 2) from.setDate(1);
+      if (scope === 3) from.setMonth(from.getMonth() - 5, 1);
+      if (scope === 4) from.setMonth(0, 1);
+      to.setDate(to.getDate() + 1);
+      const selected = rows.filter(row => row.time >= +from && row.time < +to);
+      const avg = selected.reduce((sum, row) => sum + row.value, 0) / selected.length;
+      const abnormal = selected.filter(row => row.code === 4 || row.code === 8).length;
+      const normal = selected.filter(row => row.code === 0).length;
+      const unknown = selected.length - normal - abnormal;
+      body.querySelector("[data-heart-scope-thumb]").style.setProperty("--seg-idx", scope);
+      body.querySelector("[data-heart-mode-thumb]").style.setProperty("--seg-idx", mode === "automatic" ? 0 : 1);
+      body.querySelectorAll("[data-heart-scope], [data-heart-mode]").forEach(button => {
+        const active = button.dataset.heartMode ? button.dataset.heartMode === mode : Number(button.dataset.heartScope) === scope;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      const min = Math.floor(Math.min(...selected.map(row => row.value)) / 10) * 10 - 10;
+      const max = Math.ceil(Math.max(...selected.map(row => row.value)) / 10) * 10 + 10;
+      const x = time => (14 + 278 * (time - +from) / (+to - +from)).toFixed(1);
+      const y = value => (92 - 68 * (value - min) / (max - min)).toFixed(1);
+      const buckets = new Map();
+      for (const row of selected) {
+        const key = scope === 0 ? row.time : dateKey(row.time).slice(0, scope >= 3 ? 7 : 10);
+        const group = buckets.get(key) || { time: 0, sum: 0, count: 0 };
+        group.time += row.time;
+        group.sum += row.value;
+        group.count += 1;
+        buckets.set(key, group);
+      }
+      const plotted = [...buckets.values()].map(group => ({
+        x: x(group.time / group.count), y: y(group.sum / group.count),
+      }));
+      const timeline = `<polyline points="${plotted.map(point => `${point.x},${point.y}`).join(" ")}"
+        fill="none" stroke="var(--apple-red)" stroke-width="1.8" stroke-linejoin="round"/>` +
+        plotted.map(point => `<circle cx="${point.x}" cy="${point.y}" r="2.5" fill="var(--apple-red)"/>`).join("");
+      const rhythm = selected.filter(row => labels[row.code]).map(row =>
+        `<circle cx="${x(row.time)}" cy="${row.code === 0 ? 144 : 121}" r="2.8" fill="${color(row.code)}"/>`).join("");
+      const ticks = [0, .25, .5, .75, 1].map((fraction, index) => {
+        const time = +from + (+to - +from) * fraction;
+        const label = scope === 0 ? String(index * 6).padStart(2, "0") + ":00" : dateKey(index === 4 ? time - 1 : time).slice(5);
+        return `<text x="${x(time)}" y="171" text-anchor="${index === 0 ? "start" : index === 4 ? "end" : "middle"}" fill="var(--text-2)" font-size="10">${label}</text>`;
+      }).join("");
+      stat.innerHTML = selected.length ? `
+        <p class="card-note">平均心率</p>
+        <div class="scrub-main-row"><strong class="scrub-value" style="color:var(--apple-red)">${fmtNum(avg, 0)}</strong><span class="scrub-unit">次/分</span></div>
+        <svg class="apple-svg-chart" viewBox="0 0 324 178" role="img" aria-label="平均心率与心律筛查时间轴">
+          <path d="M14 24H292 M14 58H292 M14 92H292 M14 121H292 M14 144H292" stroke="var(--border)" fill="none"/>
+          <text x="300" y="28" fill="var(--text-2)" font-size="10">${max}</text>
+          <text x="300" y="96" fill="var(--text-2)" font-size="10">${min}</text>
+          ${timeline}${rhythm}${ticks}
+        </svg>
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-k" style="color:var(--apple-orange)">异常心律</span><strong class="kv-v">${abnormal} 次</strong></div>
+          <div class="kv-row"><span class="kv-k" style="color:var(--apple-green)">未见异常</span><strong class="kv-v">${normal} 次</strong></div>
+          ${unknown ? `<div class="kv-row"><span class="kv-k">分类待识别</span><strong class="kv-v">${unknown} 次</strong></div>` : ""}
+        </div>` : '<p class="card-note">此期间暂无自动测量</p>';
+      if (selected.length && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        stat.querySelector("svg").animate([{ opacity: .55 }, { opacity: 1 }], { duration: 200 });
+      }
+      const records = mode === "automatic" ? selected.slice().reverse() : data.reports;
+      more.classList.toggle("hidden", records.length <= shown);
+      history.innerHTML = records.slice(0, shown).map((row, index) => {
+        const actionable = row.code === 4 || row.code === 8;
+        const tag = actionable ? "button" : "div";
+        return `<${tag} class="grouped-row" ${actionable ? `type="button" data-detection-index="${index}" aria-haspopup="dialog"` : ""}>
+          <span><strong style="color:${color(row.code)}">${escapeHtml(labels[row.code] || row.result || "分类待识别")}</strong>
+          <small class="seg-time" style="color:var(--text-2)">${escapeHtml(new Date(row.time).toLocaleString("zh-CN", { hour12: false }))}${row.origin ? " · " + escapeHtml(row.origin) : ""}</small></span>
+          <strong class="grouped-val">${Number(row.value ?? row.heart_rate) > 0 ? fmtNum(row.value ?? row.heart_rate, 0) + " 次/分" : "—"}${actionable ? " ›" : ""}</strong>
+        </${tag}>`;
+      }).join("") || '<p class="card-note">暂无检测记录</p>';
+      history.querySelectorAll("[data-detection-index]").forEach(button => {
+        const row = records[Number(button.dataset.detectionIndex)];
+        button.onclick = () => showHeartDetection(row, labels[row.code], data.details?.[row.time]);
+      });
+    }
+    body.querySelectorAll("[data-heart-scope]").forEach(button => {
+      button.onclick = () => { scope = Number(button.dataset.heartScope); shown = 30; render(); };
+    });
+    body.querySelectorAll("[data-heart-mode]").forEach(button => {
+      button.onclick = () => { mode = button.dataset.heartMode; shown = 30; render(); };
+    });
+    dateInput.onchange = () => { shown = 30; render(); };
+    more.onclick = () => { shown += 30; render(); };
+    render();
+  }
+
+  const RESEARCH_SECTIONS = {
+    ecg: ["心电图", "次/分"], ecg_results: ["心电检测结果", "次/分"],
+    periodic_rr: ["周期 RR 检测", "次/分"], cycle_ppg: ["周期 PPG 筛查", "次/分"],
+    predictions: ["心脏风险预测", ""], prediction_history: ["预测历史", ""],
+    prediction_statistics: ["预测统计", ""], active_tests: ["主动测试", "次/分"],
+    temperature: ["夜间温度统计", "°C"], nightly_assessments: ["夜间评估", ""],
+    respiratory_detail: ["呼吸率采样记录", ""], rr_detail: ["RR 间期采样记录", ""],
+    oxygen_detail: ["血氧采样记录", ""], temperature_detail: ["温度明细", "°C"],
+    sleep_detail: ["睡眠记录", ""], pressure: ["血压记录", "mmHg"],
+    vascular_ecg: ["血管研究心电采样", ""], vascular_ppg: ["血管研究脉搏采样", ""],
+    daily: ["每日血氧汇总", "%"], alerts: ["血压提醒", ""], rhythm: ["昼夜血压", "mmHg"],
+    reports: ["评估历史", ""], results: ["检测历史", ""], measurements: ["测量明细", ""],
+  };
+
+  function appendResearchSections(body, data) {
+    const fields = { code: "设备分类", count: "条目数", warnings: "预警次数", total: "总数",
+      temperature: "温度", min: "最低", max: "最高", skin: "皮肤温度", ambient: "环境温度",
+      systolic: "收缩压", diastolic: "舒张压", heart_rate: "心率", altitude: "海拔",
+      vascular_age: "血管年龄", hrv: "HRV", risk_code: "设备等级", ahi: "AHI", events: "事件数", night: "夜间收缩压", features: "特征数", length: "信号长度" };
+    for (const [key, count] of Object.entries(data.sections || {})) {
+      const config = RESEARCH_SECTIONS[key];
+      if (!count || !config) continue;
+      const [title, defaultUnit] = config;
+      const unit = key === "measurements" ? RESEARCH_PANELS[data.metric].unit : defaultUnit;
+      const section = document.createElement("section");
+      section.innerHTML = `<div class="section-head"><h2>${title}</h2></div>
+        <div class="card grouped-card"><div class="research-history"></div>
+          <button type="button" class="grouped-row"><span>查看记录</span><span class="grouped-val">${count} 条 ›</span></button>
+        </div>`;
+      body.append(section);
+      const more = section.querySelector("button");
+      const list = section.querySelector(".research-history");
+      let offset = 0;
+      more.onclick = async () => {
+        more.disabled = true;
+        try {
+          const query = new URLSearchParams({ type: data.metric, section: key, offset });
+          const page = await apiJson(`/api/v1/dashboard/research?${query}`);
+          if (!section.isConnected) return;
+          const wrapper = document.createElement("div");
+          wrapper.innerHTML = page.records.map(row => {
+            const date = new Date(row.time).toLocaleString("zh-CN", { hour12: false });
+            const value = row.value == null ? "" : fmtNum(row.value, 2) + (unit ? " " + unit : "");
+            const details = Object.entries(fields).filter(([field]) => row[field] != null)
+              .map(([field, label]) => `${label} ${fmtNum(row[field], 2)}`).join(" · ");
+            const tag = key === "ecg" ? "button" : "div";
+            const charts = [[row.signal, title], [row.ecg_signal, "心电波形"], [row.ppg_signal, "脉搏波形"]]
+              .filter(([signal]) => Array.isArray(signal) && signal.length > 1)
+              .map(([signal, label]) => {
+                const low = Math.min(...signal);
+                const span = Math.max(...signal) - low || 1;
+                const points = signal.map((value, i) =>
+                  `${(5 + 310 * i / (signal.length - 1)).toFixed(1)},${(77 - 67 * (value - low) / span).toFixed(1)}`).join(" ");
+                return `<figure><figcaption class="card-note">${escapeHtml(label)} · 相对幅度</figcaption>
+                  <svg class="apple-svg-chart" viewBox="0 0 320 85" role="img" aria-label="${escapeHtml(label)}">
+                    <polyline points="${points}" fill="none" stroke="var(--apple-teal)" stroke-width="1.5"/>
+                  </svg></figure>`;
+              }).join("");
+            return `<${tag} class="grouped-row" ${tag === "button" ? `type="button" data-ecg-id="${escapeHtml(row.id)}"` : ""}>
+              <span><strong>${escapeHtml(value || row.title || title)}</strong>
+              <small class="seg-time">${escapeHtml([date, row.origin, row.result, details].filter(Boolean).join(" · "))}</small></span>
+              ${tag === "button" ? '<span class="grouped-val">›</span>' : ""}</${tag}>${charts ? `<details><summary class="card-note">查看采样图</summary>${charts}</details>` : ""}`;
+          }).join("");
+          wrapper.querySelectorAll("[data-ecg-id]").forEach(button => {
+            button.onclick = () => openMetricDetail("ecg_record", { ecgId: button.dataset.ecgId, fromTab: "browse" }, button);
+          });
+          list.append(...wrapper.children);
+          offset += page.records.length;
+          more.classList.toggle("hidden", offset >= page.total);
+          more.innerHTML = '<span>加载更多</span><span class="grouped-val">›</span>';
+        } catch (error) {
+          showToast(error.message || "无法读取研究记录");
+        } finally {
+          more.disabled = false;
+        }
+      };
+    }
+  }
+
+  const vascularSections = {
+    measurements: "检测记录", daily: "每日汇总", pressure: "收缩压",
+    raw: "原始检测", signals: "未匹配信号",
+  };
+  const vascularFields = {
+    pwv: ["PWV", "米/秒"], systolic: ["收缩压", "mmHg"], pulse: ["脉搏", "次/分"],
+    vascular_age: ["血管年龄", "岁"], min: ["最低"], avg: ["平均"], max: ["最高"],
+    count: ["测量次数"], code: ["设备分类码"], ecg_count: ["心电采样数"],
+    ppg_count: ["脉搏采样数"], sample_count: ["采样数"],
+  };
+  const ResearchUI = {
+    segmentMarkup(options, selected, label) {
+      const index = Math.max(0, options.findIndex(item => item.id === selected));
+      return `<div class="scope-seg has-thumb research-segment" role="group" aria-label="${escapeHtml(label)}">
+        <div class="seg-thumb" style="--seg-count:${options.length};--seg-idx:${index}" aria-hidden="true"></div>
+        ${options.map(({id,label}) => `<button type="button" class="scope-btn ${id === selected ? "active" : ""}"
+          data-research-option="${escapeHtml(id)}" aria-pressed="${id === selected}">${escapeHtml(label)}</button>`).join("")}
+        </div>`;
+    },
+    bindSegment(element, onChange) {
+      if (!element) return;
+      const buttons = [...element.querySelectorAll("[data-research-option]")];
+      for (const [index, button] of buttons.entries()) button.onclick = () => {
+        if (button.classList.contains("active")) return;
+        element.querySelector(".seg-thumb").style.setProperty("--seg-idx", index);
+        buttons.forEach(item => {
+          item.classList.toggle("active", item === button);
+          item.setAttribute("aria-pressed", String(item === button));
+        });
+        onChange(button.dataset.researchOption);
+      };
+    },
+    dateStepperMarkup({end, max}) {
+      if (!end) return "";
+      return `<div class="period-stepper" data-research-stepper>
+        <button type="button" class="stepper-arrow" data-research-step="-1" aria-label="前一周期">‹</button>
+        <input class="ios-date-input" type="date" aria-label="周期结束日期" value="${escapeHtml(end)}" max="${escapeHtml(max || "")}">
+        <button type="button" class="stepper-arrow" data-research-step="1" aria-label="后一周期" ${max && end >= max ? "disabled" : ""}>›</button>
+      </div>`;
+    },
+    bindDateStepper(element, {end, max, scope}, onChange) {
+      if (!element) return;
+      const input = element.querySelector("input");
+      input.onchange = () => { if (input.value) onChange(input.value); };
+      element.querySelectorAll("[data-research-step]").forEach(button => {
+        button.onclick = () => {
+          const day = new Date(end + "T12:00:00");
+          const direction = Number(button.dataset.researchStep);
+          if (scope === "6M" || scope === "Y") {
+            const d = day.getDate();
+            day.setDate(1);
+            day.setMonth(day.getMonth() + direction * (scope === "Y" ? 12 : 6));
+            day.setDate(Math.min(d, new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate()));
+          } else day.setDate(day.getDate() + direction * ({ D: 1, W: 7, M: 30 }[scope] || 7));
+          const next = day.toLocaleDateString("sv-SE");
+          onChange(max && next > max ? max : next);
+        };
+      });
+    },
+    chartCardMarkup(heading, body) {
+      return `<section class="card apple-chart-card"><h2 class="card-title">${escapeHtml(heading)}</h2>${body}</section>`;
+    },
+    setStatus(status) {
+      const state = typeof status === "string" ? status : status?.state;
+      const messages = {loading:"正在加载", empty:"暂无记录", stale:"显示上次同步数据", partial:"部分研究数据暂不可读"};
+      const last = state === "stale" && status?.last_success_ms
+        ? " · " + escapeHtml(vascularDate(status.last_success_ms, true)) : "";
+      return messages[state] ? `<p class="card-note" role="status">${messages[state]}${last}</p>` : "";
+    },
+    openDetails(dialog, trigger, render) {
+      const body = dialog.querySelector(".training-info-scroll");
+      const close = dialog.querySelector(".glass-modal-close-btn");
+      const scroll = window.scrollY;
+      const dismiss = () => this.closeDetails(dialog);
+      close.onclick = dismiss;
+      dialog.oncancel = event => { event.preventDefault(); dismiss(); };
+      dialog.onclose = () => {
+        body.replaceChildren();
+        if (trigger?.isConnected) {
+          trigger.focus({preventScroll:true});
+          window.scrollTo(0, scroll);
+        }
+        syncNativeBackState();
+      };
+      render();
+      if (!dialog.open) dialog.showModal();
+      body.scrollTop = 0;
+      close.focus();
+      syncNativeBackState();
+    },
+    closeDetails(dialog) {
+      return closeAnimatedDialog(dialog);
+    },
+  };
+
+  const vascularDialog = $("vascular-history-dialog");
+
+  function vascularTimezone() {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  }
+
+  function vascularRequest(fields) {
+    const query = new URLSearchParams({ type: "research_vascular", view: "vascular-v2", tz: vascularTimezone() });
+    for (const [key, value] of Object.entries(fields)) {
+      if (value != null) query.set(key, value);
+    }
+    return apiJson(`/api/v1/dashboard/research?${query}`);
+  }
+
+  function vascularDate(time, withTime = false) {
+    const options = { month: "numeric", day: "numeric" };
+    if (withTime) Object.assign(options, { year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    return new Date(time).toLocaleString("zh-CN", options);
+  }
+
+  function vascularPeerCard(reference) {
+    const rows = reference?.curves;
+    if (!rows || rows.length < 2) return "";
+    const measurement = reference.measurement;
+    const xMin = rows[0][0];
+    const xMax = rows.at(-1)[0];
+    const yMax = Math.max(16, Math.ceil(Math.max(rows.at(-1)[3], measurement?.pwv || 0) / 4) * 4);
+    const yMin = Math.min(4, Math.floor(Math.min(rows[0][1], measurement?.pwv ?? 4)));
+    const x = age => 34 + 268 * (age - xMin) / (xMax - xMin);
+    const y = value => 149 - 130 * (value - yMin) / (yMax - yMin);
+    const lines = [
+      { key: 3, label: "预警参考线", color: "var(--apple-red)" },
+      { key: 2, label: "基准线", color: "var(--text-2)", dash: 'stroke-dasharray="5 4"' },
+      { key: 1, label: "健康参考线", color: "var(--apple-green)" },
+    ];
+    const ages = [20, 30, 40, 50, 60, 70, 80, 90].filter(age => age >= xMin && age <= xMax);
+    const ticks = Array.from({ length: 4 }, (_, i) => Math.round(yMin + (yMax - yMin) * i / 3));
+    const matching = measurement && rows.find(row => row[0] === measurement.age);
+    const delta = matching ? Number((measurement.pwv - matching[2]).toFixed(1)) : null;
+    const comparison = matching
+      ? `${measurement.age} 岁 · ${delta === 0 ? "与同龄基准接近" :
+          `较同龄基准${delta > 0 ? "高" : "低"} ${fmtNum(Math.abs(delta), 1)} 米/秒`}`
+      : "按年龄查看华为研究参考值";
+    return `<section class="card apple-chart-card vascular-peer-card" aria-labelledby="vascular-peer-title">
+      <h2 id="vascular-peer-title" class="card-title">与同龄人相比</h2>
+      <p class="card-note">脉搏波传导速度 · 米/秒</p>
+      <svg class="apple-svg-chart vascular-peer-chart" viewBox="0 0 324 177" role="img" aria-label="各年龄的脉搏波传导速度参考线">
+        ${ticks.map(value => `<line x1="34" x2="302" y1="${y(value)}" y2="${y(value)}" stroke="var(--border)"/>
+          <text x="27" y="${y(value) + 4}" text-anchor="end">${value}</text>`).join("")}
+        ${ages.map(age => `<text x="${x(age)}" y="166" text-anchor="middle">${age}${age === ages.at(-1) ? "岁" : ""}</text>`).join("")}
+        ${lines.map(({ key, color, dash }) => `<polyline fill="none" stroke="${color}" ${dash || ""} stroke-width="2.1"
+          stroke-linejoin="round" stroke-linecap="round" points="${rows.map(row => `${x(row[0]).toFixed(1)},${y(row[key]).toFixed(1)}`).join(" ")}"/>`).join("")}
+        ${measurement ? `<circle cx="${x(measurement.age)}" cy="${y(measurement.pwv)}" r="5" fill="var(--apple-blue)" stroke="var(--surface)" stroke-width="2"/>` : ""}
+      </svg>
+      <div class="chart-legend-row vascular-peer-legend">${lines.map(({label,color}) =>
+        `<span class="chart-legend-item"><span class="ring-swatch" style="background:${color}"></span>${label}</span>`).join("")}</div>
+      <p class="vascular-conclusion">${escapeHtml(comparison)}</p>
+    </section>`;
+  }
+
+  function renderVascularOverview(body, data) {
+    const existingCard = body.querySelector(".vascular-overview");
+    const source = data.sources.find(item => item.id === data.source);
+    const delta = data.delta == null ? null : Number(data.delta.toFixed(1));
+    const comparison = delta == null ? "" : delta === 0 ? "最近一次与上次持平" :
+      `最近一次较上次${delta > 0 ? "高" : "低"} ${fmtNum(Math.abs(delta), 1)} 米/秒`;
+    const result = data.latest ? comparison || (data.count > 1
+      ? `本周期测得 ${data.count} 次，范围 ${fmtNum(data.minimum, 1)}–${fmtNum(data.maximum, 1)} 米/秒`
+      : "目前只有一次测量") : "";
+    const points = data.points;
+    const min = points.length ? Math.floor(Math.min(...points.map(row => row.pwv))) : 0;
+    const max = points.length ? Math.max(min + 1, Math.ceil(Math.max(...points.map(row => row.pwv)))) : 1;
+    const span = data.window_end_ms - data.window_start_ms || 1;
+    const positions = points.map(row => ({
+      x: 19 + 272 * (row.time_ms - data.window_start_ms) / span,
+      y: 105 - 88 * (row.pwv - min) / (max - min),
+    }));
+    const endDisplay = data.end || source?.last_day || "";
+    body.dataset.mountedMetric = data.metric;
+    if (!existingCard) body.innerHTML = ResearchUI.segmentMarkup(SCOPE_LABELS, data.scope, "时间颗粒度");
+    const period = { end: endDisplay, max: source?.last_day, scope: data.scope };
+    const card = `<section class="card apple-chart-card vascular-overview">
+        ${ResearchUI.dateStepperMarkup(period)}
+        <div class="vascular-result">
+        <p class="card-note">脉搏波传导速度</p>
+        ${data.latest ? `<div class="scrub-main-row"><strong class="scrub-value" data-vascular-value>${fmtNum(data.latest.pwv, 1)}</strong><span class="scrub-unit">米/秒</span></div>
+          <p class="vascular-conclusion" data-vascular-caption>${escapeHtml(result)}</p>
+          <svg class="apple-svg-chart vascular-chart" viewBox="0 0 324 130" role="img" aria-label="脉搏波传导速度趋势">
+            <path d="M19 17H291 M19 61H291 M19 105H291" stroke="var(--border)" fill="none"/>
+            <text x="302" y="21">${max}</text><text x="302" y="109">${min}</text>
+            <text x="19" y="123">${escapeHtml(vascularDate(data.window_start_ms))}</text>
+            <text x="291" y="123" text-anchor="end">${escapeHtml(vascularDate(data.window_end_ms - 1))}</text>
+            ${positions.map(({x,y}) => `<circle cx="${x}" cy="${y}" r="3.5" fill="currentColor"/>`).join("")}
+          </svg>` : '<p class="card-note">此期间暂无测量</p>'}
+        </div>
+        <button type="button" class="grouped-row" data-vascular-details><span>查看测量详情</span><span class="grouped-val">›</span></button>
+      </section>`;
+    const peer = body.querySelector(".vascular-peer-card");
+    const markup = card + vascularPeerCard(data.peer_reference);
+    peer?.remove();
+    if (existingCard) existingCard.outerHTML = markup;
+    else body.insertAdjacentHTML("beforeend", markup);
+    const update = changes => {
+      if (detailState?.metric !== "research_vascular") return;
+      Object.assign(detailState, { endDate: endDisplay || null }, changes);
+      fetchAndRenderMetricDetail({ keepDisplay: true });
+    };
+    if (existingCard && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      body.querySelector(".vascular-result")?.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 220 });
+    }
+    ResearchUI.bindSegment(body.querySelector(".research-segment"), scope => update({scope}));
+    ResearchUI.bindDateStepper(body.querySelector("[data-research-stepper]"), period, endDate => update({endDate}));
+    const chart = body.querySelector(".vascular-chart");
+    if (chart) {
+      const heading = body.querySelector("[data-vascular-value]");
+      const caption = body.querySelector("[data-vascular-caption]");
+      const clear = () => { heading.textContent = fmtNum(data.latest.pwv, 1); caption.textContent = result; };
+      const inspect = event => {
+        if (vascularDialog.open) return;
+        const rect = chart.getBoundingClientRect();
+        const x = (event.clientX - rect.left) / rect.width * 324;
+        const found = positions.reduce((best, p, i) =>
+          Math.abs(p.x - x) <= Math.abs(positions[best].x - x) ? i : best, 0);
+        const row = points[found];
+        heading.textContent = fmtNum(row.pwv, 1);
+        caption.textContent = vascularDate(row.time_ms, true);
+      };
+      let startX = 0;
+      let dragging = false;
+      let reset;
+      chart.onpointerdown = event => {
+        clearTimeout(reset);
+        startX = event.clientX;
+        dragging = false;
+        chart.setPointerCapture(event.pointerId);
+        inspect(event);
+      };
+      chart.onpointermove = event => {
+        if (!chart.hasPointerCapture(event.pointerId)) return;
+        dragging ||= Math.abs(event.clientX - startX) > 4;
+        inspect(event);
+      };
+      chart.onpointerup = () => {
+        if (dragging) clear();
+        else reset = setTimeout(clear, 1200);
+      };
+      chart.onpointercancel = clear;
+    }
+    body.querySelector("[data-vascular-details]").onclick = event => openVascularHistory(data, event.currentTarget);
+  }
+
+  function openVascularHistory(initial, trigger) {
+    const body = $("vascular-history-body");
+    let data = initial;
+    let period = Boolean(data.source && data.end && data.sources.find(row => row.id === data.source)?.has_pwv);
+    let section = "measurements";
+    let request = 0;
+
+    function render() {
+      const owner = ++request;
+      if (!body.querySelector(".research-segment")) {
+        body.innerHTML = ResearchUI.segmentMarkup([{id:"period",label:"本周期"},{id:"all",label:"全部数据"}],
+          period ? "period" : "all","详情范围") + '<div data-research-history-content></div>';
+      }
+      body.querySelector("[data-research-option=period]").disabled = !data.end;
+      body.querySelector("[data-research-history-content]").innerHTML = `
+        ${!period && data.source ? `<select class="ios-date-input" data-history-section aria-label="记录类型">${Object.entries(vascularSections)
+          .map(([key, title]) => `<option value="${key}" ${key === section ? "selected" : ""}>${title}</option>`).join("")}</select>` : ""}
+        <div class="card grouped-card vascular-history-list"></div>`;
+      ResearchUI.bindSegment(body.querySelector(".research-segment"), next => {
+        period = next === "period";
+        if (period) section = "measurements";
+        render();
+      });
+      const sectionControl = body.querySelector("[data-history-section]");
+      if (sectionControl) sectionControl.onchange = () => { section = sectionControl.value; render(); };
+      const list = body.querySelector(".vascular-history-list");
+      let offset = 0;
+      const current = () => owner === request && vascularDialog.open && list.isConnected;
+      const params = () => ({ source: "all", revision: data.revision });
+      async function refresh(error) {
+        if (error.status !== 409) return false;
+        showToast("记录已更新");
+        try {
+          const next = await vascularRequest({ source: "all", scope: data.scope, end: data.end });
+          if (!current()) return true;
+          data = next;
+          render();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      async function load(trigger) {
+        trigger.disabled = true;
+        trigger.textContent = "正在加载";
+        try {
+          const page = await vascularRequest({ ...params(), section, offset,
+            ...(period ? { scope: data.scope, end: data.end } : {}) });
+          if (!current()) return;
+          trigger.remove();
+          for (const row of page.records) list.append(createRecord(row));
+          if (page.next_offset != null) {
+            offset = page.next_offset;
+            addButton("加载更多");
+          } else if (!list.children.length) {
+            list.innerHTML = '<p class="card-note">暂无记录</p>';
+          }
+        } catch (error) {
+          if (!current() || await refresh(error)) return;
+          trigger.disabled = false;
+          trigger.textContent = "读取失败，重试";
+        }
+      }
+      function addButton(text) {
+        const button = document.createElement("button");
+        button.className = "grouped-row";
+        button.type = "button";
+        button.textContent = text;
+        list.append(button);
+        button.onclick = () => load(button);
+        return button;
+      }
+      function createRecord(row) {
+        const card = document.createElement("details");
+        const fields = Object.entries(vascularFields).filter(([key]) => row.fields[key] != null);
+        const heading = row.fields.pwv == null ? vascularSections[section] : `${fmtNum(row.fields.pwv, 1)} 米/秒`;
+        card.innerHTML = `<summary class="grouped-row"><span>${escapeHtml(heading)}</span>
+          <span class="grouped-val">${row.time_ms == null ? "日期未知" : escapeHtml(vascularDate(row.time_ms, true))}</span></summary>
+          <div class="vascular-record-detail">${fields.map(([key, [label, unit = ""]]) =>
+            `<div class="kv-row"><span>${label}</span><strong>${fmtNum(row.fields[key], 1)} ${unit}</strong></div>`).join("")}
+          ${row.has_waveform ? '<button type="button" class="liquid-pill">查看波形</button>' : ""}</div>`;
+        const button = card.querySelector("button");
+        if (button) button.onclick = async () => {
+          button.disabled = true;
+          try {
+            const waveform = await vascularRequest({ ...params(), section: "waveform", id: row.id });
+            if (!current() || !card.open) return;
+            button.insertAdjacentHTML("beforebegin", waveform.signals.map(vascularSignal).join("") ||
+              '<p class="card-note">暂无波形</p>');
+            button.remove();
+          } catch (error) {
+            if (current() && !(await refresh(error))) button.textContent = "读取失败，重试";
+          } finally {
+            button.disabled = false;
+          }
+        };
+        return card;
+      }
+      if (data.source) load(addButton("加载记录"));
+      else list.innerHTML = '<p class="card-note">暂无记录</p>';
+    }
+    ResearchUI.openDetails(vascularDialog, trigger, render);
+  }
+
+  function vascularSignal(signal) {
+    const label = signal.label || (signal.type === "ecg" ? "心电波形" : "脉搏波形");
+    if (signal.status === "absent") return "";
+    if (signal.status !== "ok") return `<p class="card-note">${label}暂无法读取</p>`;
+    const last = signal.points.at(-1)?.[0] || 1;
+    const values = signal.points.map(point => point[1]);
+    const min = Math.min(...values);
+    const span = Math.max(...values) - min || 1;
+    const path = signal.points.map(([index, value]) =>
+      `${(5 + 310 * index / last).toFixed(1)},${(77 - 67 * (value - min) / span).toFixed(1)}`).join(" ");
+    return `<figure class="vascular-signal"><figcaption class="card-note">${label} · 相对幅度</figcaption>
+      <svg class="apple-svg-chart" viewBox="0 0 320 85" role="img" aria-label="${label}">
+        <polyline points="${path}" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      </svg></figure>`;
+  }
+
+  const respiratorySections = {
+    statistics:"测量统计", reports:"肺功能评估", active_tests:"主动测试", nights:"夜间指标",
+    respiratory_detail:"呼吸率采样", oxygen_detail:"血氧采样", rr_detail:"RR 间期",
+    temperature_detail:"温度采样", sleep_detail:"睡眠记录",
+  };
+  const detailRanges = [{id:"period",label:"本周期"},{id:"all",label:"全部记录"}];
+  let respiratoryInFlight = false;
+  let queuedRespiratory;
+
+  function respiratoryRequest(fields) {
+    const query = new URLSearchParams({type:"research_breath",view:"respiratory-v2",tz:vascularTimezone()});
+    Object.entries(fields).forEach(([key,value]) => { if (value != null) query.set(key,value); });
+    return apiJson(`/api/v1/dashboard/research?${query}`);
+  }
+
+  function requestRespiratoryOverview(fields) {
+    return new Promise((resolve, reject) => {
+      const run = () => {
+        respiratoryInFlight = true;
+        respiratoryRequest(fields).then(resolve, reject).finally(() => {
+          respiratoryInFlight = false;
+          const next = queuedRespiratory;
+          queuedRespiratory = null;
+          next?.run();
+        });
+      };
+      if (!respiratoryInFlight) run();
+      else {
+        queuedRespiratory?.reject(new Error("已切换周期"));
+        queuedRespiratory = {run,reject};
+      }
+    });
+  }
+
+  function respiratoryValue(metric, unit) {
+    if (!metric) return "—";
+    const validRange = metric.min != null && metric.max != null;
+    return (validRange ? `${fmtNum(metric.min,1)}–${fmtNum(metric.max,1)}` : fmtNum(metric.avg,1)) + " " + unit;
+  }
+
+  function respiratoryRange(title, metric, unit) {
+    const range = metric && metric.min != null && metric.max != null;
+    const fraction = range && metric.max > metric.min ? (metric.avg-metric.min)/(metric.max-metric.min) : .5;
+    return `<div class="research-range"><span class="card-note">${title}</span>
+      <strong>${escapeHtml(respiratoryValue(metric,unit))}</strong>
+      ${range ? `<svg viewBox="0 0 120 12" aria-hidden="true"><line x1="8" x2="112" y1="6" y2="6" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="${8+104*fraction}" cy="6" r="4" fill="currentColor"/></svg>` : ""}</div>`;
+  }
+
+  function renderRespiratoryOverview(body, data) {
+    const existing = body.querySelector(".respiratory-overview");
+    if (!existing) body.innerHTML = ResearchUI.segmentMarkup(SCOPE_LABELS,data.scope,"时间颗粒度");
+    const period = {end:data.end, max:new Date().toLocaleDateString("sv-SE"), scope:data.scope};
+    const assessment = data.latest_assessment;
+    const night = data.night;
+    const markup = `<div class="respiratory-overview">
+      ${ResearchUI.dateStepperMarkup(period)}
+      ${ResearchUI.setStatus(data.freshness)}
+      ${ResearchUI.chartCardMarkup("肺功能评估", assessment
+        ? `<p class="research-assessment">${escapeHtml(assessment.caption)}</p><p class="card-note">${escapeHtml(vascularDate(assessment.time_ms,true))}
+           ${assessment.newer_unknown ? " · 最近一条有结论的评估" : ""}</p>`
+        : '<p class="card-note">暂无可显示的评估</p>')}
+      ${ResearchUI.chartCardMarkup("风险趋势",'<p class="card-note">此期间暂无可显示的风险趋势</p>')}
+      ${ResearchUI.chartCardMarkup("测量指标", night
+        ? `<div class="research-range-grid">${respiratoryRange("呼吸率",night.respiration,"次/分")}
+          ${respiratoryRange("皮肤温度",night.temperature,"°C")}</div>
+          <p class="card-note">${night.start_ms ? "入睡 "+escapeHtml(vascularDate(night.start_ms,true))+" · " : ""}
+            ${night.start_ms ? "醒来 " : "记录时间 "}${escapeHtml(vascularDate(night.end_ms,true))}</p>`
+        : '<p class="card-note">此期间暂无夜间记录</p>')}
+      <button type="button" class="card grouped-row research-details-entry">查看测量统计 <span class="grouped-val">›</span></button>
+      </div>`;
+    if (existing) existing.outerHTML = markup;
+    else body.insertAdjacentHTML("beforeend",markup);
+    body.dataset.mountedMetric = data.metric;
+    const overview = body.querySelector(".respiratory-overview");
+    if (existing && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      overview.animate([{opacity:.55},{opacity:1}],{duration:220});
+    }
+    const update = changes => {
+      if (detailState?.metric !== data.metric) return;
+      Object.assign(detailState,{endDate:data.end},changes);
+      fetchAndRenderMetricDetail({keepDisplay:true});
+    };
+    ResearchUI.bindSegment(body.querySelector(".research-segment"),scope => update({scope}));
+    ResearchUI.bindDateStepper(overview.querySelector("[data-research-stepper]"),period,endDate => update({endDate}));
+    overview.querySelector(".research-details-entry").onclick = event => openRespiratoryDetails(data,event.currentTarget);
+  }
+
+  function openRespiratoryDetails(initial, trigger) {
+    const dialog = $("respiratory-history-dialog");
+    const body = $("respiratory-history-body");
+    let data = initial, range = "period", section = "statistics", version = 0;
+    function render() {
+      const owner = ++version;
+      if (!body.querySelector(".research-segment")) {
+        body.innerHTML = ResearchUI.segmentMarkup(detailRanges,range,"详情范围") + '<div data-research-history-content></div>';
+      }
+      body.querySelector("[data-research-history-content]").innerHTML = `<select class="ios-date-input" aria-label="记录类型">${Object.entries(respiratorySections).map(([id,title]) =>
+          `<option value="${id}" ${id===section?"selected":""}>${title}</option>`).join("")}</select>
+        ${ResearchUI.setStatus(data.freshness)}<div class="card grouped-card respiratory-records"></div>`;
+      ResearchUI.bindSegment(body.querySelector(".research-segment"),next => { range=next; render(); });
+      body.querySelector("select").onchange = event => { section=event.target.value; render(); };
+      const list = body.querySelector(".respiratory-records");
+      const current = () => version === owner && list.isConnected && dialog.open;
+      async function load(offset, button) {
+        if (button) button.disabled = true;
+        try {
+          const reply = await respiratoryRequest({section,offset,revision:data.revision,
+            ...(range==="period" ? {scope:data.scope,end:data.end} : {})});
+          if (!current()) return;
+          if (!offset) list.replaceChildren();
+          button?.remove();
+          if (section==="statistics") {
+            list.innerHTML = `<p class="card-note">暂无可分类的测量${reply.unknown_count ? " · "+reply.unknown_count+" 条等级未确认" : ""}</p>`;
+            return;
+          }
+          if (!reply.records.length) list.insertAdjacentHTML("beforeend",ResearchUI.setStatus("empty"));
+          for (const row of reply.records) {
+            const value = row.caption || (row.respiratory_rate != null ? `${fmtNum(row.respiratory_rate,1)} 次/分` :
+              row.respiration || row.temperature ? [respiratoryValue(row.respiration,"次/分"),respiratoryValue(row.temperature,"°C")].join(" · ") :
+              row.sample_count != null ? `${row.sample_count} 个采样点` :
+              row.skin_c != null ? `${fmtNum(row.skin_c,1)} °C` : respiratorySections[section]);
+            const preview = Array.isArray(row.preview) && row.preview.length>1 ? vascularSignal({
+              type:"respiratory",label:respiratorySections[section],status:"ok",points:row.preview.map((v,i)=>[i,v]),
+            }) : "";
+            list.insertAdjacentHTML("beforeend",`<details><summary class="grouped-row">
+              <span>${escapeHtml(value)}<small class="seg-time">${escapeHtml(vascularDate(row.time_ms,true))}</small></span>
+              <span class="grouped-val">›</span></summary>
+              <div class="vascular-record-detail">${preview || `<p class="card-note">${row.end_ms ? "结束 "+escapeHtml(vascularDate(row.end_ms,true)) : escapeHtml(row.title || respiratorySections[section])}</p>`}</div>
+              </details>`);
+          }
+          if (reply.next_offset != null) {
+            const more = document.createElement("button");
+            more.className="grouped-row"; more.type="button"; more.textContent="加载更多";
+            more.onclick=()=>load(reply.next_offset,more); list.append(more);
+          }
+        } catch (error) {
+          if (!current()) return;
+          if (error.status===409) {
+            try {
+              const latest=await respiratoryRequest({scope:data.scope,end:data.end});
+              if (current()) {data=latest; render();}
+              return;
+            } catch { if (!current()) return; }
+          }
+          if (button) button.disabled=false;
+          else {
+            list.innerHTML='<button type="button" class="grouped-row">读取失败，重试</button>';
+            list.querySelector("button").onclick=()=>load(0);
+          }
+        }
+      }
+      list.innerHTML=ResearchUI.setStatus("loading");
+      load(0);
+    }
+    ResearchUI.openDetails(dialog,trigger,render);
+  }
+
+  function renderResearchDetail(body, data) {
+    const panel = RESEARCH_PANELS[data.metric];
+    const formatDate = row => row.date || new Date(row.time).toLocaleString("zh-CN", { hour12: false });
+    const points = data.samples.filter(row => Number.isFinite(row.value)).slice(-120);
+    const latest = points.at(-1);
+    const values = points.map(row => row.value);
+    const floor = Math.min(...values) - 1;
+    const ceiling = Math.max(...values) + 1;
+    const plot = points.map((row, index) => [
+      10 + 300 * index / Math.max(points.length - 1, 1),
+      90 - 75 * (row.value - floor) / (ceiling - floor),
+    ]);
+    const paths = plot.map(([x, y]) => x.toFixed(1) + "," + y.toFixed(1)).join(" ");
+    const unit = escapeHtml(panel.unit);
+    const reports = data.reports.map(row => `
+      <div class="grouped-row">
+        <span><strong>${escapeHtml(row.title || "研究评估")}</strong><small class="seg-time">${escapeHtml(formatDate(row))}</small></span>
+        <span>${escapeHtml(row.result || "—")}${Number(row.heart_rate) > 0 ? `<small class="seg-time">${fmtNum(row.heart_rate, 0)} 次/分</small>` : ""}</span>
+      </div>`).join("");
+    const history = data.samples.slice(-14).reverse().map(row => `
+      <div class="kv-row"><span class="kv-k">${escapeHtml(formatDate(row))}</span><span class="kv-v">
+        ${row.value == null ? "—" : fmtNum(row.value, 1) + " " + unit}
+        ${row.diastolic != null ? " / " + fmtNum(row.diastolic, 0) : ""}
+        ${row.altitude != null ? " · " + fmtNum(row.altitude, 0) + " 米" : ""}
+        ${row.origin ? " · " + escapeHtml(row.origin) : ""}
+        ${Number(row.heart_rate) > 0 ? " · " + fmtNum(row.heart_rate, 0) + " 次/分" : ""}
+      </span></div>`).join("");
+    body.dataset.mountedMetric = data.metric;
+    body.innerHTML = `
+      <div class="section-head"><h2>研究结果</h2></div>
+      <div class="card grouped-card">${reports || '<p class="card-note">暂无可展示的研究结果</p>'}</div>
+      <div class="section-head"><h2>${escapeHtml(panel.trend)}</h2></div>
+      <div class="card apple-chart-card">
+        ${latest ? `<div class="scrub-main-row"><strong class="scrub-value" style="color:${panel.color}">${fmtNum(latest.value, 1)}</strong><span class="scrub-unit">${unit}</span></div>
+        <p class="card-note">${escapeHtml(formatDate(latest))}</p>
+        <svg class="apple-svg-chart" viewBox="0 0 320 105" role="img" aria-label="${escapeHtml(panel.trend)}">
+          <path d="M10 15H310 M10 52.5H310 M10 90H310" fill="none" stroke="var(--border)"/>
+          <polyline points="${paths}" fill="none" stroke="${panel.color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          ${plot.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.6" fill="${panel.color}"/>`).join("")}
+        </svg>` : '<p class="card-note">暂无趋势数据</p>'}
+        ${data.metric === "research_sleep" ? '<p class="card-note">风险等级、整夜血氧和心率均来自华为运动健康。趋势图展示睡眠汇总。</p>' : ""}
+      </div>
+      ${history ? `<div class="section-head"><h2>历史记录</h2></div><div class="card"><div class="kv-list">${history}</div></div>` : ""}
+    `;
+  }
+
   function normalizeTemperatureMetric(metric) {
     return metric === "body_temperature" || metric === "skin_temperature" ? "temperature" : metric;
   }
@@ -2739,7 +3731,7 @@
       });
       mdView.classList.remove("hidden");
       $("detail-back-label").textContent = detailState.fromTab === "all-health" ? "所有健康数据" : (TAB_TITLES[detailState.fromTab] || "返回");
-      $("detail-nav-title").textContent = detailDataCache.title || METRIC_META[metric]?.title || "详情";
+      $("detail-nav-title").textContent = detailDataCache.title || RESEARCH_PANELS[metric]?.title || METRIC_META[metric]?.title || "详情";
       return;
     }
 
@@ -2760,7 +3752,7 @@
 
     if (body) body.removeAttribute("data-mounted-metric");
     $("detail-back-label").textContent = detailState.fromTab === "all-health" ? "所有健康数据" : (TAB_TITLES[detailState.fromTab] || "返回");
-    $("detail-nav-title").textContent = METRIC_META[metric]?.title || "详情";
+    $("detail-nav-title").textContent = RESEARCH_PANELS[metric]?.title || METRIC_META[metric]?.title || "详情";
     if (mdView) {
       if (restoringNavigation) freezePanelAnimations(mdView);
       else mdView.classList.remove("no-anim-replay");
@@ -2795,7 +3787,7 @@
             detailDataCache = prewarmedData;
             detailState.pendingDir = null;
             detailState.endDate = prewarmedData.anchor_date || detailState.endDate;
-            $("detail-nav-title").textContent = prewarmedData.title || METRIC_META[metric]?.title || "详情";
+            $("detail-nav-title").textContent = prewarmedData.title || RESEARCH_PANELS[metric]?.title || METRIC_META[metric]?.title || "详情";
             renderMetricDetailScreen(prewarmedData, "initial");
             sealOneShotAnimations(mdView);
           },
@@ -2830,7 +3822,8 @@
   }
 
   function metricQueryKey(state) {
-    return `${state.metric}|${state.scope}|${state.endDate || ""}|${state.ecgId || ""}`;
+    const key = `${state.metric}|${state.scope}|${state.endDate || ""}|${state.ecgId || ""}`;
+    return ["research_vascular","research_breath"].includes(state.metric) ? `${key}|${vascularTimezone()}` : key;
   }
 
   async function fetchMetricData(state) {
@@ -2840,7 +3833,13 @@
     const epoch = preloadEpoch;
     const req = (async () => {
       let data;
-      if (state.metric === "ecg" || state.metric === "ecg_record") {
+      if (state.metric === "research_vascular") {
+        data = await vascularRequest({ source: "all", scope: state.scope, end: state.endDate });
+      } else if (state.metric === "research_breath") {
+        data = await requestRespiratoryOverview({scope:state.scope,end:state.endDate});
+      } else if (RESEARCH_PANELS[state.metric]) {
+        data = await apiJson(`/api/v1/dashboard/research?type=${state.metric}`);
+      } else if (state.metric === "ecg" || state.metric === "ecg_record") {
         const query = state.ecgId ? `?id=${encodeURIComponent(state.ecgId)}` : "";
         data = await apiJson(`/api/v1/dashboard/ecg${query}`);
         data.metric = state.metric;
@@ -2874,7 +3873,7 @@
     const request = ++metricRequest;
     const state = detailState;
 
-    if ((!detailDataCache || detailDataCache.metric !== detailState.metric) && !opts.afterOpening && !metricQueryCache.has(metricQueryKey(state))) {
+    if ((!detailDataCache || detailDataCache.metric !== detailState.metric) && !opts.afterOpening && !opts.keepDisplay && !metricQueryCache.has(metricQueryKey(state))) {
       $("metric-detail-body").innerHTML = '<div class="card"><div class="card-note">正在加载详细数据...</div></div>';
     }
     let data;
@@ -2883,7 +3882,13 @@
     } catch (error) {
       if (opts.afterOpening && !(await opts.afterOpening)) return;
       if (request === metricRequest && state === detailState) {
-        $("metric-detail-body").innerHTML = `<div class="card"><div class="card-note">加载详细数据失败：${escapeHtml(error.message)}</div></div>`;
+        const failed = $("metric-detail-body");
+        if (["research_vascular","research_breath"].includes(state.metric)) {
+          failed.innerHTML = '<div class="card"><p class="card-note">暂时无法读取</p><button type="button" class="liquid-pill">重试</button></div>';
+          failed.querySelector("button").onclick = () => fetchAndRenderMetricDetail();
+        } else {
+          failed.innerHTML = `<div class="card"><div class="card-note">加载详细数据失败：${escapeHtml(error.message)}</div></div>`;
+        }
       }
       return;
     }
@@ -2894,7 +3899,7 @@
       const navDir = detailState.pendingDir || "crossfade";
       detailState.pendingDir = null;
       detailState.endDate = data.anchor_date || detailState.endDate;
-      $("detail-nav-title").textContent = data.title || METRIC_META[detailState.metric]?.title || "详情";
+      $("detail-nav-title").textContent = data.title || RESEARCH_PANELS[detailState.metric]?.title || METRIC_META[detailState.metric]?.title || "详情";
       renderMetricDetailScreen(data, navDir);
       if (opts.afterOpening) sealOneShotAnimations($("metric-detail-view"));
     }
@@ -6093,7 +7098,7 @@
       onSelect: (format) => {
         const exportCanvas = document.createElement("canvas");
         if (format !== "CSV") drawEcgWaveform(exportCanvas, samples, hz, 1, true);
-        window.__panelNative?.exportEcg?.(String(record.start_ms), format,
+        window.__panelNative?.exportEcg?.(String(record.archive_id ?? record.start_ms), format,
           format === "CSV" ? "" : exportCanvas.toDataURL("image/png").split(",")[1]);
       },
     });
@@ -6157,7 +7162,7 @@
   }
 
   function queueContextualMetricPreloads(data, navDir) {
-    if (!data?.metric || navDir === "resize" || !detailState) return;
+    if (!data?.metric || RESEARCH_PANELS[data.metric] || navDir === "resize" || !detailState) return;
     if (data.metric === "ecg") {
       queueEcgRecordPreloads(data.records || [], 4, true);
       return;
@@ -6178,6 +7183,21 @@
     const body = $("metric-detail-body");
     body.classList.toggle("no-anim-replay", navDir === "resize");
     queueContextualMetricPreloads(data, navDir);
+    if (data?.metric === "research_breath") {
+      renderRespiratoryOverview(body, data);
+      return;
+    }
+    if (data?.metric === "research_vascular") {
+      renderVascularOverview(body, data);
+      return;
+    }
+    if (RESEARCH_PANELS[data?.metric]) {
+      if (data.metric === "research_sleep") renderSleepApneaDetail(body, data);
+      else if (data.metric === "research_heart") renderHeartResearchDetail(body, data);
+      else renderResearchDetail(body, data);
+      appendResearchSections(body, data);
+      return;
+    }
     if (data?.metric === "ecg" || data?.metric === "ecg_record") {
       body.dataset.mountedMetric = data.metric;
       if (data.metric === "ecg_record") renderEcgRecord(body, data);
@@ -7048,16 +8068,15 @@
       sub: getDefaultHeroSub(data),
     };
 
+    const yLo = 20;
+    const yHi = 220;
+    const yTicks = [20, 70, 120, 170, 220];
+    const mapY = (v) => pTop + ((yHi - Math.max(yLo, Math.min(yHi, Number(v)))) / (yHi - yLo)) * plotH;
     const hrSeries = data.scope === "D" ? (data.hr_series || []) : [];
     if (data.scope === "D" && hrSeries.length >= 2) {
-      const vals = hrSeries.map((pt) => Number(pt.v));
-      if (data.rest_ref != null) vals.push(Number(data.rest_ref));
-      const [yLo, yHi, yTicks] = niceBounds(vals, 40, 140);
       const mapX = (m) => pLeft + (Math.max(0, Math.min(1440, Number(m))) / 1440) * plotW;
-      const mapY = (v) => pTop + ((yHi - Number(v)) / Math.max(yHi - yLo, 1e-6)) * plotH;
 
       const gridSvg = yTicks
-        .filter((t) => t >= yLo && t <= yHi)
         .map((t) => {
           const y = mapY(t).toFixed(1);
           return `<line x1="${pLeft}" y1="${y}" x2="${pRight}" y2="${y}" stroke="${p.grid}" stroke-width="1"/><text x="${W - 2}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${p.text2}">${Math.round(t)}</text>`;
@@ -7159,14 +8178,10 @@
     }
 
     const buckets = data.buckets || [];
-    const vals = buckets.flatMap((b) => [b.min, b.max, b.avg, b.rest]).filter((v) => v != null).map(Number);
-    const [yLo, yHi, yTicks] = niceBounds(vals, 40, 120);
     const n = Math.max(buckets.length, 1);
     const slotW = plotW / n;
-    const mapY = (v) => pTop + ((yHi - Number(v)) / Math.max(yHi - yLo, 1e-6)) * plotH;
 
     const gridSvg = yTicks
-      .filter((t) => t >= yLo && t <= yHi)
       .map((t) => {
         const y = mapY(t).toFixed(1);
         return `<line x1="${pLeft}" y1="${y}" x2="${pRight}" y2="${y}" stroke="${p.grid}" stroke-width="1"/><text x="${W - 2}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${p.text2}">${Math.round(t)}</text>`;
@@ -9862,7 +10877,7 @@
   // -----------------------------------------------------------------------
 
   const dataExportOptions = [
-    { value: "DECRYPTED", label: "导出已解密全量数据库", meta: "保留华为运动健康原始表，可用 SQLite 工具打开" },
+    { value: "DECRYPTED", label: "导出已解密全量数据库", meta: "ZIP 包含华为运动健康主库及华为创新研究数据库" },
     { value: "ENCRYPTED", label: "导出原始数据库快照", meta: "保存华为运动健康数据库原文件" },
     { value: "PANEL", label: "导出面板数据库", meta: "保存面板使用的整理后数据" },
     { value: "KEY", label: "导出 SQLCipher 密钥文件" },

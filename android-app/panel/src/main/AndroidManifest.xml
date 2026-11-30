@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <package android:name="com.huawei.health" />
+        <package android:name="com.huawei.study.hiresearch" />
     </queries>
     <application android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
