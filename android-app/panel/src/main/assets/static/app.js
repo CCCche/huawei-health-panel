@@ -422,6 +422,7 @@
     vo2max: { title: "最大摄氧量", colorVar: "var(--apple-red)", hexLight: "#FF3B30", hexDark: "#FF453A" },
     training_index: { title: "训练指数", colorVar: "var(--apple-blue)", hexLight: "#007AFF", hexDark: "#0A84FF" },
     running_index: { title: "跑步指数", colorVar: "var(--apple-green)", hexLight: "#28CD41", hexDark: "#30D158" },
+    body: { title: "体重与身体成分", colorVar: "var(--apple-red)", hexLight: "#FF2D55", hexDark: "#FF375F" },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -3844,6 +3845,10 @@
         data = await apiJson(`/api/v1/dashboard/ecg${query}`);
         data.metric = state.metric;
         data.title = METRIC_META[state.metric].title;
+      } else if (state.metric === "body") {
+        data = await apiJson(`/api/v1/dashboard/body?days=${encodeURIComponent(state.scope === "D" ? 30 : 365)}`);
+        data.metric = "body";
+        data.title = METRIC_META.body.title;
       } else {
         const qs = new URLSearchParams({
           type: state.metric,
@@ -4363,6 +4368,16 @@
           <path d="M7 20l3-6 2.5 1.5L15 20"/>
           <path d="M6 12l4-3 3 2 4-3"/>
           <polyline points="16 17 20 13 20 17" stroke-width="1.8"/>
+        </svg>
+      `;
+    }
+    if (metric === "body") {
+      // Body scale / weight
+      return `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.5" y="4" width="17" height="16" rx="3"/>
+          <path d="M12 8.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/>
+          <path d="M12 11l2-1.6"/>
         </svg>
       `;
     }
@@ -6352,6 +6367,91 @@
     return `${value > 0 ? "+" : ""}${fmtNum(value, 1)}`;
   }
 
+  function renderBodyDetail(body, data) {
+    if (!data || data.empty) {
+      body.innerHTML = '<div class="card"><div class="card-note">暂无身体测量数据。请在华为运动健康中使用体脂秤测量后重新同步。</div></div>';
+      return;
+    }
+    const p = getThemePalette();
+    const cards = data.cards || [];
+    const hero = data.hero;
+    const cardGrid = cards.map((c) => `
+      <div class="mini-stat-card">
+        <div class="mini-stat-label">${escapeHtml(c.label)}</div>
+        <div class="mini-stat-value">${fmtNum(c.value, c.unit === "kg" || c.unit === "%" ? 1 : 0)}<span class="mini-stat-unit">${escapeHtml(c.unit)}</span></div>
+        ${c.date ? `<div class="mini-stat-foot">${escapeHtml(c.date)}</div>` : ""}
+      </div>`).join("");
+
+    const series = data.series || {};
+    const weightPts = series.weight_kg || [];
+    const fatPts = series.body_fat_rate || [];
+    const chartHtml = renderBodyTrendChart(weightPts, fatPts, p);
+
+    const records = data.records || [];
+    const recordRows = records.map((r) => {
+      const bits = [];
+      if (r.weight_kg != null) bits.push(`体重 ${fmtNum(r.weight_kg, 2)} kg`);
+      if (r.body_fat_rate != null) bits.push(`体脂率 ${fmtNum(r.body_fat_rate, 1)}%`);
+      if (r.muscle_mass_kg != null) bits.push(`肌肉 ${fmtNum(r.muscle_mass_kg, 1)} kg`);
+      if (r.bmi != null) bits.push(`BMI ${fmtNum(r.bmi, 1)}`);
+      return `<div class="grouped-row body-record-row">
+        <span class="grouped-row-left"><span class="grouped-title">${escapeHtml(r.date)}</span></span>
+        <span class="grouped-row-right"><span class="grouped-val">${escapeHtml(bits.join(" · ") || "—")}</span></span>
+      </div>`;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="apple-chart-card body-hero-card">
+        <div class="body-hero-kicker">${escapeHtml(hero?.kicker || "最近一次体重")}</div>
+        <div class="body-hero-value">${hero ? escapeHtml(hero.primary) : "—"}<span class="body-hero-unit">${hero ? escapeHtml(hero.unit) : ""}</span></div>
+        <div class="body-hero-foot">${escapeHtml(hero?.range_label || "")}</div>
+      </div>
+      <div class="section-head"><h2>最新身体成分</h2></div>
+      <div class="mini-stats-grid">${cardGrid || '<div class="card-note">暂无指标</div>'}</div>
+      <div class="section-head"><h2>趋势</h2></div>
+      <div class="apple-chart-card">${chartHtml}</div>
+      <div class="section-head"><h2>最近称量</h2></div>
+      <div class="card grouped-card">${recordRows || '<div class="card-note">暂无记录</div>'}</div>
+      <p class="card-note">数据来自华为体脂秤，经本机数据库同步。部分早期记录仅含体重，体脂率等指标可能缺失。</p>
+    `;
+  }
+
+  function renderBodyTrendChart(weightPts, fatPts, palette) {
+    if (!weightPts.length && !fatPts.length) return '<div class="card-note">本周期暂无趋势数据</div>';
+    const W = 320, H = 200, left = 8, right = 312, top = 16, bottom = 170;
+    const plotW = right - left, plotH = bottom - top;
+    const all = weightPts.map((p) => p.value);
+    const lo = Math.min(...all), hi = Math.max(...all);
+    const pad = Math.max(0.5, (hi - lo) * 0.15);
+    const yLo = lo - pad, yHi = hi + pad;
+    const span = Math.max(0.001, yHi - yLo);
+    const y = (v) => bottom - (v - yLo) / span * plotH;
+    const n = weightPts.length;
+    const x = (i) => n === 1 ? (left + right) / 2 : left + i * plotW / (n - 1);
+    let path = "";
+    weightPts.forEach((pt, i) => { path += `${i ? "L" : "M"}${x(i).toFixed(1)},${y(pt.value).toFixed(1)} `; });
+    const dots = weightPts.map((pt, i) =>
+      `<circle cx="${x(i).toFixed(1)}" cy="${y(pt.value).toFixed(1)}" r="2.6" fill="${palette?.hexLight || "#FF2D55"}"/>`
+    ).join("");
+    const first = weightPts[0], last = weightPts[weightPts.length - 1];
+    return `
+      <div class="chart-legend"><span><i style="background:${palette?.hexLight || "#FF2D55"}"></i>体重 (kg)</span></div>
+      <div class="svg-chart-wrap">
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="体重趋势图">
+          <line x1="${left}" y1="${y(yHi)}" x2="${right}" y2="${y(yHi)}" stroke="var(--chart-grid)" stroke-width="1"/>
+          <line x1="${left}" y1="${y((yLo + yHi) / 2)}" x2="${right}" y2="${y((yLo + yHi) / 2)}" stroke="var(--chart-grid)" stroke-width="1"/>
+          <line x1="${left}" y1="${y(yLo)}" x2="${right}" y2="${y(yLo)}" stroke="var(--chart-grid)" stroke-width="1"/>
+          <path d="${path}" fill="none" stroke="${palette?.hexLight || "#FF2D55"}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          ${dots}
+          <text x="${left}" y="${H - 4}" class="chart-axis-label">${escapeHtml(first?.date || "")}</text>
+          <text x="${right}" y="${H - 4}" text-anchor="end" class="chart-axis-label">${escapeHtml(last?.date || "")}</text>
+          <text x="${left}" y="${top - 4}" class="chart-axis-label">${fmtNum(yHi, 1)} kg</text>
+        </svg>
+      </div>
+      ${fatPts.length ? `<p class="card-note">体脂率记录 ${fatPts.length} 条，最近 ${fmtNum(fatPts[fatPts.length - 1].value, 1)}%（${escapeHtml(fatPts[fatPts.length - 1].date)}）</p>` : ""}
+    `;
+  }
+
   function renderTemperatureDetail(body, data) {
     const scope = data.scope || detailState.scope;
     const daily = scope === "D";
@@ -7163,6 +7263,7 @@
 
   function queueContextualMetricPreloads(data, navDir) {
     if (!data?.metric || RESEARCH_PANELS[data.metric] || navDir === "resize" || !detailState) return;
+    if (data.metric === "body") return;
     if (data.metric === "ecg") {
       queueEcgRecordPreloads(data.records || [], 4, true);
       return;
@@ -7207,6 +7308,11 @@
     if (data?.metric === "temperature") {
       body.dataset.mountedMetric = data.metric;
       renderTemperatureDetail(body, data);
+      return;
+    }
+    if (data?.metric === "body") {
+      body.dataset.mountedMetric = data.metric;
+      renderBodyDetail(body, data);
       return;
     }
     if (!data || data.empty) {
@@ -9227,6 +9333,7 @@
       { metric: "vo2max", scope: "6M", title: "最大摄氧量 (VO₂ Max)", color: "var(--apple-red)", bg: "rgba(255,59,48,0.12)", val: ath.vo2max?.latest != null ? `${fmtNum(ath.vo2max.latest, 1)} mL/kg·min` : "-" },
       { metric: "training_index", scope: "M", title: "训练指数与负荷", color: "var(--apple-blue)", bg: "rgba(0,122,255,0.12)", val: ath.training_index?.tsb != null ? `${ath.training_index.tsb >= 0 ? "+" : ""}${fmtNum(ath.training_index.tsb, 1)} 分` : "-" },
       { metric: "running_index", scope: "6M", title: "跑步指数 (RAI)", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: ath.running_index?.latest != null ? `${fmtNum(ath.running_index.latest, 1)} 分` : "-" },
+      { metric: "body", scope: "W", title: "体重与身体成分", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: "查看趋势 ›" },
     ];
 
   }

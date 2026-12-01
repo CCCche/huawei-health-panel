@@ -3,8 +3,8 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from dashboard_api import (
-    get_day_detail, get_metric_detail, get_overview, get_pro_insights,
-    get_workout_detail_full, get_workouts_list,
+    get_body_measurements, get_day_detail, get_metric_detail, get_overview,
+    get_pro_insights, get_workout_detail_full, get_workouts_list,
 )
 from db import open_health_db
 from ecg import list_records
@@ -75,6 +75,8 @@ def read(database, tool, args):
         return result
     if tool == "get_pro_insights":
         return get_pro_insights(database)
+    if tool == "get_body_measurements":
+        return get_body_measurements(database, integer(args, "days", 365, 1, 3662))
     if tool == "get_ecg_records":
         return list_records(database, integer(args, "days", 30, 1, 365), boolean(args, "include_waveform"))
     if tool not in {"get_daily_summary", "get_sleep_sessions"}:

@@ -19,7 +19,8 @@ internal class PanelMcpProtocol(private val read: (String, JSONObject) -> String
           {"name":"get_workout_detail","description":"单次训练分段、心率区间及跑姿；GPS 等时间序列需显式请求","inputSchema":{"type":"object","properties":{"workout_id":{"type":"integer","minimum":1},"include_series":{"type":"boolean","default":false}},"required":["workout_id"]}},
           {"name":"get_sleep_sessions","description":"截至最近睡眠记录的科学睡眠和小睡","inputSchema":{"type":"object","properties":{"days":{"type":"integer","default":14,"minimum":1,"maximum":365}}}},
           {"name":"get_ecg_records","description":"查询心电图记录可用状态","inputSchema":{"type":"object","properties":{"days":{"type":"integer","default":30,"minimum":1,"maximum":365},"include_waveform":{"type":"boolean","default":false}}}},
-          {"name":"get_pro_insights","description":"训练负荷、睡眠关联和有氧效率","inputSchema":{"type":"object","properties":{}}}
+          {"name":"get_pro_insights","description":"训练负荷、睡眠关联和有氧效率","inputSchema":{"type":"object","properties":{}}},
+          {"name":"get_body_measurements","description":"体重秤身体成分：体重、体脂率、肌肉量趋势与最近称量记录","inputSchema":{"type":"object","properties":{"days":{"type":"integer","default":365,"minimum":1,"maximum":3662}}}}
         ]
         """.trimIndent(),
     ).apply {

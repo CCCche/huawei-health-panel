@@ -12,8 +12,8 @@ from threading import RLock
 from urllib.parse import parse_qs
 
 from dashboard_api import (
-    export_workout_gpx, get_day_detail, get_metric_detail, get_overview, get_pro_insights,
-    get_workout_detail_full, get_workouts_list,
+    export_workout_gpx, get_body_measurements, get_day_detail, get_metric_detail,
+    get_overview, get_pro_insights, get_workout_detail_full, get_workouts_list,
 )
 from db import open_health_db, upsert_batch
 from research import extract_sleep_apnea, get_research, update_summary
@@ -23,7 +23,8 @@ from research_records import VASCULAR
 import vascular_research as vascular
 import respiratory_research as respiratory
 from health_import import (
-    extract_daily_summary, extract_devices, extract_ecg, extract_sleep_sessions, extract_vitals, extract_workouts,
+    extract_body_measurements, extract_daily_summary, extract_devices, extract_ecg,
+    extract_sleep_sessions, extract_vitals, extract_workouts,
 )
 
 # _import_lock serializes background import_snapshot / clear_database calls;
@@ -109,6 +110,7 @@ def import_snapshot(
         incremental = False
         daily_total = 0
         workouts_total = 0
+        body_total = 0
         try:
             with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as source_db:
                 source_db.row_factory = sqlite3.Row
@@ -130,6 +132,7 @@ def import_snapshot(
                         upsert_batch(target, {"sync_meta": meta})
                         daily_total = target.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
                         workouts_total = target.execute("SELECT COUNT(*) FROM workouts;").fetchone()[0]
+                        body_total = target.execute("SELECT COUNT(*) FROM body_measurements;").fetchone()[0]
                         _finalize(target)
                 elif tables.intersection({"hihealth_stat_day", "sample_sequence", "sample_session_core", "sample_point_health"}):
                     for name, columns in _optional_tables.items():
@@ -181,8 +184,13 @@ def import_snapshot(
                             "sync_meta": meta,
                         })
                         vitals = extract_vitals(source_db, timezone, now_ms, min_mod_ms, hourly_start_ms)
-                        upsert_batch(target, {"vitals_points": vitals,
-                                              "ecg_records": extract_ecg(source_db, timezone, now_ms)})
+                        upsert_batch(target, {
+                            "vitals_points": vitals,
+                            "ecg_records": extract_ecg(source_db, timezone, now_ms),
+                            "body_measurements": extract_body_measurements(
+                                source_db, timezone, now_ms, min_mod_ms, window_start_ms
+                            ),
+                        })
                         with target:
                             target.executemany("""
                                 INSERT OR REPLACE INTO sleep_apnea_results(start_ms, end_ms, risk_code)
@@ -202,6 +210,7 @@ def import_snapshot(
                         upsert_batch(target, {"daily_summary": temperature_summary, "synced_at_ms": now_ms})
                         daily_total = target.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
                         workouts_total = target.execute("SELECT COUNT(*) FROM workouts;").fetchone()[0]
+                        body_total = target.execute("SELECT COUNT(*) FROM body_measurements;").fetchone()[0]
                         _finalize(target)
                 else:
                     raise ValueError("未识别到华为运动健康或面板数据库")
@@ -212,7 +221,8 @@ def import_snapshot(
             _remove_database(temporary)
 
     return json.dumps(
-        {"daily": int(daily_total), "workouts": int(workouts_total), "incremental": incremental},
+        {"daily": int(daily_total), "workouts": int(workouts_total),
+         "body": int(body_total), "incremental": incremental},
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -347,6 +357,8 @@ def request(database, path, query):
                 if metric == "heart_rate":
                     detail["latest_ecg"] = next(iter(list_records(database, days=1, include_preview=True)["records"]), None)
                 return _reply(200, detail)
+            if path == "/api/v1/dashboard/body":
+                return _reply(200, get_body_measurements(database, int(arg("days", "365"))))
             if path == "/api/v1/dashboard/day":
                 return _reply(200, get_day_detail(database, date_str=arg("date")))
             if path == "/api/v1/dashboard/workouts":

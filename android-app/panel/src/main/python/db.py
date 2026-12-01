@@ -179,6 +179,32 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS body_measurements (
+    start_ms INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    start_iso TEXT NOT NULL,
+    weight_kg REAL,
+    bmi REAL,
+    body_fat_rate REAL,
+    body_fat_mass_kg REAL,
+    muscle_mass_kg REAL,
+    skeletal_muscle_mass_kg REAL,
+    moisture_kg REAL,
+    moisture_rate REAL,
+    bone_salt_kg REAL,
+    protein_rate REAL,
+    basal_metabolism_kcal REAL,
+    visceral_fat_level REAL,
+    body_score REAL,
+    body_age REAL,
+    height_cm REAL,
+    impedance_ohm REAL,
+    segment_impedance_json TEXT,
+    extra_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_body_date ON body_measurements(date);
 """
 
 DAILY_COLS = [
@@ -225,6 +251,15 @@ WORKOUT_COLS = [
     "track_points_gz", "updated_at_ms",
 ]
 
+BODY_COLS = [
+    "start_ms", "date", "start_iso", "weight_kg", "bmi", "body_fat_rate",
+    "body_fat_mass_kg", "muscle_mass_kg", "skeletal_muscle_mass_kg",
+    "moisture_kg", "moisture_rate", "bone_salt_kg", "protein_rate",
+    "basal_metabolism_kcal", "visceral_fat_level", "body_score", "body_age",
+    "height_cm", "impedance_ohm", "segment_impedance_json", "extra_json",
+    "updated_at_ms",
+]
+
 
 def _configure_connection(con: sqlite3.Connection, readonly: bool = False) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
@@ -242,6 +277,37 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
                 "temp_last", "skin_temp_baseline_delta"):
         if col not in existing:
             con.execute(f"ALTER TABLE daily_summary ADD COLUMN {col} REAL;")
+
+    # body_measurements was added after v1.1.0; create it on existing databases too.
+    body_cols = {r[1] for r in con.execute("PRAGMA table_info(body_measurements);").fetchall()}
+    if not body_cols:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS body_measurements (
+                start_ms INTEGER PRIMARY KEY,
+                date TEXT NOT NULL,
+                start_iso TEXT NOT NULL,
+                weight_kg REAL,
+                bmi REAL,
+                body_fat_rate REAL,
+                body_fat_mass_kg REAL,
+                muscle_mass_kg REAL,
+                skeletal_muscle_mass_kg REAL,
+                moisture_kg REAL,
+                moisture_rate REAL,
+                bone_salt_kg REAL,
+                protein_rate REAL,
+                basal_metabolism_kcal REAL,
+                visceral_fat_level REAL,
+                body_score REAL,
+                body_age REAL,
+                height_cm REAL,
+                impedance_ohm REAL,
+                segment_impedance_json TEXT,
+                extra_json TEXT,
+                updated_at_ms INTEGER NOT NULL
+            );
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_body_date ON body_measurements(date);")
     con.commit()
 
 
@@ -289,6 +355,7 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         "vitals_points": 0,
         "workouts": 0,
         "devices": 0,
+        "body_measurements": 0,
     }
     now_ms = int(payload.get("synced_at_ms") or 0)
 
@@ -336,6 +403,15 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             con.executemany(sql, vals)
             counts["workouts"] = len(vals)
 
+        body_rows = payload.get("body_measurements") or []
+        if body_rows:
+            # Nullable metric columns are COALESCEd so partial weigh-ins never wipe earlier fields.
+            coalesce = set(BODY_COLS) - {"start_ms", "date", "start_iso", "updated_at_ms"}
+            sql = _build_upsert_sql("body_measurements", BODY_COLS, ["start_ms"], coalesce_cols=coalesce)
+            vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in BODY_COLS) for row in body_rows]
+            con.executemany(sql, vals)
+            counts["body_measurements"] = len(vals)
+
         device_rows = payload.get("devices") or []
         if device_rows:
             sql = _build_upsert_sql("devices", ["id", "device_name", "model", "manufacturer", "firmware_version"], ["id"])
@@ -371,8 +447,11 @@ def get_db_status(db_path: str | Path) -> dict[str, Any]:
     con = open_health_db(path, readonly=True)
     try:
         counts = {}
-        for tbl in ("daily_summary", "sleep_sessions", "vitals_points", "workouts", "devices"):
-            counts[tbl] = con.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0]
+        for tbl in ("daily_summary", "sleep_sessions", "vitals_points", "workouts", "devices", "body_measurements"):
+            try:
+                counts[tbl] = con.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0]
+            except sqlite3.OperationalError:
+                counts[tbl] = 0
 
         date_range = con.execute("SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM daily_summary;").fetchone()
         vitals_range = con.execute("SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM vitals_points;").fetchone()

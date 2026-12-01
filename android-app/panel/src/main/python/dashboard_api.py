@@ -7,6 +7,7 @@ import datetime as dt
 import gzip
 import json
 import math
+import sqlite3
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
@@ -2680,6 +2681,124 @@ METRIC_TITLES = {
     "training_index": "训练指数",
     "running_index": "跑步指数",
 }
+
+
+# ---------------------------------------------------------------------------
+# Body composition (weight scale) — independent read-only aggregation.
+# Data comes from body_measurements, one row per weigh-in. All metric fields are
+# optional: not every scale records body-fat / impedance on every measurement.
+# ---------------------------------------------------------------------------
+BODY_METRIC_FIELDS: tuple[tuple[str, str, str, int], ...] = (
+    # (column, label, unit, round_digits)
+    ("weight_kg", "体重", "kg", 2),
+    ("body_fat_rate", "体脂率", "%", 1),
+    ("muscle_mass_kg", "肌肉量", "kg", 2),
+    ("skeletal_muscle_mass_kg", "骨骼肌量", "kg", 2),
+    ("bmi", "BMI", "", 1),
+    ("moisture_rate", "水分率", "%", 1),
+    ("basal_metabolism_kcal", "基础代谢", "kcal/天", 0),
+    ("visceral_fat_level", "内脏脂肪等级", "", 0),
+    ("bone_salt_kg", "骨盐量", "kg", 2),
+    ("protein_rate", "蛋白质率", "%", 1),
+    ("body_score", "身体得分", "分", 0),
+    ("body_age", "身体年龄", "岁", 0),
+)
+
+
+def _body_table_exists(con: sqlite3.Connection) -> bool:
+    try:
+        con.execute("SELECT 1 FROM body_measurements LIMIT 1;").fetchone()
+        return True
+    except Exception:
+        return False
+
+
+def get_body_measurements(db_path: str | Path, days: int = 365) -> dict[str, Any]:
+    """Return body-composition trends, latest metrics and recent weigh-in records."""
+    if not Path(db_path).exists():
+        return {"empty": True}
+    con = open_health_db(db_path, readonly=True)
+    try:
+        if not _body_table_exists(con):
+            return {"empty": True}
+        total = con.execute("SELECT COUNT(*) FROM body_measurements;").fetchone()[0]
+        if not total:
+            return {"empty": True}
+
+        bounds = con.execute(
+            "SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM body_measurements;"
+        ).fetchone()
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM body_measurements ORDER BY start_ms ASC;"
+        ).fetchall()]
+
+        # Latest non-null value for each metric (may come from different weigh-ins).
+        latest: dict[str, Any] = {}
+        latest_date: dict[str, str] = {}
+        for col, _label, _unit, ndigits in BODY_METRIC_FIELDS:
+            for r in reversed(rows):
+                if r.get(col) is not None:
+                    latest[col] = round(float(r[col]), ndigits)
+                    latest_date[col] = r["date"]
+                    break
+
+        # Trend series limited to the requested window (based on the newest weigh-in date).
+        max_date = dt.date.fromisoformat(bounds["max_d"])
+        min_date = max_date - dt.timedelta(days=max(0, days) - 1)
+        window_rows = [r for r in rows if dt.date.fromisoformat(r["date"]) >= min_date]
+
+        series: dict[str, list[dict[str, Any]]] = {}
+        for col, _label, _unit, ndigits in BODY_METRIC_FIELDS:
+            pts = [
+                {"date": r["date"], "value": round(float(r[col]), ndigits)}
+                for r in window_rows if r.get(col) is not None
+            ]
+            if pts:
+                series[col] = pts
+
+        cards = []
+        for col, label, unit, _ndigits in BODY_METRIC_FIELDS:
+            if col in latest:
+                cards.append({
+                    "key": col, "label": label, "unit": unit,
+                    "value": latest[col], "date": latest_date.get(col),
+                })
+
+        records = []
+        for r in reversed(rows[-60:]):
+            rec = {"date": r["date"], "start_iso": r["start_iso"]}
+            for col, label, unit, ndigits in BODY_METRIC_FIELDS:
+                if r.get(col) is not None:
+                    rec[col] = round(float(r[col]), ndigits)
+            segments = r.get("segment_impedance_json")
+            rec["has_segments"] = bool(segments)
+            rec["segment_impedance"] = json.loads(segments) if segments else None
+            records.append(rec)
+
+        # Hero = latest weight reading.
+        hero = None
+        if "weight_kg" in latest:
+            hero = {
+                "kicker": "最近一次体重",
+                "primary": f"{latest['weight_kg']:.2f}",
+                "unit": "kg",
+                "date": latest_date.get("weight_kg"),
+                "range_label": f"{bounds['min_d']} 至 {bounds['max_d']} · 共 {total} 次称量",
+            }
+
+        return {
+            "empty": False,
+            "total": total,
+            "db_min_date": bounds["min_d"],
+            "db_max_date": bounds["max_d"],
+            "days": days,
+            "hero": hero,
+            "cards": cards,
+            "series": series,
+            "records": records,
+        }
+    finally:
+        con.close()
 
 
 def _add_months_first(d: dt.date, delta_months: int) -> dt.date:

@@ -25,6 +25,43 @@ SPH_METRICS: dict[int, tuple[str, str, int]] = {
     500044831: ("hrv_rmssd", "ms", 1),
 }
 
+# Body-composition points in sample_point_health (merged=0), verified against a real
+# hihealth_003.db snapshot on 2026-12-01. A single weigh-in writes ~45 point rows that
+# share the same start_time; extract_body_measurements() groups them into one record.
+# type_id -> (column_name, round_digits). 2031 is body-fat *rate* (%) in this dataset
+# (e.g. 15.61 next to a 77.65 kg weight); 2032 is impedance in ohm.
+BODY_CORE_TYPES: dict[int, tuple[str, int]] = {
+    2004: ("weight_kg", 2),
+    2022: ("bmi", 2),
+    2031: ("body_fat_rate", 2),
+    2023: ("muscle_mass_kg", 3),
+    2053: ("skeletal_muscle_mass_kg", 3),
+    2025: ("moisture_kg", 3),
+    2033: ("moisture_rate", 2),
+    2027: ("bone_salt_kg", 3),
+    2028: ("protein_rate", 2),
+    2024: ("basal_metabolism_kcal", 1),
+    2026: ("visceral_fat_level", 1),
+    2029: ("body_score", 1),
+    2030: ("body_age", 1),
+    2056: ("height_cm", 1),
+    2032: ("impedance_ohm", 2),
+}
+
+# Segmental bio-impedance (ohm) -> stored as a compact JSON object on each weigh-in.
+BODY_SEGMENT_TYPES: dict[int, str] = {
+    2076: "LHRH", 2077: "LHLF", 2078: "LHRF", 2079: "RHLF", 2080: "RHRF",
+    2081: "LFRF", 2083: "LHRHHF", 2084: "LHLFHF", 2085: "LHRFHF",
+    2086: "RHLFHF", 2087: "RHRFHF", 2088: "LFRFHF",
+}
+
+# All body-related type_ids we scan for, so a group is only emitted when a real
+# weight reading (2004) anchors it.
+BODY_ALL_TYPES: set[int] = set(BODY_CORE_TYPES) | set(BODY_SEGMENT_TYPES) | {
+    2001, 2002, 2051, 2054, 2055, 2059, 2060, 2061, 2062, 2063, 2064,
+    2065, 2066, 2067, 2068, 2069, 2070, 2072, 2075, 2090,
+}
+
 # Hourly aggregated metrics in sample_point (merged=0): type_id -> (metric_name, unit, scale, round_digits)
 HOURLY_METRICS: dict[int, tuple[str, str, float, int]] = {
     2: ("steps_hourly", "steps", 1.0, 1),
@@ -282,6 +319,74 @@ def extract_vitals(
         })
 
     return points
+
+
+def extract_body_measurements(
+    con: sqlite3.Connection,
+    tz: datetime.timezone,
+    now_ms: int,
+    min_mod_ms: int | None,
+    window_start_ms: int | None,
+) -> list[dict[str, Any]]:
+    """Group body-composition points by weighing timestamp into one row per weigh-in.
+
+    Huawei writes a whole set of type_ids (weight, BMI, fat %, impedance, segmental
+    impedance, ...) with an identical start_time for each measurement. We anchor a
+    weigh-in on type_id 2004 (weight); rows without a weight reading are skipped so
+    unrelated future point types cannot create false records.
+    """
+    placeholders = ",".join(str(k) for k in sorted(BODY_ALL_TYPES))
+    sql = (
+        "SELECT type_id, start_time, value FROM sample_point_health "
+        f"WHERE merged = 0 AND type_id IN ({placeholders})"
+    )
+    params: list[Any] = []
+    if min_mod_ms is not None:
+        # Body scale records are sparse; always include them on incremental syncs.
+        sql += " AND (modified_time >= ? OR start_time >= ?)"
+        params.extend([min_mod_ms, min_mod_ms])
+    elif window_start_ms is not None:
+        sql += " AND start_time >= ?"
+        params.append(window_start_ms)
+    sql += " ORDER BY start_time ASC, type_id ASC"
+
+    grouped: dict[int, dict[int, float]] = defaultdict(dict)
+    for r in con.execute(sql, params):
+        ts_ms = int(r["start_time"])
+        tid = int(r["type_id"])
+        val = _clean_float(r["value"], min_v=0.0, max_v=5000.0)
+        if val is None:
+            continue
+        grouped[ts_ms][tid] = val
+
+    out: list[dict[str, Any]] = []
+    for ts_ms in sorted(grouped):
+        points = grouped[ts_ms]
+        if 2004 not in points:  # anchor: a real weight reading
+            continue
+        row: dict[str, Any] = {
+            "start_ms": ts_ms,
+            "date": ms_to_date(ts_ms, tz),
+            "start_iso": ms_to_iso(ts_ms, tz),
+            "updated_at_ms": now_ms,
+        }
+        for tid, (col, ndigits) in BODY_CORE_TYPES.items():
+            if tid in points:
+                row[col] = round(points[tid], ndigits)
+
+        segments = {name: round(points[tid], 1)
+                    for tid, name in BODY_SEGMENT_TYPES.items() if tid in points}
+        row["segment_impedance_json"] = (
+            json.dumps(segments, ensure_ascii=False, separators=(",", ":")) if segments else None
+        )
+
+        extra = {str(tid): round(points[tid], 3)
+                 for tid in points if tid not in BODY_CORE_TYPES and tid not in BODY_SEGMENT_TYPES}
+        row["extra_json"] = (
+            json.dumps(extra, ensure_ascii=False, separators=(",", ":")) if extra else None
+        )
+        out.append(row)
+    return out
 
 
 def _parse_workout_track(
