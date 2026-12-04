@@ -781,7 +781,7 @@ class PanelActivity : ComponentActivity() {
                             for (index in 0 until skipped.length()) appendLine(skipped.getString(index))
                         }
                     }
-                    val dialog = AlertDialog.Builder(this).setTitle("合入异机研究记录？")
+                    val dialog = AlertDialog.Builder(this).setTitle("导入研究记录？")
                         .setMessage(message).setNegativeButton("取消", null)
                         .setPositiveButton("导入", null).create()
                     var commit = false
@@ -817,12 +817,12 @@ class PanelActivity : ComponentActivity() {
                 panelPython(applicationContext).callAttr("commit_research_archive", database.path, stage.path)
             }
             stage.parentFile?.deleteRecursively()
-            finishResearchArchiveChange(result, "已导入异机研究记录")
+            finishResearchArchiveChange(result, "已导入研究记录")
         }
     }
 
     private fun confirmResearchArchiveClear() {
-        AlertDialog.Builder(this).setTitle("清除异机研究记录？")
+        AlertDialog.Builder(this).setTitle("清除已导入的研究记录？")
             .setMessage("将清除从已解密 ZIP 导入的研究记录和心电图。")
             .setNegativeButton("取消", null)
             .setPositiveButton("清除") { _, _ ->
@@ -832,7 +832,7 @@ class PanelActivity : ComponentActivity() {
                     val result = runCatching {
                         panelPython(applicationContext).callAttr("clear_research_archive", database.path)
                     }
-                    finishResearchArchiveChange(result, "已清除异机研究记录")
+                    finishResearchArchiveChange(result, "已清除导入的研究记录")
                 }
             }.show()
     }
@@ -845,7 +845,7 @@ class PanelActivity : ComponentActivity() {
             progressDialog?.dismiss()
             progressDialog = null
             result.onFailure { android.util.Log.w("PanelImport", "Research archive update failed", it) }
-            notifyUser(if (result.isSuccess) message else "无法更新异机研究记录")
+            notifyUser(if (result.isSuccess) message else "无法更新导入的研究记录")
         }
     }
 

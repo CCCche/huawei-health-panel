@@ -11,6 +11,7 @@ import sqlite3
 from threading import RLock
 from urllib.parse import parse_qs
 
+from body_composition import get_body_composition_detail, get_body_composition_history
 from dashboard_api import (
     export_workout_gpx, get_day_detail, get_metric_detail, get_overview, get_pro_insights,
     get_workout_detail_full, get_workouts_list,
@@ -23,7 +24,8 @@ from research_records import VASCULAR
 import vascular_research as vascular
 import respiratory_research as respiratory
 from health_import import (
-    extract_daily_summary, extract_devices, extract_ecg, extract_sleep_sessions, extract_vitals, extract_workouts,
+    extract_body_composition, extract_daily_summary, extract_devices, extract_ecg,
+    extract_sleep_sessions, extract_vitals, extract_workouts,
 )
 
 # _import_lock serializes background import_snapshot / clear_database calls;
@@ -79,8 +81,11 @@ def _prepare_incremental_base(database, temporary):
                 last_mod = int(meta_row[0])
                 if last_mod <= 0:
                     return None
-                daily_cnt = existing.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
-                if daily_cnt <= 0:
+                has_daily = existing.execute("SELECT 1 FROM daily_summary LIMIT 1").fetchone()
+                has_body = existing.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='body_composition'"
+                ).fetchone() and existing.execute("SELECT 1 FROM body_composition LIMIT 1").fetchone()
+                if not (has_daily or has_body):
                     return None
             shutil.copy2(database, temporary)
             return last_mod
@@ -166,6 +171,9 @@ def import_snapshot(
                         meta["source_db_signature"] = str(source_db_signature)
 
                     with closing(open_health_db(temporary)) as target:
+                        body_since = min_mod_ms
+                        if not target.execute("SELECT 1 FROM body_composition LIMIT 1").fetchone():
+                            body_since = None
                         workouts, workout_stats = extract_workouts(
                             source_db, timezone, now_ms, True, window_start_ms, min_mod_ms
                         )
@@ -178,6 +186,7 @@ def import_snapshot(
                                 source_db, timezone, now_ms, window_start_ms
                             ),
                             "devices": extract_devices(source_db),
+                            "body_composition": extract_body_composition(source_db, timezone, now_ms, body_since),
                             "sync_meta": meta,
                         })
                         vitals = extract_vitals(source_db, timezone, now_ms, min_mod_ms, hourly_start_ms)
@@ -325,6 +334,14 @@ def request(database, path, query):
                 return _reply(200, get_research(database, arg("type"), arg("section"), max(0, int(arg("offset", "0")))))
             if path == "/api/v1/dashboard/overview":
                 return _reply(200, get_overview(database, int(arg("days", "30"))))
+            if path == "/api/v1/dashboard/body-composition":
+                limit = int(arg("limit", "60"))
+                if arg("before") is not None:
+                    return _reply(200, get_body_composition_history(database, int(arg("before")), limit))
+                record_id = arg("id")
+                return _reply(200, get_body_composition_detail(
+                    database, int(record_id) if record_id is not None else None, limit,
+                ))
             if path == "/api/v1/dashboard/insights":
                 return _reply(200, get_pro_insights(database))
             if path == "/api/v1/dashboard/ecg.csv":

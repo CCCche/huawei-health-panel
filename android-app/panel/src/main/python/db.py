@@ -7,6 +7,49 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+BODY_COMP_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS body_composition (
+    start_ms INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    ts_iso TEXT NOT NULL,
+    weight_kg REAL NOT NULL,
+    body_fat_pct REAL,
+    bmi REAL,
+    muscle_mass_kg REAL,
+    skeletal_muscle_kg REAL,
+    bmr_kcal REAL,
+    water_mass_kg REAL,
+    water_pct REAL,
+    visceral_fat REAL,
+    bone_salt_kg REAL,
+    protein_pct REAL,
+    protein_mass_kg REAL,
+    body_score REAL,
+    body_age REAL,
+    heart_rate REAL,
+    whr REAL,
+    smi REAL,
+    body_type INTEGER,
+    body_shape INTEGER,
+    scale_electrode_type INTEGER,
+    gender INTEGER,
+    age INTEGER,
+    height_cm REAL,
+    fat_left_arm_kg REAL,
+    fat_right_arm_kg REAL,
+    fat_trunk_kg REAL,
+    fat_left_leg_kg REAL,
+    fat_right_leg_kg REAL,
+    muscle_left_arm_kg REAL,
+    muscle_right_arm_kg REAL,
+    muscle_trunk_kg REAL,
+    muscle_left_leg_kg REAL,
+    muscle_right_leg_kg REAL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_body_comp_date ON body_composition(date);
+"""
+
 HEALTH_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS daily_summary (
     date TEXT PRIMARY KEY,
@@ -179,7 +222,17 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"""
+""" + BODY_COMP_SCHEMA_SQL
+
+BODY_COMP_COLS = [
+    "start_ms", "date", "ts_iso", "weight_kg", "body_fat_pct", "bmi", "muscle_mass_kg",
+    "skeletal_muscle_kg", "bmr_kcal", "water_mass_kg", "water_pct", "visceral_fat",
+    "bone_salt_kg", "protein_pct", "protein_mass_kg", "body_score", "body_age",
+    "heart_rate", "whr", "smi", "body_type", "body_shape", "scale_electrode_type",
+    "gender", "age", "height_cm", "fat_left_arm_kg", "fat_right_arm_kg", "fat_trunk_kg",
+    "fat_left_leg_kg", "fat_right_leg_kg", "muscle_left_arm_kg", "muscle_right_arm_kg",
+    "muscle_trunk_kg", "muscle_left_leg_kg", "muscle_right_leg_kg", "updated_at_ms",
+]
 
 DAILY_COLS = [
     "date", "steps", "calories_kcal", "distance_m", "active_duration_s",
@@ -236,7 +289,8 @@ def _configure_connection(con: sqlite3.Connection, readonly: bool = False) -> sq
 
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
-    """Safely add newly introduced nullable columns on existing health databases."""
+    """Safely add newly introduced tables and nullable columns."""
+    con.executescript(BODY_COMP_SCHEMA_SQL)
     existing = {r[1] for r in con.execute("PRAGMA table_info(daily_summary);").fetchall()}
     for col in ("vo2max", "training_load", "running_index", "temp_min", "temp_avg", "temp_max",
                 "temp_last", "skin_temp_baseline_delta"):
@@ -289,6 +343,7 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         "vitals_points": 0,
         "workouts": 0,
         "devices": 0,
+        "body_composition": 0,
     }
     now_ms = int(payload.get("synced_at_ms") or 0)
 
@@ -322,6 +377,14 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             vals = [tuple(row.get(c, defaults.get(c)) for c in ECG_COLS) for row in ecg_rows]
             con.executemany(sql, vals)
             counts["ecg_records"] = len(vals)
+
+        body_rows = payload.get("body_composition") or []
+        if body_rows:
+            sql = _build_upsert_sql("body_composition", BODY_COMP_COLS, ["start_ms"])
+            vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in BODY_COMP_COLS)
+                    for row in body_rows]
+            con.executemany(sql, vals)
+            counts["body_composition"] = len(vals)
 
         workout_rows = payload.get("workouts") or []
         if workout_rows:

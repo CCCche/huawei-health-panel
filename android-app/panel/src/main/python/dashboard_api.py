@@ -12,6 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from body_composition import get_body_composition_summary
 from db import get_db_status, open_health_db
 
 TZ_PLUS8 = dt.timezone(dt.timedelta(hours=8))
@@ -1995,14 +1996,17 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
     days = _clamp(days, 1, 400, 30)
     sync_status = get_db_status(db_path)
     if not sync_status.get("exists"):
-        return {"empty": True, "sync_status": sync_status}
+        return {"empty": True, "sync_status": sync_status, "body_composition": None}
 
+    body_composition = get_body_composition_summary(db_path)
     con = open_health_db(db_path, readonly=True)
     try:
         mx_row = con.execute("SELECT MAX(date) AS max_d FROM daily_summary;").fetchone()
         latest_date = mx_row["max_d"] if mx_row and mx_row["max_d"] else None
+        if not latest_date and body_composition:
+            latest_date = body_composition["date"]
         if not latest_date:
-            return {"empty": True, "sync_status": sync_status}
+            return {"empty": True, "sync_status": sync_status, "body_composition": None}
 
         end_d = dt.date.fromisoformat(latest_date)
         cur_start = str(end_d - dt.timedelta(days=days - 1))
@@ -2204,6 +2208,7 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
         "athletic_summary": athletic_summary,
         "readiness": readiness,
         "weekly_coach": weekly_coach,
+        "body_composition": body_composition,
     }
 
 

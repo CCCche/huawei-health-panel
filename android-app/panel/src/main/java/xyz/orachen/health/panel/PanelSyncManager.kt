@@ -24,7 +24,8 @@ internal object PanelSyncManager {
     private const val KEY_AUTO_SYNC = "auto_sync_on_open"
     private const val KEY_SOURCE_SIG = "source_db_signature"
     private const val KEY_IMPORT_SCHEMA = "source_import_schema"
-    private const val IMPORT_SCHEMA = 1
+    private const val IMPORT_SCHEMA = 3
+    private const val INCREMENTAL_BASE_SCHEMA = 2
 
     enum class SyncTrigger { AUTO, PULL, MANUAL }
 
@@ -252,8 +253,9 @@ internal object PanelSyncManager {
         val snapshotFile = File(context.noBackupFilesDir, "huawei-snapshot.db")
         val keyCache = KeyCache(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val ifChangedMeta = if (!forceRecoverKey && trigger != SyncTrigger.MANUAL && database.exists() &&
-            prefs.getInt(KEY_IMPORT_SCHEMA, 0) == IMPORT_SCHEMA) {
+        val importSchema = prefs.getInt(KEY_IMPORT_SCHEMA, 0)
+        val importSchemaCurrent = importSchema == IMPORT_SCHEMA
+        val ifChangedMeta = if (!forceRecoverKey && trigger != SyncTrigger.MANUAL && database.exists() && importSchemaCurrent) {
             prefs.getString(KEY_SOURCE_SIG, null)
         } else {
             null
@@ -348,7 +350,7 @@ internal object PanelSyncManager {
                     SyncTrigger.PULL -> "下拉增量同步"
                     SyncTrigger.MANUAL -> "一键同步"
                 }
-                val allowIncremental = !forceRecoverKey
+                val allowIncremental = !forceRecoverKey && importSchema in INCREMENTAL_BASE_SCHEMA..IMPORT_SCHEMA
                 val resultJson = JSONObject(
                     panelPython(context).callAttr(
                         "import_snapshot",

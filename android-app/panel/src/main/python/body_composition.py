@@ -1,0 +1,377 @@
+"""Dashboard queries, scale-derived metrics and presentation values for weigh-ins."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from decimal import Decimal, ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP
+from pathlib import Path
+
+from db import open_health_db
+
+BODY_TYPES = {
+    1: "隐形肥胖型", 2: "运动不足型", 3: "偏瘦型", 4: "偏瘦肌肉型", 5: "标准型",
+    6: "标准肌肉型", 7: "微胖型", 8: "偏胖型", 9: "肥胖肌肉型",
+}
+BODY_SHAPES = {1: "苹果型", 2: "匀称型", 3: "梨型"}
+SEGMENT_LABELS = {
+    "right_arm": "右上肢", "left_arm": "左上肢", "trunk": "躯干",
+    "right_leg": "右下肢", "left_leg": "左下肢",
+}
+SEGMENT_RANGES = {
+    "fat": {"arm": (3, 7), "trunk": (45, 68), "leg": (11, 22)},
+    "muscle": {"arm": (8, 14), "trunk": (16, 28), "leg": (23, 34)},
+}
+SUMMARY_FIELDS = "start_ms, date, ts_iso, weight_kg, body_fat_pct, skeletal_muscle_kg"
+NORMAL = ("标准", "normal")
+LOW = ("偏低", "low")
+HIGH = ("偏高", "high")
+OK = ("正常", "normal")
+UNCLASSIFIED = (None, None)
+
+
+def _has_table(con):
+    return con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='body_composition'"
+    ).fetchone() is not None
+
+
+def _difference(current, previous):
+    return round(current - previous, 6) if current is not None and previous is not None else None
+
+
+def get_body_composition_summary(db_path):
+    if not Path(db_path).is_file():
+        return None
+    with closing(open_health_db(db_path, readonly=True)) as con:
+        if not _has_table(con):
+            return None
+        rows = con.execute(f"""
+            SELECT {SUMMARY_FIELDS}, bmi, body_score FROM body_composition ORDER BY start_ms DESC LIMIT 14
+        """).fetchall()
+        if not rows:
+            return None
+        total = con.execute("SELECT COUNT(*) FROM body_composition").fetchone()[0]
+    return {
+        **dict(rows[0]),
+        "weight_delta_kg": _difference(rows[0]["weight_kg"], rows[1]["weight_kg"]) if len(rows) > 1 else None,
+        "series": [row["weight_kg"] for row in reversed(rows)],
+        "total_count": total,
+    }
+
+
+def _derive(row):
+    record = dict(row)
+    weight = record["weight_kg"]
+    fat_pct = record["body_fat_pct"]
+    fat = weight * fat_pct / 100 if fat_pct is not None else None
+    record["fat_mass_kg"] = fat
+    record["ffm_kg"] = weight - fat if fat is not None else None
+    water = record["water_mass_kg"]
+    water_pct = record["water_pct"]
+    if water is None and water_pct is not None:
+        water = record["water_mass_kg"] = weight * water_pct / 100
+    if water_pct is None and water is not None:
+        record["water_pct"] = water * 100 / weight
+    bone = record["bone_salt_kg"]
+    protein = record["protein_mass_kg"]
+    if fat is not None and water is not None and bone is not None:
+        protein = max(0, weight - water - fat - bone)
+    if protein is None and record["protein_pct"] is not None:
+        protein = weight * record["protein_pct"] / 100
+    record["protein_mass_kg"] = protein
+    if record["protein_pct"] is None and protein is not None:
+        record["protein_pct"] = protein * 100 / weight
+    return record
+
+
+def _band(value, low, high, *, normal=NORMAL, above=HIGH):
+    if value is None:
+        return UNCLASSIFIED
+    if value < low:
+        return LOW
+    return above if value > high else normal
+
+
+def _metric(key, label, value, unit="", digits=1, status=UNCLASSIFIED, **extra):
+    return {
+        "key": key, "label": label, "value": value, "unit": unit, "digits": digits,
+        "status_label": status[0], "status_tone": status[1], **extra,
+    }
+
+
+def _metrics(record, ffm_delta):
+    r = record
+    male = r["gender"] == 1 if r["gender"] in (0, 1, 2) else None
+    height, age, weight = r["height_cm"], r["age"], r["weight_kg"]
+    bmi, fat, muscle = r["bmi"], r["body_fat_pct"], r["skeletal_muscle_kg"]
+    visceral, smi, whr = r["visceral_fat"], r["smi"], r["whr"]
+    water, bone, protein, ffm = r["water_pct"], r["bone_salt_kg"], r["protein_pct"], r["ffm_kg"]
+
+    bmi_status = UNCLASSIFIED
+    if bmi is not None:
+        if bmi < 18.5:
+            bmi_status = ("偏瘦", "low")
+        elif bmi < 24:
+            bmi_status = NORMAL
+        else:
+            bmi_status = ("超重" if bmi < 28 else "肥胖", "high")
+
+    visceral_status = UNCLASSIFIED
+    if visceral is not None:
+        if visceral >= 10:
+            visceral_status = ("过高" if visceral >= 15 else "偏高", "high")
+        else:
+            visceral_status = NORMAL if visceral < 8 else ("标准（临界）", "warn")
+
+    fat_status = muscle_status = smi_status = whr_status = UNCLASSIFIED
+    bmr_status = water_status = bone_status = ffm_status = UNCLASSIFIED
+    if male is not None:
+        fat_low, fat_warn, fat_high = (10, 20, 25) if male else (20, 30, 35)
+        if fat is not None:
+            if fat >= fat_high:
+                fat_status = ("过高", "high")
+            elif fat >= fat_warn:
+                fat_status = ("偏高", "warn")
+            else:
+                fat_status = LOW if fat < fat_low else NORMAL
+        muscle_status = _band(muscle * 100 / weight if muscle is not None else None,
+                              *((40, 48) if male else (32, 40)))
+        smi_status = _band(smi, *((7, 9.5) if male else (5.7, 7.8)))
+        if whr is not None:
+            whr_status = OK if whr < (0.90 if male else 0.85) else HIGH
+        water_status = _band(water, *((55, 65) if male else (45, 60)))
+        bone_status = _band(bone, *((2.5, 3.2) if male else (1.8, 2.5)), above=("较多", "high"))
+        if height is not None:
+            # Keep a constant fat-free mass index across heights.
+            low, high, reference_cm = (54, 68, 176) if male else (36, 50, 164)
+            height_factor = (height / reference_cm) ** 2
+            ffm_status = _band(ffm, low * height_factor, high * height_factor)
+            if age is not None:
+                bmr_reference = 10 * weight + 6.25 * height - 5 * age + (5 if male else -161)
+                if bmr_reference > 0:
+                    bmr_status = _band(r["bmr_kcal"], bmr_reference * .88, bmr_reference * 1.12)
+
+    return [
+        _metric("bmi", "BMI", bmi, status=bmi_status),
+        _metric("body_fat_pct", "脂肪率", fat, "%", status=fat_status),
+        _metric("skeletal_muscle_kg", "骨骼肌量", muscle, "kg", status=muscle_status),
+        _metric("visceral_fat", "内脏脂肪等级", visceral, "级", status=visceral_status),
+        _metric("smi", "四肢骨骼肌指数", smi, "kg/m²", status=smi_status),
+        _metric("whr", "推测腰臀比", whr, digits=2, status=whr_status,
+                display_value=float(_decimal(whr, ".01", ROUND_DOWN)) if whr is not None else None),
+        _metric("body_type", "身体类型", BODY_TYPES.get(r["body_type"])),
+        _metric("body_shape", "身体形态", BODY_SHAPES.get(r["body_shape"])),
+        _metric("bmr_kcal", "基础代谢率", r["bmr_kcal"], "千卡/日", 0, bmr_status),
+        _metric("water_pct", "水分率", water, "%", status=water_status),
+        _metric("bone_salt_kg", "骨盐量", bone, "kg", 2, bone_status),
+        _metric("protein_pct", "蛋白质", protein, "%", status=_band(protein, 18, 20)),
+        _metric("ffm_kg", "去脂体重", ffm, "kg", status=ffm_status, delta_kg=ffm_delta),
+        _metric("body_age", "身体年龄", r["body_age"], "岁", 0),
+        _metric("heart_rate", "心率", r["heart_rate"], "次/分", 0, _band(r["heart_rate"], 60, 100, normal=OK)),
+    ]
+
+
+def _advice(metrics):
+    readings = {metric["key"]: metric for metric in metrics}
+    fat_tone = readings["body_fat_pct"]["status_tone"]
+    visceral_tone = readings["visceral_fat"]["status_tone"]
+    bmi_label = readings["bmi"]["status_label"]
+    findings = []
+    if fat_tone:
+        findings.append(f"脂肪率{readings['body_fat_pct']['status_label']}")
+    if visceral_tone in ("warn", "high"):
+        findings.append("内脏脂肪处在标准上限附近" if visceral_tone == "warn" else "内脏脂肪偏高")
+    if bmi_label:
+        findings.append(f"BMI {bmi_label}")
+    if not findings:
+        return "本次可用于记录体重变化。积累更多身体成分测量后，即可查看指标变化。"
+    summary = "，".join(findings) + "。"
+    if fat_tone in ("warn", "high") or visceral_tone in ("warn", "high") or bmi_label in ("超重", "肥胖"):
+        return summary + "建议饮食清淡，增加富含膳食纤维的食物，结合规律运动和力量训练，并持续观察变化。"
+    if fat_tone == "low" or bmi_label == "偏瘦":
+        return summary + "建议规律饮食，保持均衡摄入，结合自身情况安排运动。"
+    return summary + "建议保持均衡饮食和规律运动，在相近条件下测量以观察趋势。"
+
+
+def _decimal(value, quantum, rounding=ROUND_HALF_UP):
+    return Decimal(str(value)).quantize(Decimal(quantum), rounding=rounding)
+
+
+def _composition(record):
+    weight = record["weight_kg"]
+    fields = [
+        ("water", "水分", "water_mass_kg"), ("protein", "蛋白质", "protein_mass_kg"),
+        ("fat", "脂肪量", "fat_mass_kg"), ("bone", "骨盐量", "bone_salt_kg"),
+    ]
+    parts = []
+    for key, label, field in fields:
+        kg = record[field]
+        jin = None
+        if kg is not None:
+            # The screenshot's water and fat use centikilogram precision before conversion.
+            jin = _decimal(kg, ".01") * 2 if key in ("water", "fat") else _decimal(2 * kg, ".01")
+        parts.append({
+            "key": key, "label": label, "mass_kg": kg,
+            "percent": kg * 100 / weight if kg is not None else None, "display_jin": jin,
+        })
+    if all(part["display_jin"] is not None for part in parts):
+        balance = _decimal(weight * 2, ".01") - sum(parts[i]["display_jin"] for i in (0, 2, 3))
+        parts[1]["display_jin"] = max(Decimal(0), balance)
+    for part in parts:
+        if part["display_jin"] is not None:
+            part["display_jin"] = float(part["display_jin"])
+    return parts
+
+
+def _segments(record):
+    categories = {"fat": [], "muscle": []}
+    if record["scale_electrode_type"] != 2:
+        return {"has_segmental": False, **categories}
+    for kind, total_field in (("fat", "fat_mass_kg"), ("muscle", "skeletal_muscle_kg")):
+        parts = categories[kind]
+        total = record[total_field]
+        for area, label in SEGMENT_LABELS.items():
+            kg = record[f"{kind}_{area}_kg"]
+            share = kg * 100 / total if kg is not None and total else None
+            low, high = SEGMENT_RANGES[kind][area.rsplit("_", 1)[-1]]
+            status, tone = _band(share, low, high)
+            parts.append({
+                "key": area, "label": label, "mass_kg": kg, "percent": share,
+                "status_label": status, "status_tone": tone,
+                "display_jin": float(_decimal(kg * 2, ".1")) if kg is not None else None,
+            })
+
+    fat_total = record["fat_mass_kg"]
+    fat_total_jin = _decimal(fat_total * 2, ".1", ROUND_CEILING) if fat_total is not None else None
+    fat_parts = categories["fat"]
+    if fat_total_jin is not None and all(part["display_jin"] is not None for part in fat_parts):
+        trunk = next(part for part in fat_parts if part["key"] == "trunk")
+        # Reconcile small scale/display discrepancies at the trunk while preserving the raw region.
+        trunk_balance = fat_total_jin - sum(_decimal(part["display_jin"], ".1")
+                                            for part in fat_parts if part is not trunk)
+        if trunk_balance >= 0 and abs(trunk_balance - _decimal(trunk["display_jin"], ".1")) <= Decimal(".5"):
+            trunk["display_jin"] = float(trunk_balance)
+    return {
+        "has_segmental": any(part["mass_kg"] is not None for group in categories.values() for part in group),
+        "fat_total_display_jin": float(fat_total_jin) if fat_total_jin is not None else None,
+        **categories,
+    }
+
+
+# Display reference estimates by adult age band. The 30–39 male baseline comes
+# from the design sample. Muscle mass is scaled for the recorded height.
+PEER_BASELINES = {
+    1: ((22.6, 17.8, 5.7, 31.8, 8.0), (23.2, 18.7, 6.9, 31.5, 7.9),
+        (23.6, 20.0, 7.6, 31.1, 7.8), (23.8, 21.3, 8.2, 30.4, 7.6),
+        (23.5, 23.0, 8.6, 28.9, 7.3)),
+    0: ((21.5, 25.0, 4.2, 22.0, 6.5), (22.0, 26.3, 4.9, 21.8, 6.4),
+        (22.7, 27.6, 5.7, 21.4, 6.3), (23.2, 29.2, 6.6, 20.9, 6.2),
+        (23.4, 30.6, 7.5, 19.9, 6.0)),
+}
+
+
+def _peer_position(value, thresholds):
+    if value is None:
+        return None
+    for index, (low, high) in enumerate(zip(thresholds, thresholds[1:])):
+        if value <= high:
+            return max(0, (index + (value - low) / (high - low)) / 3)
+    return 1
+
+
+def _peer_comparison(record):
+    gender, age, height = (record[key] for key in ("gender", "age", "height_cm"))
+    if gender not in (0, 1, 2) or age is None or age < 18:
+        return []
+    male = gender == 1
+    band = min(4, max(0, age // 10 - 2))
+    bmi, fat, visceral, muscle, smi = PEER_BASELINES[int(male)][band]
+    height_factor = (height / (176 if male else 164)) ** 2 if height is not None else None
+    muscle_bounds = (15, 26, 34, 44) if male else (10, 17, 25, 33)
+    fields = [
+        ("bmi", "BMI", "", bmi, (10, 18.5, 24, 38)),
+        ("body_fat_pct", "脂肪率", "%", fat, (2, 10, 20, 42) if male else (8, 20, 30, 52)),
+        ("visceral_fat", "内脏脂肪等级", "级", visceral, (0, 3, 9, 18)),
+        ("skeletal_muscle_kg", "骨骼肌量", "kg", muscle * height_factor if height_factor else None,
+         tuple(bound * (height_factor or 1) for bound in muscle_bounds)),
+        ("smi", "四肢骨骼肌指数", "kg/m²", smi, (4, 7, 9.5, 12) if male else (3, 5.7, 7.8, 10)),
+    ]
+    return [
+        {
+            "key": key, "label": label, "unit": unit, "current": record[key], "average": average,
+            "thresholds": [round(value, 3) for value in limits],
+            "current_position": _peer_position(record[key], limits),
+            "average_position": _peer_position(average, limits),
+        }
+        for key, label, unit, average, limits in fields
+    ] if any(record[key] is not None for key, *_ in fields) else []
+
+
+def _history_page(con, before, limit):
+    where = "WHERE start_ms < ?" if before is not None else ""
+    params = (before,) if before is not None else ()
+    rows = [dict(row) for row in con.execute(
+        f"SELECT {SUMMARY_FIELDS} FROM body_composition {where} ORDER BY start_ms DESC LIMIT ?",
+        (*params, limit + 1),
+    )]
+    return {
+        "history": rows[:limit],
+        "history_before": rows[limit - 1]["start_ms"] if len(rows) > limit else None,
+    }
+
+
+def get_body_composition_history(db_path, before, limit=60):
+    limit = max(1, min(limit, 120))
+    if Path(db_path).is_file():
+        with closing(open_health_db(db_path, readonly=True)) as con:
+            if _has_table(con):
+                return _history_page(con, before, limit)
+    return {"history": [], "history_before": None}
+
+
+def get_body_composition_detail(db_path, start_ms=None, limit=60):
+    limit = max(1, min(limit, 120))
+    base = {"metric": "body_composition", "title": "身体测量数据"}
+    empty = {**base, "empty": True, "history": [], "total_count": 0}
+    if not Path(db_path).is_file():
+        return empty
+    with closing(open_health_db(db_path, readonly=True)) as con:
+        if not _has_table(con):
+            return empty
+        row = con.execute("SELECT * FROM body_composition ORDER BY start_ms DESC LIMIT 1").fetchone() \
+            if start_ms is None else con.execute(
+                "SELECT * FROM body_composition WHERE start_ms = ?", (start_ms,)
+            ).fetchone()
+        if row is None:
+            if start_ms is not None:
+                raise KeyError(start_ms)
+            return empty
+        selected = row["start_ms"]
+        previous = con.execute(
+            "SELECT * FROM body_composition WHERE start_ms < ? ORDER BY start_ms DESC LIMIT 1", (selected,)
+        ).fetchone()
+        newer = con.execute(
+            "SELECT start_ms FROM body_composition WHERE start_ms > ? ORDER BY start_ms LIMIT 1", (selected,)
+        ).fetchone()
+        total = con.execute("SELECT COUNT(*) FROM body_composition").fetchone()[0]
+        history_page = _history_page(con, None, limit)
+        trend = history_page["history"]
+        if selected < trend[-1]["start_ms"]:
+            trend = _history_page(con, selected + 1, limit)["history"]
+
+    record = _derive(row)
+    prev = _derive(previous) if previous else None
+    ffm_delta = _difference(record["ffm_kg"], prev["ffm_kg"]) if prev else None
+    metrics = _metrics(record, ffm_delta)
+    return {
+        **base, **history_page, "empty": False, "record": record,
+        "previous": {
+            "start_ms": prev["start_ms"], "ts_iso": prev["ts_iso"], "weight_kg": prev["weight_kg"],
+            "ffm_kg": prev["ffm_kg"], "weight_delta_kg": _difference(record["weight_kg"], prev["weight_kg"]),
+            "ffm_delta_kg": ffm_delta,
+        } if prev else None,
+        "next_start_ms": newer["start_ms"] if newer else None,
+        "advice": _advice(metrics), "metrics": metrics, "composition": _composition(record),
+        "segments": _segments(record), "peer_comparison": _peer_comparison(record),
+        "trend_history": trend, "total_count": total,
+    }

@@ -45,7 +45,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=98">
+  <link rel="stylesheet" href="/static/style.css?v=105">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
 <body>
@@ -351,6 +351,10 @@
           <h2>健康类别</h2>
         </div>
         <div id="browse-categories" class="card grouped-card"></div>
+        <section id="browse-body-measurements" class="hidden" aria-labelledby="browse-body-measurements-title">
+          <div class="section-head"><h2 id="browse-body-measurements-title">身体测量</h2></div>
+          <div class="card grouped-card"></div>
+        </section>
 
         <div class="section-head">
           <h2 id="browse-research-title">华为创新研究</h2>
@@ -467,7 +471,7 @@
           </div>
 
           <button id="more-logout-btn" class="local-action-full" type="button">手动导入数据库或已解密 ZIP</button>
-          <button id="clear-research-archive-btn" class="local-action-full" type="button">清除异机导入的研究记录</button>
+          <button id="clear-research-archive-btn" class="local-action-full" type="button">清除已导入的研究记录</button>
           <button id="more-clear-btn" class="ios-btn-danger" type="button">清除本地数据与缓存密钥</button>
         </div>
       </section>
@@ -629,6 +633,7 @@
 
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
-  <script src="/static/app.js?v=119"></script>
+  <script src="/static/body-anatomy.js?v=1"></script>
+  <script src="/static/app.js?v=126"></script>
 </body>
 </html>

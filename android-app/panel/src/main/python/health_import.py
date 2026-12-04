@@ -8,6 +8,8 @@ import gzip
 import json
 import sqlite3
 from collections import defaultdict
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 # Point metrics in sample_point_health (merged=0): type_id -> (metric_name, unit, round_digits)
@@ -118,6 +120,133 @@ def _clean_alti(val: Any) -> float | None:
     if f is None:
         return None
     return round(f, 1)
+
+
+# Source type ID -> normalized column and inclusive sanity bounds.
+BODY_SCALE_FIELDS = {
+    2004: ("weight_kg", 20, 300),
+    2001: ("body_fat_pct", 2, 70),
+    2022: ("bmi", 10, 60),
+    2023: ("muscle_mass_kg", 1, 200),
+    2024: ("bmr_kcal", 300, 6000),
+    2025: ("water_mass_kg", 1, 240),
+    2026: ("visceral_fat", 0, 60),
+    2027: ("bone_salt_kg", 0.1, 15),
+    2028: ("protein_pct", 1, 50),
+    2029: ("body_score", 0, 100),
+    2030: ("body_age", 1, 120),
+    2033: ("water_pct", 10, 90),
+    2051: ("heart_rate", 25, 250),
+    2053: ("skeletal_muscle_kg", 1, 150),
+    2054: ("gender", 0, 2),
+    2055: ("age", 1, 120),
+    2056: ("height_cm", 75, 250),
+    2059: ("body_type", 1, 9),
+    2060: ("muscle_right_leg_kg", 0, 100),
+    2061: ("muscle_left_leg_kg", 0, 100),
+    2062: ("muscle_right_arm_kg", 0, 100),
+    2063: ("muscle_left_arm_kg", 0, 100),
+    2064: ("muscle_trunk_kg", 0, 150),
+    2065: ("fat_right_leg_kg", 0, 100),
+    2066: ("fat_left_leg_kg", 0, 100),
+    2067: ("fat_right_arm_kg", 0, 100),
+    2068: ("fat_left_arm_kg", 0, 100),
+    2069: ("fat_trunk_kg", 0, 150),
+    2070: ("whr", 0.4, 2),
+    2072: ("smi", 1, 30),
+    2075: ("scale_electrode_type", 1, 2),
+    2090: ("protein_mass_kg", 0.1, 100),
+    500027719: ("body_shape", 1, 3),
+}
+BODY_SCALE_ENUMS = {2054, 2055, 2059, 2075, 500027719}
+
+
+def _body_scale_value(type_id, value):
+    _, low, high = BODY_SCALE_FIELDS[2051 if type_id == 2002 else type_id]
+    value = _clean_float(value, low, high)
+    if value is not None and type_id in BODY_SCALE_ENUMS:
+        return int(value) if value.is_integer() else None
+    return value
+
+
+def _body_scale_profile(con):
+    columns = {row[1] for row in con.execute("PRAGMA table_info(hihealth_user)")}
+    fields = ("sex", "age", "height")
+    selected = ", ".join(name if name in columns else "NULL" for name in fields)
+    if not columns.intersection(fields):
+        return {}
+    order = " ORDER BY _id DESC" if "_id" in columns else ""
+    profiles = [
+        {BODY_SCALE_FIELDS[type_id][0]: value
+         for type_id, raw in zip((2054, 2055, 2056), row)
+         if (value := _body_scale_value(type_id, raw)) is not None}
+        for row in con.execute(f"SELECT {selected} FROM hihealth_user{order}")
+    ]
+    return max(profiles, key=len, default={})
+
+
+def extract_body_composition(
+    con: sqlite3.Connection, tz: datetime.timezone, now_ms: int,
+    since_modified_ms: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read complete weigh-ins, including metrics changed independently of weight."""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(sample_point_health)")}
+    if not {"start_time", "type_id", "value"} <= columns:
+        return []
+    # A snapshot without modification times can only be read in full.
+    incremental = since_modified_ms is not None and "modified_time" in columns
+    type_ids = ", ".join(map(str, (*BODY_SCALE_FIELDS, 2002)))
+    merged = "AND (p.merged = 0 OR p.merged IS NULL)" if "merged" in columns else ""
+    modified = "p.modified_time DESC," if "modified_time" in columns else ""
+    row_id = "p._id DESC" if "_id" in columns else "p.value DESC"
+    client_id = "p.client_id" if "client_id" in columns else "NULL"
+    changed = f"""
+        AND p.start_time IN (
+            SELECT p.start_time FROM sample_point_health p
+            WHERE p.type_id IN ({type_ids}) AND p.modified_time > ? {merged}
+        )
+    """ if incremental else ""
+    anchors = f"""
+        SELECT DISTINCT p.start_time FROM sample_point_health p
+        WHERE p.type_id = 2004 AND p.start_time > 0 {merged} {changed}
+    """
+    points = con.execute(f"""
+        SELECT p.start_time, p.type_id, p.value, {client_id}
+        FROM ({anchors}) AS weigh_ins
+        JOIN sample_point_health p ON p.start_time = weigh_ins.start_time
+        WHERE p.type_id IN ({type_ids}) {merged}
+        ORDER BY p.start_time, {modified} {row_id}
+    """, (since_modified_ms,) if incremental else ())
+    profile = _body_scale_profile(con)
+    records = []
+    for start, samples in groupby(points, key=itemgetter(0)):
+        samples = [(type_id, value, client) for _, type_id, raw, client in samples
+                   if (value := _body_scale_value(type_id, raw)) is not None]
+        weight = next(((value, client) for type_id, value, client in samples if type_id == 2004), None)
+        if weight is None:
+            continue
+        try:
+            stamp = ms_to_dt(int(start), tz)
+        except (ValueError, OverflowError, OSError):
+            continue
+        record = {
+            "start_ms": int(start), "date": stamp.date().isoformat(),
+            "ts_iso": stamp.isoformat(timespec="seconds"), "updated_at_ms": now_ms,
+            "weight_kg": weight[0],
+        }
+        fallback_hr = None
+        for type_id, value, client in samples:
+            if type_id == 2002:
+                if fallback_hr is None and weight[1] is not None and client == weight[1]:
+                    fallback_hr = value
+            else:
+                record.setdefault(BODY_SCALE_FIELDS[type_id][0], value)
+        if fallback_hr is not None:
+            record.setdefault("heart_rate", fallback_hr)
+        for field, value in profile.items():
+            record.setdefault(field, value)
+        records.append(record)
+    return records
 
 
 def _decode_sequence_text(raw: Any) -> str:
@@ -463,6 +592,9 @@ def extract_workouts(
         cadence_best = _clean_float(md.get("bestStepRate"), min_v=0.0)
         elev_gain = _clean_float(md.get("creepingWave"), min_v=0.0, max_v=50000.0)
         elev_loss = _clean_float(md.get("mTotalDescent"), min_v=0.0, max_v=50000.0)
+        # Huawei workout ascent and descent totals are stored in decimetres.
+        elev_gain = elev_gain / 10.0 if elev_gain is not None else None
+        elev_loss = elev_loss / 10.0 if elev_loss is not None else None
         max_alti = _clean_alti(md.get("mMaxAlti"))
         min_alti = _clean_alti(md.get("mMinAlti"))
 

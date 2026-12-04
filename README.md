@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求"><img src="https://img.shields.io/badge/Root-Required-red.svg" alt="Root Required" /></a>
-    <a href="https://github.com/CCCche/huawei-health-panel/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-v1.1.0-orange.svg" alt="Release v1.1.0" /></a>
+    <a href="https://github.com/CCCche/huawei-health-panel/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/Release-v1.1.1-orange.svg" alt="Release v1.1.1" /></a>
   </p>
 </div>
 
@@ -26,6 +26,8 @@
 - **Root 自动恢复密钥 + 纯本地 SQLCipher 4 解密**：支持从本机运行中的华为健康守护进程内存恢复 SQLCipher 4 原始密钥（或使用手动导入的加密/明文数据库备份），通过 OpenSSL / Java `javax.crypto` 完成页级 HMAC-SHA512 校验与 AES-256-CBC 解密。
 - **多维度健康看板与 Pro Insights**：
   - **摘要（Summary）**：今日活动三环、训练准备度（Readiness）、昨夜睡眠、静息心率、HRV、血氧、呼吸频率、皮肤温度与重点趋势卡片。
+  - **身体测量数据（华为体脂秤）**：在「摘要」或「浏览 → 身体测量」查看体重，以及 BMI、体脂率、骨骼肌量等 15 项核心体征。人体成分环图展示水分、蛋白质、脂肪与骨盐量；有分段数据的 8 电极体脂秤记录可在开源矢量肌群图上查看躯干和四肢的脂肪及骨骼肌分布。
+  - **称重历史与趋势**：可切换历史称重记录，查看体重、体脂率和骨骼肌量的交互趋势，并与按年龄、性别及身高估算的同龄参考值对比。旧版本本地库首次增量同步时会自动补采源库中已有的称重记录。
   - **训练（Workouts）**：按运动类型/时间检索记录、训练分段（Splits）、心率区间分布、跑姿指标与地图轨迹查看（支持高德 / Esri 瓦片白名单策略）。
   - **科学睡眠与小睡 / 心电图（ECG）**：夜间睡眠分期结构、小睡汇总、ECG 心电记录与波形查看（支持拖动隐藏游标、点按显示读数），以及本地单导联波形节律识别算法（窦性心律/心动过缓/心动过速/心律不齐/疑似房早室早/疑似房颤与信号质量评估）。
   - **深度洞察（Pro Insights）**：急性/慢性训练负荷比（ACWR）、睡眠与生理指标相关性分析、有氧效率趋势等。
@@ -54,7 +56,7 @@
 
 ### 3. 配套独立解密工具与工程模块
 - [`decrypt_db.py`](decrypt_db.py)：独立 Python CLI 工具，支持通过 OpenSSL `libcrypto`（`ctypes`）离线解密华为运动健康 `hihealth_003.db`（SQLCipher 4：`PBKDF2-HMAC-SHA512`、`page_size=4096`、`reserve=80`），并可选 `--recover-key` 与 `--verify-all-hmac`。
-- [`android-app/panel`](android-app/panel)：核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP Server），`v1.1.0`（`versionCode = 62`）。
+- [`android-app/panel`](android-app/panel)：核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP Server），`v1.1.1`（`versionCode = 63`）。
 - [`android-app/offline`](android-app/offline)：轻量原生离线壳模块（Jetpack Compose + COUI-Kit + C 原生密钥恢复助推器）。
 - [`android-app/app`](android-app/app)：早期示例容器模块（已脱敏，域名与路径均为示例占位）。
 
@@ -106,7 +108,7 @@
 ## 快速开始
 
 ### 方式一：直接安装 Release APK（推荐）
-1. 下载 [Health Panel v1.1.0 预发行 APK](https://github.com/CCCche/huawei-health-panel/releases/download/v1.1.0/health-panel-v1.1.0-vc62.apk)。
+1. 下载 [Health Panel v1.1.1 预发行 APK](https://github.com/CCCche/huawei-health-panel/releases/download/v1.1.1/health-panel-v1.1.1-vc63.apk)。
 2. 在手机安装后打开 **Health Panel**：
    - 若设备已 Root 且安装有华为运动健康，点击同步即可自动定位/恢复密钥并解密导入 `hihealth_003.db`；
    - 或在「更多」中手动导入本地数据库副本或已解密的全量导出 ZIP。
@@ -161,6 +163,7 @@ python3 decrypt_db.py \
 ```bash
 # 1. 前端脚本语法检查
 node --check android-app/panel/src/main/assets/static/app.js
+node --check android-app/panel/src/main/assets/static/body-anatomy.js
 
 # 2. Python 分析、睡眠/ECG 导入与只读 MCP 适配器单元测试
 PYTHONPATH=android-app/panel/src/main/python \
@@ -191,6 +194,7 @@ cd android-app
 | **Liquid Glass UI** | 仪表盘玻璃拟态卡片、触控高光与底栏视觉基础样式（`dashboard-glass.js` / `.css`） | MIT License（见 `android-app/panel/src/main/assets/static/dashboard-glass-LICENSE.txt`） |
 | **React & React DOM (19.2.0)** | 内嵌于 `dashboard-glass.js` 的 UI 渲染运行时 | MIT License |
 | **Leaflet (1.9.4)** | 运动记录路线地图与轨迹图层渲染（`vendor/leaflet.*`） | BSD-2-Clause License（[leafletjs.com](https://leafletjs.com/)，`vendor/Leaflet-LICENSE.txt`） |
+| **react-native-body-highlighter** | 8 电极体脂秤分段脂肪与骨骼肌图的矢量肌群路径（`body-anatomy.js`） | MIT License（[上游仓库](https://github.com/HichamELBSI/react-native-body-highlighter)，`body-anatomy-LICENSE.txt`） |
 | **Chaquopy (17.2.0)** | Android APK 内嵌 Python 3.12 运行时（`:panel`） | Chaquopy License（`com.chaquo.python`） |
 | **COUI-Kit (`0.0.1-alpha17`)** | ColorOS 风格 Compose 组件库（用于 `:offline` 与 `:app`） | MPL-2.0（[ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)） |
 | **AndroidX Activity / Jetpack Compose Material 3** | Android 导航、边到边适配与原生 UI 容器 | Apache-2.0 |
@@ -202,6 +206,13 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.1.1`（`versionCode = 63`，预发行）
+
+- 新增华为体脂秤「身体测量数据」，展示 15 项核心体征及水分、蛋白质、脂肪与骨盐量的人体成分环图。
+- 为含分段数据的 8 电极体脂秤记录加入开源矢量肌群图，分别展示躯干及四肢的脂肪和骨骼肌分布。
+- 支持同龄参考值对比、历史称重记录切换，以及体重、体脂率和骨骼肌量的交互趋势。
+- 旧版本本地库首次增量同步时自动补采源库中已有的称重记录。
 
 ### `v1.1.0`（`versionCode = 62`，预发行）
 
