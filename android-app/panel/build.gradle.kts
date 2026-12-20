@@ -168,7 +168,10 @@ chaquopy {
 
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.health.connect:connect-client:1.2.0-alpha06")
+    compileOnly("io.github.libxposed:api:102.0.0")
+    implementation("io.github.libxposed:service:102.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20160810")
 }

@@ -1,0 +1,16 @@
+<resources>
+    <style name="PanelAppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">#F2F2F7</item>
+        <item name="android:colorAccent">#006DAE</item>
+    </style>
+
+    <style name="PanelDialogTheme" parent="Theme.AppCompat.DayNight.Dialog">
+        <item name="android:colorAccent">#006DAE</item>
+    </style>
+</resources>

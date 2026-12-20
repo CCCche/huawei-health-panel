@@ -1,9 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.health.WRITE_STEPS" />
     <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
     <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
@@ -23,6 +30,14 @@
     <uses-permission android:name="android.permission.health.WRITE_HEIGHT" />
     <uses-permission android:name="android.permission.health.WRITE_BODY_TEMPERATURE" />
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.coloros.alarmclock" />
+        <package android:name="com.coloros.calendar" />
+        <package android:name="com.heytap.mydevices" />
+        <package android:name="com.oplus.pantanal.ums" />
         <package android:name="com.huawei.health" />
         <package android:name="com.huawei.study.hiresearch" />
         <package android:name="com.google.android.apps.healthdata" />
@@ -33,17 +48,48 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Health Panel"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/PanelAppTheme"
         android:usesCleartextTraffic="false">
+        <provider
+            android:name=".WatchReminderBridgeProvider"
+            android:authorities="${applicationId}.reminder"
+            android:exported="true" />
+        <receiver
+            android:name=".WatchDeviceSpacePullReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="${applicationId}.mydevices.PULL_V1" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".WatchKeepAliveBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <service android:name=".PanelMcpService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <service android:name=".PanelWebService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service android:name=".WatchAutoSyncService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service android:name=".WatchNotificationListener"
+            android:exported="true"
+            android:label="Health Panel 通知镜像"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <activity android:name=".PanelActivity"
+            android:configChanges="uiMode"
             android:enableOnBackInvokedCallback="false"
-            android:exported="true">
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -52,7 +98,7 @@
         <activity android:name=".HealthConnectRationaleActivity"
             android:exported="true"
             android:label="Health Connect 数据说明"
-            android:theme="@android:style/Theme.Material.Light.Dialog">
+            android:theme="@style/PanelDialogTheme">
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
             </intent-filter>

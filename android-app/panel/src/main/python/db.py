@@ -330,16 +330,27 @@ def open_health_db(db_path: str | Path, readonly: bool = False) -> sqlite3.Conne
     return con
 
 
-def _build_upsert_sql(table: str, cols: list[str], pk_cols: list[str], coalesce_cols: set[str] | None = None) -> str:
+def _build_upsert_sql(
+    table: str,
+    cols: list[str],
+    pk_cols: list[str],
+    coalesce_cols: set[str] | None = None,
+    preserve_positive_cols: set[str] | None = None,
+) -> str:
     placeholders = ",".join("?" for _ in cols)
     col_list = ",".join(cols)
     conflict_target = ",".join(pk_cols)
     coalesce_cols = coalesce_cols or set()
+    preserve_positive_cols = preserve_positive_cols or set()
     updates = []
     for c in cols:
         if c in pk_cols:
             continue
-        if c in coalesce_cols:
+        if c in preserve_positive_cols:
+            updates.append(
+                f"{c} = CASE WHEN excluded.{c} > 0 THEN excluded.{c} ELSE {table}.{c} END"
+            )
+        elif c in coalesce_cols:
             updates.append(f"{c} = COALESCE(excluded.{c}, {table}.{c})")
         else:
             updates.append(f"{c} = excluded.{c}")
@@ -402,7 +413,19 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
 
         workout_rows = payload.get("workouts") or []
         if workout_rows:
-            sql = _build_upsert_sql("workouts", WORKOUT_COLS, ["start_ms"])
+            sql = _build_upsert_sql(
+                "workouts",
+                WORKOUT_COLS,
+                ["start_ms"],
+                coalesce_cols={
+                    "distance_m", "calories_kcal", "steps", "hr_min", "hr_avg",
+                    "hr_max", "pace_avg_s_per_km", "pace_best_s_per_km",
+                    "cadence_avg_spm", "cadence_best_spm", "elevation_gain_m",
+                    "elevation_loss_m", "max_alti_m", "min_alti_m", "avg_gct_ms",
+                    "splits_json", "running_dynamics_json", "track_points_gz",
+                },
+                preserve_positive_cols={"has_gps", "gps_point_count"},
+            )
             vals = []
             for row in workout_rows:
                 row_copy = dict(row)

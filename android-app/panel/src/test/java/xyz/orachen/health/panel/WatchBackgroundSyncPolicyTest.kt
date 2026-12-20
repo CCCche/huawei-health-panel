@@ -1,0 +1,83 @@
+package xyz.orachen.health.panel
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WatchBackgroundSyncPolicyTest {
+    @Test
+    fun completedHealthRunWaitsOneRoutineTenMinuteInterval() {
+        assertEquals(
+            10L * 60_000L,
+            WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS,
+        )
+        assertEquals(
+            WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS,
+            WatchBackgroundSyncPolicy.nextDelayMs(
+                lastSuccessfulHealthSyncElapsedMs = 1_000_000L,
+                nowElapsedMs = 1_030_000L,
+                backgroundEnabled = true,
+                completedHealth = true,
+            ),
+        )
+    }
+
+    @Test
+    fun eventOnlyRunDoesNotDeferAnOverdueHealthSync() {
+        assertEquals(
+            0L,
+            WatchBackgroundSyncPolicy.nextDelayMs(
+                lastSuccessfulHealthSyncElapsedMs = 1_000_000L,
+                nowElapsedMs = 1_600_000L,
+                backgroundEnabled = true,
+                completedHealth = false,
+            ),
+        )
+        assertEquals(
+            180_000L,
+            WatchBackgroundSyncPolicy.nextDelayMs(
+                lastSuccessfulHealthSyncElapsedMs = 1_000_000L,
+                nowElapsedMs = 1_420_000L,
+                backgroundEnabled = true,
+                completedHealth = false,
+            ),
+        )
+        assertEquals(
+            0L,
+            WatchBackgroundSyncPolicy.nextDelayMs(
+                lastSuccessfulHealthSyncElapsedMs = 0L,
+                nowElapsedMs = 1_420_000L,
+                backgroundEnabled = true,
+                completedHealth = false,
+            ),
+        )
+    }
+
+    @Test
+    fun foregroundRefreshUsesTwoMinuteDebounceAndKeepsBatteryOnlyTenMinuteCadence() {
+        assertTrue(WatchBackgroundSyncPolicy.shouldRefreshOnForeground(0L, 1_000_000L))
+        assertFalse(
+            WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
+                1_000_000L,
+                1_119_999L,
+            ),
+        )
+        assertTrue(
+            WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
+                1_000_000L,
+                1_120_000L,
+            ),
+        )
+        assertEquals(
+            WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS,
+            WatchBackgroundSyncPolicy.nextDelayMs(
+                lastSuccessfulHealthSyncElapsedMs = 0L,
+                nowElapsedMs = 1_000_000L,
+                backgroundEnabled = false,
+                completedHealth = false,
+            ),
+        )
+    }
+
+}

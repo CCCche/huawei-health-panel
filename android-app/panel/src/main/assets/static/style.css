@@ -1,5 +1,6 @@
 :root,
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #F2F2F7;
   --surface: rgba(255, 255, 255, 0.88);
   --surface-solid: #FFFFFF;
@@ -30,6 +31,9 @@
     0 4px 14px rgba(15, 23, 42, 0.09);
 
   --input-bg: rgba(235, 235, 240, 0.85);
+  --field-bg: rgba(255, 255, 255, 0.94);
+  --field-border: rgba(60, 60, 67, 0.16);
+  --field-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 1px 2px rgba(0, 0, 0, 0.03);
   --seg-bg: rgba(118, 118, 128, 0.13);
   --seg-active: rgba(255, 255, 255, 0.92);
   --seg-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 8px rgba(0, 0, 0, 0.10);
@@ -73,6 +77,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #000000;
   --surface: rgba(28, 28, 30, 0.86);
   --surface-solid: #1C1C1E;
@@ -102,6 +107,9 @@
     0 6px 16px rgba(0, 0, 0, 0.45);
 
   --input-bg: rgba(44, 44, 46, 0.85);
+  --field-bg: rgba(28, 28, 30, 0.92);
+  --field-border: rgba(255, 255, 255, 0.15);
+  --field-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.24);
   --seg-bg: rgba(118, 118, 128, 0.24);
   --seg-active: rgba(74, 74, 80, 0.90);
   --seg-shadow: inset 0 1px 0 rgba(255,255,255,0.20), 0 2px 8px rgba(0, 0, 0, 0.40);
@@ -220,6 +228,10 @@ html[data-theme="light"] .icon-sun { display: none; }
 html[data-theme="light"] .icon-moon { display: block; }
 html[data-theme="dark"] .icon-sun { display: block; }
 html[data-theme="dark"] .icon-moon { display: none; }
+html .icon-phone { display: none; }
+html[data-theme-mode="system"] #mobile-theme-btn .icon-sun,
+html[data-theme-mode="system"] #mobile-theme-btn .icon-moon { display: none; }
+html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
 
 /* -----------------------------------------------------------------------
    iOS 26 Liquid Glass Surface Layer (backdrop refraction isolated to ::before)
@@ -340,27 +352,40 @@ html[data-theme="dark"] .icon-moon { display: none; }
 
 .field-label {
   display: block;
-  margin-bottom: 8px;
-  font-size: 12px;
-  font-weight: 600;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
   color: var(--text-2);
 }
 
 .ios-input {
   width: 100%;
-  padding: 13px 14px;
+  max-width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 12px 14px;
   border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--input-bg);
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
   color: var(--text);
-  font-size: 15px;
+  font: inherit;
+  font-size: 16px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: var(--field-shadow);
+  accent-color: var(--apple-blue);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
 .ios-input:focus {
   border-color: var(--apple-blue);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+  background: var(--surface-solid);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-blue) 20%, transparent);
+}
+
+.ios-input::placeholder {
+  color: var(--text-3);
+  opacity: 0.86;
 }
 
 .ios-btn-primary {
@@ -404,6 +429,11 @@ html[data-theme="dark"] .icon-moon { display: none; }
 
 .ios-btn-secondary:hover { background: var(--surface-2); }
 .ios-btn-secondary:active { transform: scale(0.95); }
+.ios-btn-secondary:disabled {
+  opacity: 0.48;
+  cursor: default;
+  transform: none;
+}
 
 .ios-btn-danger {
   width: 100%;
@@ -1242,8 +1272,8 @@ html[data-theme="dark"] .icon-moon { display: none; }
 }
 
 .stepper-arrow {
-  width: 32px;
-  height: 32px;
+  width: 38px;
+  height: 38px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -1262,17 +1292,33 @@ html[data-theme="dark"] .icon-moon { display: none; }
   transition-duration: 0.08s;
 }
 
+.stepper-arrow:hover:not(:disabled) {
+  color: var(--apple-blue);
+  border-color: color-mix(in srgb, var(--apple-blue) 30%, var(--border));
+}
+
 .stepper-arrow:disabled {
   opacity: 0.30;
   cursor: default;
 }
 
 .stepper-label {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
   font-size: 13px;
   font-weight: 600;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   text-align: center;
+}
+
+@media (any-pointer: coarse) {
+  .stepper-arrow {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .scrub-hero {
@@ -2675,14 +2721,32 @@ tr:last-child td { border-bottom: none; }
 .circle-step-btn:disabled { opacity: 0.35; cursor: default; }
 
 .ios-date-input {
-  border: none;
-  background: transparent;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--field-border);
+  border-radius: 12px;
+  background: var(--field-bg);
   color: var(--text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
   outline: none;
-  padding: 4px 4px;
+  padding: 7px 10px;
+  box-shadow: var(--field-shadow);
+  accent-color: var(--apple-blue);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ios-date-input:focus {
+  border-color: var(--apple-blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-blue) 18%, transparent);
+}
+
+.ios-date-input:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
 
 /* -----------------------------------------------------------------------
@@ -2753,6 +2817,7 @@ button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
+  min-height: 34px;
   padding: 6px 12px;
   border-radius: 9px;
   cursor: pointer;
@@ -2762,9 +2827,21 @@ button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
   justify-content: center;
 }
 
+.seg-btn:focus-visible {
+  outline: 2px solid var(--apple-blue);
+  outline-offset: 1px;
+}
+
 .seg-btn.active {
   background: var(--seg-active);
   box-shadow: var(--seg-shadow);
+}
+
+@media (any-pointer: coarse) {
+  .seg-btn {
+    min-height: 44px;
+    padding: 9px 13px;
+  }
 }
 
 .kv-list { display: flex; flex-direction: column; }
@@ -2872,6 +2949,22 @@ button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
     font-size: 11px;
     font-weight: 600;
     white-space: nowrap;
+  }
+
+  button.sync-chip {
+    border: 0;
+    font-family: inherit;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+
+  button.sync-chip:focus-visible {
+    outline: 2px solid var(--apple-blue);
+    outline-offset: 2px;
+  }
+
+  .sync-chip.is-linked {
+    box-shadow: inset 0 0 0 1px rgba(52, 199, 89, 0.18);
   }
 
   .sync-dot {
@@ -5343,12 +5436,23 @@ body:has(dialog[open]) .main-content {
 
 .glass-select-port input {
   width: 9ch;
+  min-height: 44px;
+  box-sizing: border-box;
   padding: 8px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: 12px;
   color: var(--text);
-  background: var(--seg-bg);
+  background: var(--field-bg);
   font: inherit;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  box-shadow: var(--field-shadow);
+}
+
+.glass-select-port input:focus {
+  border-color: var(--apple-blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-blue) 18%, transparent);
 }
 
 .glass-select-list {

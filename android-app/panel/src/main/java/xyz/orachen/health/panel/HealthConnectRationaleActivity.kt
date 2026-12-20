@@ -1,11 +1,11 @@
 package xyz.orachen.health.panel
 
-import android.app.AlertDialog
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
 
 /** Health Connect permission rationale screen (required by the Health Connect integration guidelines). */
-class HealthConnectRationaleActivity : ComponentActivity() {
+class HealthConnectRationaleActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AlertDialog.Builder(this)

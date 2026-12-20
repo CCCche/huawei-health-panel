@@ -1,10 +1,12 @@
 package xyz.orachen.health.panel
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.graphics.Paint
@@ -18,6 +20,7 @@ import android.os.Bundle
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
+import android.provider.Settings
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.HapticFeedbackConstants
@@ -32,11 +35,11 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.health.connect.client.PermissionController
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -54,29 +57,154 @@ private const val panelHost = "health-panel.local"
 private const val panelHome = "https://$panelHost/"
 private val worker = Executors.newSingleThreadExecutor()
 
-class PanelActivity : ComponentActivity() {
+class PanelActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var database: File
     private var rootContainer: FrameLayout? = null
     private var lastInsetsPx = intArrayOf(0, 0, 0, 0)
     private var isDarkUi = false
+    private var themePreference = "system"
     private var pendingExport: String? = null
     private var pendingPanelExport: PanelExport? = null
     private var pendingEcgExportFile: String? = null
     private var ecgPickerLaunched = false
     private var inProgress = false
     private var progressDialog: AlertDialog? = null
+    private var watchKeepAliveStage: String? = null
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var ai: AiController
     private lateinit var hc: HealthConnectController
     private var lastSyncRevision = -1
+    private val watchSync: WatchConnectSyncController by lazy {
+        WatchConnectSyncController(applicationContext) {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    watchPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            }
+        }
+    }
 
     private val hcPermissionLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
     ) { _ -> if (::hc.isInitialized) hc.onPermissionsResult() }
 
+    private val watchFeaturePermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {}
+
+    private val watchNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript(
+                "window.__onWatchNotificationPermissionResult?.($granted)",
+                null,
+            )
+        }
+    }
+
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) inspectSource(uri)
+    }
+
+    private val watchPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        watchSync.onPermissionResult(granted)
+    }
+
+    private val watchDeviceImagePicker = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            notifyUser("正在处理手表图片…")
+            worker.execute {
+                val saved = runCatching {
+                    WatchDeviceSpaceImage.saveFromUri(applicationContext, uri)
+                }.getOrDefault(false)
+                notifyUser(
+                    if (saved) "手表图片已更新，设备空间会在下次刷新时显示"
+                    else "无法使用这张图片，请换一张清晰的 JPG、PNG 或 WebP 图片",
+                )
+                if (saved) runOnUiThread {
+                    if (::web.isInitialized && !isDestroyed) {
+                        web.evaluateJavascript(
+                            "window.__refreshWatchDeviceSpaceImage?.()",
+                            null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private val watchKeepAliveSettings = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        when (watchKeepAliveStage) {
+            "battery" -> {
+                WatchKeepAlive.finishRequest(applicationContext)
+                if (WatchKeepAlive.isBatteryOptimizationExempt(applicationContext) &&
+                    WatchPlatformCapabilityDetector.read(applicationContext).colorOs
+                ) {
+                    launchWatchKeepAliveApplicationSettings()
+                } else {
+                    watchKeepAliveStage = null
+                    refreshWatchKeepAliveUi()
+                }
+            }
+            "application" -> {
+                watchKeepAliveStage = null
+                refreshWatchKeepAliveUi()
+                showWatchKeepAliveGuideUi()
+            }
+            else -> refreshWatchKeepAliveUi()
+        }
+    }
+
+    private val watchDiagnosticExporter = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) {
+            WatchDiagnosticLog.info(
+                applicationContext,
+                "diagnostics",
+                "export_cancelled",
+            )
+            return@registerForActivityResult
+        }
+        worker.execute {
+            val exported = runCatching {
+                WatchDiagnosticLog.info(
+                    applicationContext,
+                    "diagnostics",
+                    "export_started",
+                )
+                val bytes = WatchDiagnosticLog.exportText(applicationContext)
+                    .toByteArray(Charsets.UTF_8)
+                require(bytes.size <= DiagnosticLogStore.MAX_FILE_BYTES)
+                (contentResolver.openOutputStream(uri, "wt") ?: throw IOException())
+                    .use { it.write(bytes) }
+                true
+            }
+            if (exported.isSuccess) {
+                WatchDiagnosticLog.info(
+                    applicationContext,
+                    "diagnostics",
+                    "export_completed",
+                    mapOf("success" to true),
+                )
+                notifyUser("诊断日志已导出（已脱敏）")
+            } else {
+                WatchDiagnosticLog.error(
+                    applicationContext,
+                    "diagnostics",
+                    "export_failed",
+                    exported.exceptionOrNull(),
+                    mapOf("success" to false),
+                )
+                notifyUser("无法保存诊断日志")
+            }
+        }
     }
 
     private val exporter = registerForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
@@ -139,9 +267,15 @@ class PanelActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val preferences = getSharedPreferences("panel_prefs", Context.MODE_PRIVATE)
+        val theme = PanelThemePolicy.resolve(
+            preferences.getString("ui_theme_mode", null),
+            preferences.getString("ui_theme", null),
+            systemNightMode(),
+        )
+        themePreference = theme.mode
+        isDarkUi = theme.dark
         super.onCreate(savedInstanceState)
-        isDarkUi = getSharedPreferences("panel_prefs", Context.MODE_PRIVATE)
-            .getString("ui_theme", "light") == "dark"
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
@@ -217,6 +351,13 @@ class PanelActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        WatchDiagnosticLog.attach(applicationContext)
+        WatchDiagnosticLog.info(
+            applicationContext,
+            "panel",
+            "session_started",
+            mapOf("android_api" to Build.VERSION.SDK_INT),
+        )
         PanelSyncManager.setListener(applicationContext) { state ->
             runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
@@ -230,11 +371,86 @@ class PanelActivity : ComponentActivity() {
             }
         }
         PanelSyncManager.onAppStart(applicationContext)
+        WatchPlatformCapabilityDetector.reconcileFeatures(applicationContext)
+        WatchAutoSyncService.start(applicationContext)
+        WatchAutoSyncService.refreshHealthOnForeground(applicationContext)
     }
 
     override fun onStop() {
         PanelSyncManager.setListener(applicationContext, null)
         super.onStop()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (themePreference != "system") return
+        val dark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        applySystemBarAppearance(dark)
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript(
+                "window.__onSystemAppearanceChanged?.($dark)",
+                null,
+            )
+        }
+    }
+
+    private fun launchWatchKeepAliveSettings() {
+        watchKeepAliveStage = "battery"
+        try {
+            watchKeepAliveSettings.launch(WatchKeepAlive.requestIntent(applicationContext))
+            return
+        } catch (_: RuntimeException) {}
+        try {
+            watchKeepAliveSettings.launch(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            )
+        } catch (_: RuntimeException) {
+            watchKeepAliveStage = null
+            WatchKeepAlive.finishRequest(applicationContext)
+            refreshWatchKeepAliveUi()
+            notifyUser("无法打开系统电池优化设置，请在系统设置中允许 Health Panel 后台运行")
+        }
+    }
+
+    private fun launchWatchKeepAliveApplicationSettings() {
+        if (!WatchPlatformCapabilityDetector.read(applicationContext).colorOs) {
+            watchKeepAliveStage = null
+            refreshWatchKeepAliveUi()
+            return
+        }
+        watchKeepAliveStage = "application"
+        WatchDiagnosticLog.info(
+            applicationContext,
+            "keepalive",
+            "background_settings_opened",
+        )
+        try {
+            watchKeepAliveSettings.launch(
+                WatchKeepAlive.backgroundSettingsIntent(applicationContext),
+            )
+        } catch (_: RuntimeException) {
+            watchKeepAliveStage = null
+            refreshWatchKeepAliveUi()
+            showWatchKeepAliveGuideUi()
+        }
+    }
+
+    private fun showWatchKeepAliveGuideUi() {
+        WatchDiagnosticLog.info(
+            applicationContext,
+            "keepalive",
+            "background_guide_shown",
+        )
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript("window.__showWatchKeepAliveGuide?.()", null)
+        }
+    }
+
+    private fun refreshWatchKeepAliveUi() {
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript("window.__refreshWatchKeepAlive?.()", null)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -246,6 +462,7 @@ class PanelActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        watchSync.stop()
         if (::ai.isInitialized) ai.shutdown()
         if (::hc.isInitialized) hc.shutdown()
         progressDialog?.dismiss()
@@ -256,6 +473,10 @@ class PanelActivity : ComponentActivity() {
         }
         super.onDestroy()
     }
+
+    private fun systemNightMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     private fun applySystemBarAppearance(dark: Boolean) {
         isDarkUi = dark
@@ -393,6 +614,445 @@ class PanelActivity : ComponentActivity() {
     }
 
     private inner class PanelNativeBridge {
+        @JavascriptInterface
+        fun beginWatchConnectSync() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) watchSync.begin()
+        }
+
+        @JavascriptInterface
+        fun rebindWatchConnectSync() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) watchSync.rebind()
+        }
+
+        @JavascriptInterface
+        fun watchConnectSyncState(): String = watchSync.stateJson()
+
+        @JavascriptInterface
+        fun selectWatchConnectSync(address: String) = runOnUiThread {
+            if (!isDestroyed && !isFinishing) watchSync.selectDevice(address)
+        }
+
+        @JavascriptInterface
+        fun dismissWatchConnectSync() = runOnUiThread {
+            watchSync.dismiss()
+        }
+
+        @JavascriptInterface
+        fun cancelWatchConnectSyncForModeSwitch() = runOnUiThread {
+            watchSync.cancelForModeSwitch()
+        }
+
+        @JavascriptInterface
+        fun cancelLocalSyncForModeSwitch(): String =
+            PanelSyncManager.cancelSync(applicationContext).toJson()
+
+        @JavascriptInterface
+        fun checkPairedWatches() = beginWatchConnectSync()
+
+        @JavascriptInterface
+        fun watchFeatureSettings(): String =
+            WatchFeaturePreferences.read(applicationContext).toString()
+
+        @JavascriptInterface
+        fun requestWatchFeaturePermissions() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) requestWatchFeaturePermissionsIfNeeded()
+        }
+
+        @JavascriptInterface
+        fun watchNotificationPermissionGranted(): Boolean =
+            Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+
+        @JavascriptInterface
+        fun requestWatchNotificationPermission() = runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            if (watchNotificationPermissionGranted()) {
+                web.evaluateJavascript(
+                    "window.__onWatchNotificationPermissionResult?.(true)",
+                    null,
+                )
+            } else {
+                watchNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        @JavascriptInterface
+        fun watchPlatformCapabilities(): String =
+            WatchPlatformCapabilityDetector.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun lsposedScopeReloadState(): String =
+            LsposedScopeReloader.stateJson()
+
+        @JavascriptInterface
+        fun reloadLsposedScopes(): Boolean =
+            WatchPlatformCapabilityDetector.supports(applicationContext, "scope_reload") &&
+                LsposedScopeReloader.request(applicationContext)
+
+        @JavascriptInterface
+        fun watchDeviceSpaceImagePreview(): String = runCatching {
+            WatchDeviceSpaceImage.previewDataUrl(applicationContext)
+        }.getOrDefault("")
+
+        @JavascriptInterface
+        fun watchDeviceSpaceImageIsCustom(): Boolean =
+            WatchDeviceSpaceImage.isCustom(applicationContext)
+
+        @JavascriptInterface
+        fun watchDeviceSpaceImageIsCatalog(): Boolean =
+            WatchDeviceSpaceImage.isCatalog(applicationContext)
+
+        @JavascriptInterface
+        fun refreshWatchDeviceImageFromCatalog(): Boolean {
+            val app = applicationContext
+            val device = WatchDevicePreferences.device(app) ?: return false
+            return HuaweiHealthDeviceImageResolver.refreshAsync(app, device) {
+                runOnUiThread {
+                    if (::web.isInitialized && !isDestroyed && !isFinishing) {
+                        web.evaluateJavascript(
+                            "window.__refreshWatchDeviceSpaceImage?.()",
+                            null,
+                        )
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun pickWatchDeviceImage() = runOnUiThread {
+            if (!isDestroyed && !isFinishing &&
+                WatchPlatformCapabilityDetector.supportsFeature(
+                    applicationContext,
+                    "device_space",
+                )
+            ) {
+                watchDeviceImagePicker.launch("image/*")
+            }
+        }
+
+        @JavascriptInterface
+        fun resetWatchDeviceImage(): Boolean = runCatching {
+            WatchDeviceSpaceImage.reset(applicationContext)
+        }.getOrDefault(false)
+
+        @JavascriptInterface
+        fun huaweiHealthControlState(): String =
+            HuaweiHealthControl.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun setHuaweiHealthEnabled(enabled: Boolean): Boolean =
+            HuaweiHealthControl.request(applicationContext, enabled)
+
+        @JavascriptInterface
+        fun watchKeepAliveState(): String =
+            WatchKeepAlive.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun watchDiagnosticSummary(): String =
+            WatchDiagnosticLog.summaryJson(applicationContext)
+
+        @JavascriptInterface
+        fun exportWatchDiagnostics() = runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            runCatching {
+                watchDiagnosticExporter.launch(WatchDiagnosticLog.suggestedFileName())
+            }.onFailure { error ->
+                WatchDiagnosticLog.error(
+                    applicationContext,
+                    "diagnostics",
+                    "export_picker_failed",
+                    error,
+                )
+                notifyUser("无法打开系统文件选择器")
+            }
+        }
+
+        @JavascriptInterface
+        fun requestWatchKeepAlive(): Boolean {
+            if (isDestroyed || isFinishing) return false
+            if (!WatchKeepAlive.prepare(applicationContext)) return false
+            if (WatchKeepAlive.isBatteryOptimizationExempt(applicationContext)) {
+                WatchKeepAlive.finishRequest(applicationContext)
+                runOnUiThread {
+                    launchWatchKeepAliveApplicationSettings()
+                }
+            } else {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) launchWatchKeepAliveSettings()
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun openWatchKeepAliveApplicationSettings() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                launchWatchKeepAliveApplicationSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun watchNotificationApps(): String =
+            WatchNotificationAppPreferences.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun setWatchNotificationApps(selection: String): Boolean =
+            WatchNotificationAppPreferences.saveJson(applicationContext, selection)
+
+        @JavascriptInterface
+        fun watchNotificationManagement(): String =
+            WatchNotificationManagementPreferences.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun setWatchNotificationManagement(settings: String): Boolean {
+            val saved = WatchNotificationManagementPreferences.saveJson(
+                applicationContext,
+                settings,
+            )
+            if (saved &&
+                !WatchNotificationManagementPreferences.read(applicationContext).burstThrottleEnabled
+            ) {
+                WatchNotificationQueue.burstThrottle.clear()
+            }
+            return saved
+        }
+
+        @JavascriptInterface
+        fun watchGameFlashbackSettings(): String =
+            WatchGameFlashbackPreferences.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun setWatchGameFlashbackLeadSeconds(seconds: Int): Boolean {
+            val saved = WatchGameFlashbackPreferences.saveLeadSeconds(
+                applicationContext,
+                seconds,
+            )
+            if (saved) WatchGameFlashbackManager.onLeadSecondsChanged(applicationContext)
+            return saved
+        }
+
+        @JavascriptInterface
+        fun watchWifiState(): String = WatchWifiBridge.stateJson(applicationContext)
+
+        @JavascriptInterface
+        fun beginWatchWifiScan(): Boolean =
+            WatchWifiBridge.beginScan(applicationContext)
+
+        @JavascriptInterface
+        fun syncWatchWifiNetworks(selection: String): Boolean {
+            if (selection.length > 16_000) return false
+            val ids = runCatching {
+                val array = org.json.JSONArray(selection)
+                buildList {
+                    for (index in 0 until array.length()) {
+                        array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }.getOrNull() ?: return false
+            return WatchWifiBridge.enqueueSelected(applicationContext, ids)
+        }
+
+        @JavascriptInterface
+        fun clearWatchWifiCatalog() {
+            WatchWifiBridge.clearCatalog()
+        }
+
+        @JavascriptInterface
+        fun clearWatchWifiQueue(): Boolean {
+            WatchWifiSyncQueue.clear()
+            return true
+        }
+
+        @JavascriptInterface
+        fun watchSleepLinkSettings(): String =
+            WatchSleepLinkPreferences.statusJson(applicationContext).toString()
+
+        @JavascriptInterface
+        fun watchSleepVideoApps(): String =
+            WatchSleepVideoApps.catalogJson(
+                applicationContext,
+                WatchSleepLinkPreferences.read(applicationContext).customVideoPackages,
+            ).toString()
+
+        @JavascriptInterface
+        fun setWatchSleepLinkSettings(settings: String): Boolean {
+            val saved = WatchSleepLinkPreferences.saveJson(applicationContext, settings)
+            if (saved) WatchAutoSyncService.sleepSettingsChanged(applicationContext)
+            return saved
+        }
+
+        @JavascriptInterface
+        fun openWatchSleepPolicyAccess() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                runCatching {
+                    startActivity(
+                        Intent("android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS"),
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openWatchSleepMediaAccess() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                runCatching {
+                    startActivity(
+                        Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"),
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun watchNotificationReminderMode(): String =
+            WatchNotificationReminderPreferences.read(applicationContext).wireValue
+
+        @JavascriptInterface
+        fun setWatchNotificationReminderMode(mode: String): Boolean =
+            WatchNotificationReminderPreferences.saveWire(applicationContext, mode)
+
+        @JavascriptInterface
+        fun watchBatteryAlerts(): String = JSONObject(
+            WatchBatteryAlertPreferences.stateJson(applicationContext),
+        ).put(
+            "notification_access",
+            WatchBatteryAlertEngine.notificationAccess(applicationContext),
+        ).toString()
+
+        @JavascriptInterface
+        fun setWatchBatteryAlerts(settings: String): Boolean {
+            val saved = WatchBatteryAlertPreferences.saveJson(applicationContext, settings)
+            if (saved) {
+                WatchAutoSyncService.batterySettingsChanged(applicationContext)
+                val current = WatchBatteryAlertPreferences.read(applicationContext)
+                if (!current.anyEnabled) {
+                    WatchBatteryAlertEngine.clearPendingWatchAlerts()
+                }
+                if (current.watchesNeedSampling &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            showWatchNotificationPermissionPrompt()
+                        }
+                    }
+                }
+            }
+            return saved
+        }
+
+        @JavascriptInterface
+        fun setWatchFeatureSetting(key: String, enabled: Boolean): Boolean {
+            if (enabled &&
+                !WatchPlatformCapabilityDetector.supportsFeature(applicationContext, key)
+            ) {
+                return false
+            }
+            val saved = WatchFeaturePreferences.set(applicationContext, key, enabled)
+            if (saved) {
+                WatchDiagnosticLog.info(
+                    applicationContext,
+                    "feature",
+                    "feature_changed",
+                    mapOf(
+                        "feature" to key,
+                        "enabled" to enabled,
+                    ),
+                )
+            }
+            val serviceWasRunning = WatchAutoSyncService.running
+            val watchKeys = setOf(
+                "background_sync",
+                "notification_bridge",
+                "alarm_bridge",
+                "timer_bridge",
+                "calendar_bridge",
+                "device_space",
+                "game_flashback",
+                "wifi_sync",
+            )
+            if (saved && !enabled) {
+                val disabledKind = when (key) {
+                    "alarm_bridge" -> WatchReminderKind.ALARM
+                    "timer_bridge" -> WatchReminderKind.TIMER
+                    "calendar_bridge" -> WatchReminderKind.CALENDAR
+                    else -> null
+                }
+                if (disabledKind != null) {
+                    WatchReminderQueue.clearKind(disabledKind)
+                    WatchAutoSyncService.syncNow(applicationContext)
+                }
+            }
+            if (saved && key == "device_space") {
+                WatchDeviceSpacePublisher.publishEnabled(applicationContext, enabled)
+            }
+            if (saved && key == "game_flashback") {
+                WatchGameFlashbackManager.onFeatureChanged(applicationContext, enabled)
+            }
+            if (saved && key == "coloros_live") {
+                WatchMediaLiveMonitor.onFeatureChanged(applicationContext, enabled)
+            }
+            if (saved && key == "wifi_sync") {
+                if (!enabled) WatchWifiSyncQueue.clear()
+                WatchAutoSyncService.wifiSettingsChanged(applicationContext)
+            }
+            if (saved && key in watchKeys) {
+                val preferences = WatchFeaturePreferences.read(applicationContext)
+                val anyEnabled = watchKeys.any { preferences.optBoolean(it, false) }
+                if (anyEnabled || WatchLiveWindowQueue.hasWork()) {
+                    WatchAutoSyncService.start(applicationContext)
+                } else {
+                    WatchReminderQueue.clear()
+                    WatchAutoSyncService.stop(applicationContext)
+                }
+            }
+            if (saved && enabled && key == "device_space" && serviceWasRunning) {
+                WatchAutoSyncService.syncNow(applicationContext)
+            }
+            if (saved && key in (
+                    watchKeys - setOf(
+                        "background_sync",
+                        "coloros_live",
+                        "game_flashback",
+                        "wifi_sync",
+                        "device_space",
+                    )
+                ) && enabled &&
+                !WatchNotificationListener.isAccessGranted(applicationContext)
+            ) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        runCatching {
+                            startActivity(
+                                Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"),
+                            )
+                        }
+                    }
+                }
+            }
+            return saved
+        }
+
+        @JavascriptInterface
+        fun watchBackgroundStatus(): String =
+            WatchDevicePreferences.status(
+                applicationContext,
+                WatchAutoSyncService.running,
+            )
+                .put("status_text", WatchAutoSyncService.statusText)
+                .put(
+                    "enabled",
+                    WatchFeaturePreferences.read(applicationContext)
+                        .optBoolean("background_sync", false),
+                )
+                .put(
+                    "notification_access",
+                    WatchNotificationListener.isAccessGranted(applicationContext),
+                )
+                .toString()
+
         @JavascriptInterface
         fun exportEcg(id: String, format: String, image: String) {
             val recordId = id.toLongOrNull()?.takeIf { it != 0L } ?: return
@@ -651,15 +1311,29 @@ class PanelActivity : ComponentActivity() {
                 PanelSyncManager.startSync(applicationContext, forceRecoverKey = forceKey, trigger = trigger)
             }
             "/api/v1/local/theme" -> {
-                val mode = if (uri.getQueryParameter("mode") == "dark") "dark" else "light"
+                val theme = PanelThemePolicy.resolve(
+                    uri.getQueryParameter("mode"),
+                    legacyTheme = null,
+                    systemNight = systemNightMode(),
+                    explicitMode = true,
+                )
+                themePreference = theme.mode
                 getSharedPreferences("panel_prefs", Context.MODE_PRIVATE)
                     .edit()
-                    .putString("ui_theme", mode)
+                    .putString("ui_theme_mode", theme.mode)
+                    .putString("ui_theme", if (theme.dark) "dark" else "light")
                     .apply()
                 runOnUiThread {
-                    if (!isDestroyed && !isFinishing) applySystemBarAppearance(mode == "dark")
+                    if (!isDestroyed && !isFinishing) {
+                        applySystemBarAppearance(theme.dark)
+                    }
                 }
-                return response(200, "application/json", """{"theme":"$mode"}""")
+                val effectiveTheme = if (theme.dark) "dark" else "light"
+                return response(
+                    200,
+                    "application/json",
+                    """{"mode":"${theme.mode}","theme":"$effectiveTheme"}""",
+                )
             }
             "/api/v1/local/haptic" -> {
                 val kind = uri.getQueryParameter("kind") ?: "tick"
@@ -679,6 +1353,9 @@ class PanelActivity : ComponentActivity() {
                 val enabled = uri.getQueryParameter("enabled") != "0"
                 PanelSyncManager.setAutoSyncOnOpen(applicationContext, enabled)
             }
+            "/api/v1/local/data-source" -> PanelSyncManager.setIndependent(
+                applicationContext, uri.getQueryParameter("mode") != "legacy",
+            )
             "/api/v1/local/open-huawei-health" -> {
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) {
@@ -820,7 +1497,7 @@ class PanelActivity : ComponentActivity() {
                 .onSuccess {
                     if (Build.VERSION.SDK_INT >= 33 &&
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 18766)
+                    ) openNotificationPermissionPrompt("web")
                 }
                 .onFailure { notifyUser("无法启动网页服务") }
             "stop" -> {
@@ -837,7 +1514,7 @@ class PanelActivity : ComponentActivity() {
                 .onSuccess {
                     if (Build.VERSION.SDK_INT >= 33 &&
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 18765)
+                    ) openNotificationPermissionPrompt("mcp")
                 }
                 .onFailure { notifyUser("无法启动 MCP 服务") }
             "stop" -> {
@@ -866,6 +1543,31 @@ class PanelActivity : ComponentActivity() {
                 PanelMcpSettings.resetToken(this)
                 notifyUser("Token 已重置")
             }
+        }
+    }
+
+    private fun requestWatchFeaturePermissionsIfNeeded() {
+        val wanted = buildList {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        val missing = wanted.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            watchFeaturePermissions.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun showWatchNotificationPermissionPrompt() {
+        openNotificationPermissionPrompt("watch")
+    }
+
+    private fun openNotificationPermissionPrompt(context: String) {
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript(
+                "window.__openAppNotificationPermissionPrompt?.(${JSONObject.quote(context)})",
+                null,
+            )
         }
     }
 
@@ -933,6 +1635,10 @@ class PanelActivity : ComponentActivity() {
                     header[0] == 0x50.toByte() && header[1] == 0x4b.toByte() &&
                         header[2] == 3.toByte() && header[3] == 4.toByte() -> "zip"
                     DatabaseDecryptor.isPlain(header) -> "sqlite"
+                    header[4] == 0.toByte() && header[5] == 8.toByte() &&
+                        header[6] == 0.toByte() && header[7] == 0.toByte() &&
+                        (header[8].toInt() and 255) in 21..64 &&
+                        (9..15).all { header[it] == 0.toByte() } -> "watch-ecg"
                     else -> "encrypted"
                 }
             } }
@@ -943,10 +1649,55 @@ class PanelActivity : ComponentActivity() {
                     when (format) {
                         "zip" -> prepareResearchArchive(uri)
                         "sqlite" -> importSnapshot(uri, null)
-                        else -> promptForKey(uri)
+                        "watch-ecg" -> importWatchEcg(uri)
+                        else -> if (PanelSyncManager.currentState(applicationContext).independent) {
+                            notifyUser("独立模式支持手表心电文件、明文数据库和研究 ZIP")
+                        } else {
+                            promptForKey(uri)
+                        }
                     }
                 }
                     .onFailure { notifyUser(it.message ?: "无法读取选中的文件") }
+            }
+        }
+    }
+
+    private fun importWatchEcg(uri: Uri) {
+        inProgress = true
+        worker.execute {
+            val result = runCatching {
+                val file = File.createTempFile("watch-ecg-", ".bin", cacheDir)
+                try {
+                    open(uri).use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > 2 * 1024 * 1024) throw ImportError("心电文件超过 2 MB")
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                    val offset = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+                    panelPython(applicationContext).callAttr(
+                        "import_watch_ecg", file.path, database.path, offset,
+                    ).toInt()
+                } finally {
+                    file.delete()
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                inProgress = false
+                result.onSuccess { count ->
+                    val message = if (count == 0) "心电记录已存在" else "已导入 $count 条手表心电记录"
+                    PanelSyncManager.notifyExternalUpdate(applicationContext, message)
+                    web.loadUrl(panelHome)
+                    notifyUser(message)
+                }.onFailure { notifyUser("无法导入手表心电文件，请检查文件格式和完整性") }
             }
         }
     }
@@ -1177,7 +1928,13 @@ class PanelActivity : ComponentActivity() {
         JSONArray(panelPython(applicationContext).callAttr("request", database.path, path, query).toString())
 
     private fun notifyUser(message: String) = runOnUiThread {
-        if (!isDestroyed && !isFinishing) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        if (!isDestroyed && !isFinishing) {
+            Toast.makeText(
+                this,
+                message.replace("手表", "设备"),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     @Suppress("DEPRECATION")

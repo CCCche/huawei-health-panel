@@ -186,8 +186,10 @@ internal object HuaweiHealthSync {
         researchProcess: String? = null,
         researchApkRange: String = "",
         onDiagnostic: (String) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
         onProgress: (String) -> Unit,
     ): SnapshotResult {
+        if (isCancelled()) throw SyncCancelledException()
         val nativeDir = context.applicationInfo.nativeLibraryDir
         val helper = File(nativeDir, HELPER_NAME)
         if (!helper.isFile) {
@@ -277,13 +279,32 @@ internal object HuaweiHealthSync {
             start()
         }
 
-        val finished = try {
-            process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        var finished = false
+        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
+        var cancelled = false
+        try {
+            while (System.nanoTime() < deadlineNs) {
+                if (isCancelled()) {
+                    cancelled = true
+                    process.destroyForcibly()
+                    break
+                }
+                if (process.waitFor(100, TimeUnit.MILLISECONDS)) {
+                    finished = true
+                    break
+                }
+            }
+            if (!finished && !cancelled) process.destroyForcibly()
+            if (!cancelled && isCancelled()) {
+                cancelled = true
+                process.destroyForcibly()
+            }
         } finally {
             if (process.isAlive) process.destroyForcibly()
         }
         stdoutDrain.join(1000)
         stderrDrain.join(500)
+        if (cancelled || isCancelled()) throw SyncCancelledException()
         val resultLines = synchronized(lines) { lines.toList() }
 
         val exitCode = if (finished) process.exitValue() else -1

@@ -1,0 +1,933 @@
+"""Import Health Panel watch observations into the normalized HP SQLite schema."""
+
+from __future__ import annotations
+
+import base64
+from collections import defaultdict
+from contextlib import closing
+import datetime as dt
+import gzip
+import json
+import math
+from pathlib import Path
+import re
+
+from db import open_health_db, upsert_batch
+from ecg import decode_waveform
+
+MAX_SAMPLES = 5000
+MAX_SLEEP_SEGMENTS = 20000
+MAX_TRUE_SLEEP_NIGHTS = 1000
+MAX_STRESS_SAMPLES = 5000
+MAX_DICTIONARY_SAMPLES = 10000
+MAX_WORKOUTS = 1000
+MAX_WORKOUT_HR_SAMPLES = 4096
+MAX_TOTAL_WORKOUT_HR_SAMPLES = 16384
+MAX_WORKOUT_GPS_POINTS = 12000
+MAX_ECG_RECORDS = 32
+MAX_ECG_WAVEFORM_B64 = 65536
+# One sync may now carry bounded workout heart-rate pages, GPS points and compressed ECG
+# waveforms. Every collection still has its own strict count/format limit above and below.
+MAX_PAYLOAD_BYTES = 8_000_000
+ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
+SPORT_NAMES = {
+    140: "力量训练",
+    210: "攀岩",
+    257: "户外步行",
+    258: "户外跑步",
+    259: "户外骑行",
+    260: "室内骑行",
+    262: "泳池游泳",
+    264: "室内跑步",
+    265: "椭圆机",
+    266: "开放水域游泳",
+    273: "徒步",
+    274: "登山",
+    280: "越野跑",
+    281: "划船机",
+    282: "跳绳",
+    283: "自由训练",
+    10001: "HIIT",
+}
+
+
+def _local_datetime(ms: int) -> dt.datetime:
+    return dt.datetime.fromtimestamp(ms / 1000.0).astimezone()
+
+
+def _date(ms: int) -> str:
+    return _local_datetime(ms).date().isoformat()
+
+
+def _iso(ms: int) -> str:
+    return _local_datetime(ms).isoformat(timespec="seconds")
+
+
+def _hour_ms(ms: int) -> int:
+    value = _local_datetime(ms).replace(minute=0, second=0, microsecond=0)
+    return int(value.timestamp() * 1000)
+
+
+def _integer(value, upper: int, lower: int = 0) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if lower <= value <= upper else None
+
+
+def _valid_ms(value, now_ms: int) -> int | None:
+    parsed = _integer(value, now_ms + 86400_000, 946684800000)
+    return parsed
+
+
+def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
+    return daily.setdefault(
+        date,
+        {
+            "steps": 0,
+            "calories_kcal": 0.0,
+            "distance_m": 0.0,
+            "active_duration_s": 0,
+            "active_hours": set(),
+            "hr_min": None,
+            "hr_max": None,
+            "hr_sum": 0.0,
+            "hr_count": 0,
+            "hr_last": None,
+            "_hr_last_ms": 0,
+            "spo2_min": None,
+            "spo2_max": None,
+            "spo2_sum": 0.0,
+            "spo2_count": 0,
+            "spo2_last": None,
+            "stress_min": None,
+            "stress_max": None,
+            "stress_sum": 0.0,
+            "stress_count": 0,
+            "stress_last": None,
+            "hrv_min": None,
+            "hrv_max": None,
+            "hrv_sum": 0.0,
+            "hrv_count": 0,
+            "hrv_last": None,
+            "temp_min": None,
+            "temp_max": None,
+            "temp_sum": 0.0,
+            "temp_count": 0,
+            "temp_last": None,
+            "skin_temp_sum": 0.0,
+            "skin_temp_count": 0,
+            "sleep_total_min": 0.0,
+            "sleep_deep_min": 0.0,
+            "sleep_light_min": 0.0,
+            "sleep_rem_min": 0.0,
+            "sleep_awake_min": 0.0,
+            "sleep_nap_min": 0.0,
+            "sleep_score": None,
+            "sleep_avg_hr": None,
+            "sleep_avg_spo2": None,
+            "sleep_avg_hrv": None,
+            "sleep_avg_breath_rate": None,
+            "_fresh": False,
+        },
+    )
+
+
+def _extreme(bucket: dict, prefix: str, value: float) -> None:
+    low_key, high_key = f"{prefix}_min", f"{prefix}_max"
+    bucket[low_key] = value if bucket[low_key] is None else min(bucket[low_key], value)
+    bucket[high_key] = value if bucket[high_key] is None else max(bucket[high_key], value)
+
+
+def _build_sleep_sessions(
+    raw_segments: list,
+    now_ms: int,
+    daily: dict[str, dict],
+) -> list[dict]:
+    segments: list[tuple[int, int, str]] = []
+    for item in raw_segments[:MAX_SLEEP_SEGMENTS]:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        stage = item.get("stage")
+        if start is None or end is None or end <= start or end - start > 24 * 3600_000:
+            continue
+        if stage not in ACTIVITY_METRICS:
+            continue
+        segments.append((start, end, stage))
+    segments.sort(key=lambda row: (row[0], row[1]))
+
+    groups: list[list[tuple[int, int, str]]] = []
+    current: list[tuple[int, int, str]] = []
+    previous_end = 0
+    for segment in segments:
+        if current and segment[0] - previous_end > 30 * 60_000:
+            groups.append(current)
+            current = []
+        current.append(segment)
+        previous_end = max(previous_end, segment[1])
+    if current:
+        groups.append(current)
+
+    sessions: list[dict] = []
+    for group in groups:
+        start_ms = min(row[0] for row in group)
+        end_ms = max(row[1] for row in group)
+        totals: defaultdict[str, float] = defaultdict(float)
+        stages = []
+        for seg_start, seg_end, stage in group:
+            minutes = round((seg_end - seg_start) / 60_000.0, 2)
+            totals[stage] += minutes
+            stages.append(
+                {
+                    "stage": stage,
+                    "start_ms": seg_start,
+                    "end_ms": seg_end,
+                    "min": minutes,
+                }
+            )
+        is_nap = all(row[2] == "nap" for row in group)
+        total_sleep = (
+            round(totals["nap"], 1)
+            if is_nap
+            else round(totals["deep"] + totals["light"] + totals["rem"], 1)
+        )
+        date = _date(end_ms)
+        row = {
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "date": date,
+            "start_iso": _iso(start_ms),
+            "end_iso": _iso(end_ms),
+            "session_type": "nap" if is_nap else "night",
+            "total_sleep_min": total_sleep,
+            "deep_min": round(totals["deep"], 1),
+            "light_min": round(totals["light"], 1),
+            "rem_min": round(totals["rem"], 1),
+            "awake_min": round(totals["awake"], 1),
+            "nap_min": round(totals["nap"], 1),
+            "sleep_score": None,
+            "sleep_latency_min": None,
+            "avg_hr": None,
+            "avg_hrv": None,
+            "avg_breath_rate": None,
+            "snore_freq": None,
+            "deep_part_score": None,
+            "baselines_json": None,
+            "stages_json": json.dumps(stages, ensure_ascii=False, separators=(",", ":")),
+        }
+        sessions.append(row)
+        bucket = _daily_bucket(daily, date)
+        bucket["sleep_total_min"] += row["total_sleep_min"]
+        bucket["sleep_deep_min"] += row["deep_min"]
+        bucket["sleep_light_min"] += row["light_min"]
+        bucket["sleep_rem_min"] += row["rem_min"]
+        bucket["sleep_awake_min"] += row["awake_min"]
+        bucket["sleep_nap_min"] += row["nap_min"]
+    return sessions
+
+
+def _average_into(bucket: dict, key: str, value: float | int, weight: float = 1.0) -> None:
+    sum_key, count_key = f"_{key}_sum", f"_{key}_count"
+    bucket[sum_key] = bucket.get(sum_key, 0.0) + float(value) * weight
+    bucket[count_key] = bucket.get(count_key, 0.0) + weight
+    bucket[key] = bucket[sum_key] / bucket[count_key]
+
+
+def _build_true_sleep_sessions(
+    raw_nights: list,
+    now_ms: int,
+    daily: dict[str, dict],
+) -> list[dict]:
+    sessions: list[dict] = []
+    for item in raw_nights[:MAX_TRUE_SLEEP_NIGHTS]:
+        if not isinstance(item, dict):
+            continue
+        start_ms = _valid_ms(item.get("start_ms"), now_ms)
+        end_ms = _valid_ms(item.get("end_ms"), now_ms)
+        raw_stages = item.get("stages")
+        if (
+            start_ms is None
+            or end_ms is None
+            or end_ms <= start_ms
+            or end_ms - start_ms > 36 * 3600_000
+            or not isinstance(raw_stages, list)
+            or len(raw_stages) > 10000
+        ):
+            continue
+        stages = []
+        totals: defaultdict[str, float] = defaultdict(float)
+        for raw in raw_stages:
+            if not isinstance(raw, dict):
+                continue
+            stage_start = _valid_ms(raw.get("start_ms"), now_ms)
+            stage_end = _valid_ms(raw.get("end_ms"), now_ms)
+            stage = raw.get("stage")
+            if (
+                stage_start is None
+                or stage_end is None
+                or stage_end <= stage_start
+                or stage_end - stage_start > 24 * 3600_000
+                or stage not in ACTIVITY_METRICS
+                or stage_start < start_ms - 60_000
+                or stage_end > end_ms + 60_000
+            ):
+                continue
+            minutes = round((stage_end - stage_start) / 60_000.0, 2)
+            totals[stage] += minutes
+            stages.append(
+                {
+                    "stage": stage,
+                    "start_ms": stage_start,
+                    "end_ms": stage_end,
+                    "min": minutes,
+                }
+            )
+        if not stages:
+            continue
+
+        date = _date(end_ms)
+        total_sleep = round(totals["deep"] + totals["light"] + totals["rem"], 1)
+        score = _integer(item.get("sleep_score"), 100, 1)
+        avg_hr = _integer(item.get("avg_heart_rate"), 250, 20)
+        avg_spo2 = _integer(item.get("avg_spo2"), 100, 50)
+        avg_hrv = _integer(item.get("avg_hrv"), 200, 1)
+        avg_breath = _integer(item.get("avg_breath_rate"), 80, 6)
+        row = {
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "date": date,
+            "start_iso": _iso(start_ms),
+            "end_iso": _iso(end_ms),
+            "session_type": "nap" if all(s["stage"] == "nap" for s in stages) else "night",
+            "total_sleep_min": total_sleep,
+            "deep_min": round(totals["deep"], 1),
+            "light_min": round(totals["light"], 1),
+            "rem_min": round(totals["rem"], 1),
+            "awake_min": round(totals["awake"], 1),
+            "nap_min": round(totals["nap"], 1),
+            "sleep_score": float(score) if score is not None else None,
+            "sleep_latency_min": None,
+            "avg_hr": float(avg_hr) if avg_hr is not None else None,
+            "avg_hrv": float(avg_hrv) if avg_hrv is not None else None,
+            "avg_breath_rate": float(avg_breath) if avg_breath is not None else None,
+            "snore_freq": None,
+            "deep_part_score": None,
+            "baselines_json": None,
+            "stages_json": json.dumps(stages, ensure_ascii=False, separators=(",", ":")),
+        }
+        sessions.append(row)
+        bucket = _daily_bucket(daily, date)
+        bucket["sleep_total_min"] += total_sleep
+        bucket["sleep_deep_min"] += row["deep_min"]
+        bucket["sleep_light_min"] += row["light_min"]
+        bucket["sleep_rem_min"] += row["rem_min"]
+        bucket["sleep_awake_min"] += row["awake_min"]
+        bucket["sleep_nap_min"] += row["nap_min"]
+        weight = max(total_sleep, 1.0)
+        if score is not None:
+            _average_into(bucket, "sleep_score", score)
+        if avg_hr is not None:
+            _average_into(bucket, "sleep_avg_hr", avg_hr, weight)
+        if avg_spo2 is not None:
+            _average_into(bucket, "sleep_avg_spo2", avg_spo2, weight)
+        if avg_hrv is not None:
+            _average_into(bucket, "sleep_avg_hrv", avg_hrv, weight)
+        if avg_breath is not None:
+            _average_into(bucket, "sleep_avg_breath_rate", avg_breath, weight)
+    return sessions
+
+
+def import_watch_health(database_path: str, payload_json: str) -> str:
+    """Validate watch observations and idempotently upsert them into the HP database."""
+    if not isinstance(payload_json, str) or len(payload_json.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        raise ValueError("手表健康数据超过单次导入上限")
+    payload = json.loads(payload_json)
+    if not isinstance(payload, dict) or payload.get("source") != "watch_independent_v1":
+        raise ValueError("无法识别手表健康数据格式")
+    raw_samples = payload.get("activity_samples") or []
+    raw_sleep = payload.get("sleep_segments") or []
+    raw_true_sleep = payload.get("true_sleep_nights") or []
+    raw_stress = payload.get("stress_samples") or []
+    raw_dictionary = payload.get("dictionary_samples") or []
+    raw_workouts = payload.get("workouts") or []
+    raw_ecg = payload.get("ecg_records") or []
+    if not isinstance(raw_samples, list) or len(raw_samples) > MAX_SAMPLES:
+        raise ValueError("手表活动采样数量异常")
+    if not isinstance(raw_sleep, list) or len(raw_sleep) > MAX_SLEEP_SEGMENTS:
+        raise ValueError("手表睡眠分段数量异常")
+    if not isinstance(raw_true_sleep, list) or len(raw_true_sleep) > MAX_TRUE_SLEEP_NIGHTS:
+        raise ValueError("手表真睡眠记录数量异常")
+    if not isinstance(raw_stress, list) or len(raw_stress) > MAX_STRESS_SAMPLES:
+        raise ValueError("手表压力采样数量异常")
+    if not isinstance(raw_dictionary, list) or len(raw_dictionary) > MAX_DICTIONARY_SAMPLES:
+        raise ValueError("手表体征字典采样数量异常")
+    if not isinstance(raw_workouts, list) or len(raw_workouts) > MAX_WORKOUTS:
+        raise ValueError("手表运动记录数量异常")
+    if not isinstance(raw_ecg, list) or len(raw_ecg) > MAX_ECG_RECORDS:
+        raise ValueError("手表心电图记录数量异常")
+
+    now_ms = int(payload.get("captured_at_ms") or dt.datetime.now().timestamp() * 1000)
+    daily: dict[str, dict] = {}
+    vitals: dict[tuple[str, int], dict] = {}
+    hourly: dict[tuple[str, int], dict] = {}
+    heart_count = 0
+    oxygen_count = 0
+    activity_count = 0
+    stress_count = 0
+    dictionary_count = 0
+    hrv_count = 0
+    wrist_count = 0
+    body_temperature_count = 0
+    workout_heart_rate_count = 0
+    workout_gps_point_count = 0
+    workout_rows: list[dict] = []
+    ecg_rows: list[dict] = []
+    ecg_by_start: dict[int, dict] = {}
+
+    for item in raw_samples:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        if start is None:
+            continue
+        date = _date(start)
+        bucket = _daily_bucket(daily, date)
+        matched = False
+
+        steps = _integer(item.get("steps"), 1000)
+        calories = _integer(item.get("calories_mcal"), 100_000)
+        distance = _integer(item.get("distance_m"), 10_000)
+        if steps is not None or calories is not None or distance is not None:
+            matched = True
+            activity_count += 1
+            if steps is not None:
+                bucket["steps"] += steps
+                if steps > 0:
+                    bucket["active_duration_s"] += 60
+                    bucket["active_hours"].add(_hour_ms(start))
+                    _merge_hourly(hourly, "steps_hourly", "步", start, steps, date)
+                    _merge_hourly(hourly, "intensity_hourly", "分钟", start, 1, date)
+            if calories is not None:
+                kcal = calories / 1000.0
+                bucket["calories_kcal"] += kcal
+                _merge_hourly(hourly, "calories_hourly", "千卡", start, kcal, date)
+            if distance is not None:
+                bucket["distance_m"] += distance
+
+        heart_rate = _integer(item.get("heart_rate"), 250, 20)
+        if heart_rate is not None:
+            matched = True
+            heart_count += 1
+            _extreme(bucket, "hr", heart_rate)
+            bucket["hr_sum"] += heart_rate
+            bucket["hr_count"] += 1
+            if start >= bucket["_hr_last_ms"]:
+                bucket["hr_last"] = heart_rate
+                bucket["_hr_last_ms"] = start
+            vitals[("heart_rate", start)] = {
+                "metric": "heart_rate",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(heart_rate),
+                "unit": "次/分",
+            }
+
+        spo2 = _integer(item.get("spo2"), 100, 50)
+        if spo2 is not None:
+            matched = True
+            oxygen_count += 1
+            _extreme(bucket, "spo2", spo2)
+            bucket["spo2_sum"] += spo2
+            bucket["spo2_count"] += 1
+            bucket["spo2_last"] = spo2
+            vitals[("spo2", start)] = {
+                "metric": "spo2",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(spo2),
+                "unit": "%",
+            }
+        if matched:
+            bucket["_fresh"] = True
+
+    for item in raw_stress:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        score = _integer(item.get("score"), 100, 1)
+        if start is None or end is None or end <= start or score is None:
+            continue
+        date = _date(start)
+        bucket = _daily_bucket(daily, date)
+        stress_count += 1
+        _extreme(bucket, "stress", score)
+        bucket["stress_sum"] += score
+        bucket["stress_count"] += 1
+        bucket["stress_last"] = score
+        bucket["_fresh"] = True
+        vitals[("stress", start)] = {
+            "metric": "stress",
+            "ts_ms": start,
+            "date": date,
+            "ts_iso": _iso(start),
+            "value": float(score),
+            "unit": "分",
+        }
+
+    for item in raw_dictionary:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        metric = item.get("metric")
+        value = item.get("value")
+        if (
+            start is None
+            or isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+        ):
+            continue
+        date = _date(start)
+        bucket = _daily_bucket(daily, date)
+        if metric == "hrv" and 1 <= value <= 200:
+            hrv_count += 1
+            dictionary_count += 1
+            _extreme(bucket, "hrv", value)
+            bucket["hrv_sum"] += value
+            bucket["hrv_count"] += 1
+            bucket["hrv_last"] = value
+            vitals[("hrv_rmssd", start)] = {
+                "metric": "hrv_rmssd",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(value),
+                "unit": "毫秒",
+            }
+            bucket["_fresh"] = True
+        elif metric == "skin_temperature" and 20 <= value <= 42:
+            wrist_count += 1
+            dictionary_count += 1
+            bucket["skin_temp_sum"] += value
+            bucket["skin_temp_count"] += 1
+            bucket["skin_temp_baseline_delta"] = (
+                bucket["skin_temp_sum"] / bucket["skin_temp_count"]
+            )
+            vitals[("skin_temperature", start)] = {
+                "metric": "skin_temperature",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(value),
+                "unit": "°C",
+            }
+            bucket["_fresh"] = True
+        elif metric == "body_temperature" and 34 <= value <= 42:
+            body_temperature_count += 1
+            dictionary_count += 1
+            _extreme(bucket, "temp", value)
+            bucket["temp_sum"] += value
+            bucket["temp_count"] += 1
+            bucket["temp_last"] = value
+            vitals[("body_temperature", start)] = {
+                "metric": "body_temperature",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(value),
+                "unit": "°C",
+            }
+            bucket["_fresh"] = True
+
+    for item in raw_workouts:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        duration = item.get("duration_s")
+        sport_id = _integer(item.get("sport_type_id"), 100000)
+        distance = _integer(item.get("distance_m"), 10_000_000)
+        calories = _integer(item.get("calories_kcal"), 1_000_000)
+        steps = _integer(item.get("steps"), 200_000)
+        if (
+            start is None
+            or end is None
+            or end <= start
+            or end - start > 2 * 86400_000
+            or isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(float(duration))
+            or duration <= 0
+            or duration > (end - start) / 1000.0 + 1
+        ):
+            continue
+        heart_samples: list[tuple[int, int]] = []
+        raw_heart_samples = item.get("heart_rate_samples") or []
+        remaining_heart_samples = (
+            MAX_TOTAL_WORKOUT_HR_SAMPLES - workout_heart_rate_count
+        )
+        if (
+            isinstance(raw_heart_samples, list)
+            and len(raw_heart_samples) <= MAX_WORKOUT_HR_SAMPLES
+            and remaining_heart_samples > 0
+        ):
+            by_time: dict[int, int] = {}
+            for sample in raw_heart_samples:
+                if len(by_time) >= remaining_heart_samples:
+                    break
+                if not isinstance(sample, dict):
+                    continue
+                sample_ms = _valid_ms(sample.get("start_ms"), now_ms)
+                bpm = _integer(sample.get("bpm"), 250, 1)
+                if (
+                    sample_ms is None
+                    or bpm is None
+                    or sample_ms < start
+                    or sample_ms > end
+                ):
+                    continue
+                previous = by_time.get(sample_ms)
+                if previous is not None and previous != bpm:
+                    continue
+                by_time[sample_ms] = bpm
+            heart_samples = sorted(by_time.items())[:remaining_heart_samples]
+
+        for sample_ms, bpm in heart_samples:
+            key = ("heart_rate", sample_ms)
+            if key in vitals:
+                continue
+            sample_date = _date(sample_ms)
+            bucket = _daily_bucket(daily, sample_date)
+            _extreme(bucket, "hr", bpm)
+            bucket["hr_sum"] += bpm
+            bucket["hr_count"] += 1
+            if sample_ms >= bucket["_hr_last_ms"]:
+                bucket["hr_last"] = bpm
+                bucket["_hr_last_ms"] = sample_ms
+            bucket["_fresh"] = True
+            vitals[key] = {
+                "metric": "heart_rate",
+                "ts_ms": sample_ms,
+                "date": sample_date,
+                "ts_iso": _iso(sample_ms),
+                "value": float(bpm),
+                "unit": "次/分",
+            }
+        workout_heart_rate_count += len(heart_samples)
+        heart_values = [bpm for _, bpm in heart_samples]
+        gps_by_time: dict[int, tuple[float, float]] = {}
+        raw_gps_points = item.get("gps_points") or []
+        if (
+            isinstance(raw_gps_points, list)
+            and len(raw_gps_points) <= MAX_WORKOUT_GPS_POINTS
+        ):
+            for point in raw_gps_points:
+                if (
+                    not isinstance(point, (list, tuple))
+                    or len(point) < 3
+                ):
+                    continue
+                point_ms = _valid_ms(point[0], now_ms)
+                latitude, longitude = point[1], point[2]
+                if (
+                    point_ms is None
+                    or point_ms < start
+                    or point_ms > end
+                    or isinstance(latitude, bool)
+                    or isinstance(longitude, bool)
+                    or not isinstance(latitude, (int, float))
+                    or not isinstance(longitude, (int, float))
+                ):
+                    continue
+                latitude = float(latitude)
+                longitude = float(longitude)
+                if (
+                    not math.isfinite(latitude)
+                    or not math.isfinite(longitude)
+                    or abs(latitude) >= 90
+                    or abs(longitude) >= 180
+                    or (latitude == 0 and longitude == 0)
+                ):
+                    continue
+                gps_by_time[point_ms] = (latitude, longitude)
+        gps_points = sorted(gps_by_time.items())
+        if len(gps_points) > MAX_WORKOUT_GPS_POINTS:
+            step = (len(gps_points) - 1) / (MAX_WORKOUT_GPS_POINTS - 1)
+            gps_points = [
+                gps_points[int(round(index * step))]
+                for index in range(MAX_WORKOUT_GPS_POINTS)
+            ]
+        track_points_gz = None
+        if len(gps_points) >= 2:
+            track_points = [
+                [point_ms, latitude, longitude, None, None, None]
+                for point_ms, (latitude, longitude) in gps_points
+            ]
+            track_points_gz = gzip.compress(
+                json.dumps(
+                    track_points,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                mtime=0,
+            )
+            workout_gps_point_count += len(gps_points)
+        workout_rows.append(
+            {
+                "start_ms": start,
+                "end_ms": end,
+                "date": _date(start),
+                "start_iso": _iso(start),
+                "end_iso": _iso(end),
+                "duration_s": float(duration),
+                "sport_type_id": sport_id,
+                "sport_name": SPORT_NAMES.get(sport_id, f"运动({sport_id})"),
+                "distance_m": float(distance) if distance is not None else None,
+                "calories_kcal": float(calories) if calories is not None else None,
+                "steps": steps,
+                "hr_min": min(heart_values) if heart_values else None,
+                "hr_avg": round(sum(heart_values) / len(heart_values), 1)
+                if heart_values
+                else None,
+                "hr_max": max(heart_values) if heart_values else None,
+                "pace_avg_s_per_km": None,
+                "pace_best_s_per_km": None,
+                "cadence_avg_spm": None,
+                "cadence_best_spm": None,
+                "elevation_gain_m": None,
+                "elevation_loss_m": None,
+                "max_alti_m": None,
+                "min_alti_m": None,
+                "avg_gct_ms": None,
+                "has_gps": 1 if track_points_gz else 0,
+                "gps_point_count": len(gps_points) if track_points_gz else 0,
+                "splits_json": None,
+                "running_dynamics_json": None,
+                "track_points_gz": track_points_gz,
+                "updated_at_ms": now_ms,
+            }
+        )
+
+    for item in raw_ecg:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        avg_hr = _integer(item.get("avg_hr"), 250, 1)
+        result_code = _integer(item.get("classification_code"), 128)
+        version = item.get("source_version")
+        encoded = item.get("waveform_gz_b64")
+        if (
+            start is None
+            or end is None
+            or end - start != 30_000
+            or avg_hr is None
+            or result_code not in (0, 1, 2, 4, 8, 16, 32, 64, 128)
+            or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9A-Za-z._-]{0,64}", version)
+            or not isinstance(encoded, str)
+            or not encoded
+            or len(encoded) > MAX_ECG_WAVEFORM_B64
+        ):
+            continue
+        try:
+            waveform = base64.b64decode(encoded, validate=True)
+            decoded = decode_waveform(waveform)
+        except (ValueError, OSError, EOFError):
+            continue
+        if len(decoded) != 15000 or start in ecg_by_start:
+            continue
+        row = {
+            "start_ms": start,
+            "end_ms": end,
+            "date": _date(start),
+            "start_iso": _iso(start),
+            "classification": "华为手表心电记录",
+            "classification_code": result_code,
+            "avg_hr": avg_hr,
+            "sample_rate_hz": 500,
+            "duration_s": 30,
+            "lead_count": 1,
+            "symptoms_json": "[]",
+            "meta_json": json.dumps(
+                {
+                    "source": "watch_independent_ecg_v0",
+                    "source_version": version,
+                    "source_result": result_code,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "device_name": "HUAWEI WATCH",
+            "waveform_gz": waveform,
+            "updated_at_ms": now_ms,
+        }
+        ecg_by_start[start] = row
+    ecg_rows.extend(ecg_by_start.values())
+
+    sleep_sessions = (
+        _build_true_sleep_sessions(raw_true_sleep, now_ms, daily)
+        if raw_true_sleep
+        else _build_sleep_sessions(raw_sleep, now_ms, daily)
+    )
+
+    totals = payload.get("daily_totals")
+    if isinstance(totals, dict):
+        start = _valid_ms(totals.get("start_ms"), now_ms)
+        if start is not None:
+            date = _date(start)
+            bucket = _daily_bucket(daily, date)
+            steps = _integer(totals.get("steps"), 200_000)
+            calories = _integer(totals.get("calories_kcal"), 100_000_000)
+            distance = _integer(totals.get("distance_m"), 1_000_000)
+            if steps is not None:
+                bucket["steps"] = steps
+            if calories is not None:
+                bucket["calories_kcal"] = calories
+            if distance is not None:
+                bucket["distance_m"] = distance
+            bucket["_fresh"] = True
+
+    daily_rows = []
+    for date, bucket in sorted(daily.items()):
+        row = {
+            "date": date,
+            "steps": int(bucket["steps"]) if bucket["steps"] or bucket["_fresh"] else None,
+            "calories_kcal": round(bucket["calories_kcal"], 2)
+            if bucket["calories_kcal"] or bucket["_fresh"]
+            else None,
+            "distance_m": round(bucket["distance_m"], 2)
+            if bucket["distance_m"] or bucket["_fresh"]
+            else None,
+            "active_duration_s": int(bucket["active_duration_s"]),
+            "active_hours": len(bucket["active_hours"]),
+            "hr_min": bucket["hr_min"],
+            "hr_avg": round(bucket["hr_sum"] / bucket["hr_count"], 1)
+            if bucket["hr_count"]
+            else None,
+            "hr_max": bucket["hr_max"],
+            "hr_last": bucket["hr_last"],
+            "spo2_min": bucket["spo2_min"],
+            "spo2_avg": round(bucket["spo2_sum"] / bucket["spo2_count"], 1)
+            if bucket["spo2_count"]
+            else None,
+            "spo2_max": bucket["spo2_max"],
+            "spo2_last": bucket["spo2_last"],
+            "stress_min": bucket["stress_min"],
+            "stress_avg": round(bucket["stress_sum"] / bucket["stress_count"], 1)
+            if bucket["stress_count"]
+            else None,
+            "stress_max": bucket["stress_max"],
+            "stress_last": bucket["stress_last"],
+            "stress_count": bucket["stress_count"],
+            "hrv_min": bucket["hrv_min"],
+            "hrv_avg": round(bucket["hrv_sum"] / bucket["hrv_count"], 1)
+            if bucket["hrv_count"]
+            else None,
+            "hrv_max": bucket["hrv_max"],
+            "hrv_last": bucket["hrv_last"],
+            "temp_min": bucket["temp_min"],
+            "temp_avg": round(bucket["temp_sum"] / bucket["temp_count"], 2)
+            if bucket["temp_count"]
+            else None,
+            "temp_max": bucket["temp_max"],
+            "temp_last": bucket["temp_last"],
+            "skin_temp_baseline_delta": round(bucket["skin_temp_baseline_delta"], 2)
+            if "skin_temp_baseline_delta" in bucket
+            else None,
+            "sleep_total_min": round(bucket["sleep_total_min"], 1) or None,
+            "sleep_deep_min": round(bucket["sleep_deep_min"], 1) or None,
+            "sleep_light_min": round(bucket["sleep_light_min"], 1) or None,
+            "sleep_rem_min": round(bucket["sleep_rem_min"], 1) or None,
+            "sleep_awake_min": round(bucket["sleep_awake_min"], 1) or None,
+            "sleep_nap_min": round(bucket["sleep_nap_min"], 1) or None,
+            "sleep_score": round(bucket["sleep_score"], 1)
+            if bucket["sleep_score"] is not None
+            else None,
+            "sleep_avg_hr": round(bucket["sleep_avg_hr"], 1)
+            if bucket["sleep_avg_hr"] is not None
+            else None,
+            "sleep_avg_spo2": round(bucket["sleep_avg_spo2"], 1)
+            if bucket["sleep_avg_spo2"] is not None
+            else None,
+            "sleep_avg_hrv": round(bucket["sleep_avg_hrv"], 1)
+            if bucket["sleep_avg_hrv"] is not None
+            else None,
+            "sleep_avg_breath_rate": round(bucket["sleep_avg_breath_rate"], 1)
+            if bucket["sleep_avg_breath_rate"] is not None
+            else None,
+        }
+        daily_rows.append(row)
+
+    vital_rows = list(vitals.values()) + list(hourly.values())
+    for row in vital_rows:
+        row["updated_at_ms"] = now_ms
+    for row in daily_rows:
+        row["updated_at_ms"] = now_ms
+    for row in sleep_sessions:
+        row["updated_at_ms"] = now_ms
+
+    payload_to_upsert = {
+        "daily_summary": daily_rows,
+        "sleep_sessions": sleep_sessions,
+        "vitals_points": vital_rows,
+        "workouts": workout_rows,
+        "ecg_records": ecg_rows,
+        "sync_meta": {
+            "watch_independent_last_sync_ms": str(now_ms),
+            "watch_independent_source": "watch_independent_v1",
+        },
+        "synced_at_ms": now_ms,
+    }
+    with closing(open_health_db(database_path)) as connection:
+        counts = upsert_batch(connection, payload_to_upsert)
+
+    dates = sorted({row["date"] for row in daily_rows})
+    result = {
+        "counts": counts,
+        "activity_samples": activity_count,
+        "heart_samples": heart_count,
+        "oxygen_samples": oxygen_count,
+        "sleep_segments": len(raw_sleep),
+        "sleep_sessions": len(sleep_sessions),
+        "stress_samples": stress_count,
+        "dictionary_samples": dictionary_count,
+        "hrv_samples": hrv_count,
+        "wrist_temperature_samples": wrist_count,
+        "body_temperature_samples": body_temperature_count,
+        "workouts": len(workout_rows),
+        "workout_heart_rate_samples": workout_heart_rate_count,
+        "workout_gps_points": workout_gps_point_count,
+        "ecg_records": len(ecg_rows),
+        "date_min": dates[0] if dates else None,
+        "date_max": dates[-1] if dates else None,
+    }
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
+def _merge_hourly(
+    hourly: dict[tuple[str, int], dict],
+    metric: str,
+    unit: str,
+    start_ms: int,
+    value: float | int,
+    date: str,
+) -> None:
+    hour = _hour_ms(start_ms)
+    key = (metric, hour)
+    row = hourly.get(key)
+    if row is None:
+        row = {
+            "metric": metric,
+            "ts_ms": hour,
+            "date": date,
+            "ts_iso": _iso(hour),
+            "value": 0.0,
+            "unit": unit,
+        }
+        hourly[key] = row
+    row["value"] += value

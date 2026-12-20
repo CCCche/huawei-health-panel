@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_notification_collapsed_placeholder">保活服务运行中</string>
+    <string name="watch_notification_device_placeholder">Health Panel</string>
+    <string name="watch_notification_detail_placeholder">上次同步 尚未同步</string>
+</resources>

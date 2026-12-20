@@ -24,6 +24,15 @@
 
 ## 核心特性
 
+Health Panel 现支持通过可选的独立会话连接华为穿戴设备，在保留原有本地健康面板的同时，把设备数据直接导入 HP 自己的数据库：
+
+- **无需把华为运动健康作为数据桥接**：HP 使用自己的经典蓝牙 RFCOMM、HiChain 绑定和 AndroidKeyStore 存储；首次仍需按设备要求在手表确认或完成系统扫码配对。设备、认证通道和功能均按实际能力协商，不按 WATCH Air 型号写死；实机覆盖、模拟测试与待验证范围见 [`docs/WATCH_COMPATIBILITY.md`](docs/WATCH_COMPATIBILITY.md) 和 [`docs/WATCH_PROTOCOL.md`](docs/WATCH_PROTOCOL.md)。
+- **健康数据进入现有页面**：同步步数、活动、心率、血氧、压力、睡眠、HRV、腕温、体温、运动摘要、运动心率、GPS 轨迹与心电到 HP 原有数据表和展示页面；健康同步约每 10 分钟检查，失败后约 1 分钟重试，交互事件会优先发送。
+- **穿戴联动**：「健康数据来源」可在本地与互联两种来源间切换；「华为穿戴设备互联」集中管理连接、通知来源与静默规则、提醒模式、电量提醒、Wi-Fi、入睡联动和后台保活。ColorOS 的闹钟/计时器/日历反控、流体云实况、媒体实况与设备空间通过 HP 自身 LSPosed 模块接入，未启用作用域时不影响宿主应用。
+- **外观与图片**：界面默认跟随手机日夜模式，可手动覆盖；设备空间优先使用手动图片，其次读取本机华为设备资料缓存取得的产品图，最后回退通用手表图。具体适配说明见 [`docs/UI_ADAPTATION.md`](docs/UI_ADAPTATION.md)。
+
+独立会话、通知正文、配对密钥、Wi-Fi 密码和诊断日志均按各自边界保存在 HP 的进程或私有存储内；诊断导出只包含字段白名单中的状态代码。原有本地模式、数据库导入、地图、AI 解读、训练计划、MCP 与网页服务保持不变。
+
 ### 1. 全本地离线健康面板（`:panel`）
 - **纯本地解析**：通过 Root 自动恢复 SQLCipher 4 原始密钥并在本机解密 `hihealth_003.db`，结合 Chaquopy 内嵌 Python 3.12 与本地 SQLite 完成数据汇总与图表渲染，无需云端上传。
 - **全面健康看板**：
@@ -136,6 +145,8 @@ cd android-app
 | **Model Context Protocol (MCP)** | 本地只读 JSON-RPC 2.0 Tool / Resource 协议适配 | MCP Specification |
 | **SQLCipher 4 & OpenSSL** | 页级 HMAC-SHA512 校验与 AES-256-CBC 离线解密规范 | BSD-style / Apache-2.0 |
 | **AutoNavi（高德地图）** | 运动轨迹公开 HTTPS 地图瓦片服务 | 第三方公开瓦片条款 |
+| **WatchLink** | 华为穿戴设备协议与 ColorOS 联动行为研究；实现按 HP 结构独立编写，不复制源码或素材 | [GPL-3.0](https://github.com/maimaiguanfan/WatchLink)（仅作互操作参考） |
+| **Gadgetbridge** | 华为设备连接、认证、DeviceConfig 与文件传输协议资料 | [AGPL-3.0-or-later](https://codeberg.org/Freeyourgadget/Gadgetbridge)（仅作协议参考） |
 | **Huawei HMS Health Kit / Apple Health / ColorOS** | 数据点常量规范与卡片排版 / 容器变换动效设计参考 | 文档与视觉设计参考 |
 
 ---

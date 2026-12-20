@@ -16,8 +16,16 @@ from dashboard_api import (
     export_workout_gpx, get_day_detail, get_metric_detail, get_overview, get_pro_insights,
     get_workout_detail_full, get_workouts_list,
 )
-from db import open_health_db, upsert_batch
-from research import extract_sleep_apnea, get_research, pulse_arrhythmia_data, pulse_arrhythmia_device, update_summary
+from db import ECG_COLS, open_health_db, upsert_batch
+from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
+from watch_health import import_watch_health as _import_watch_health
+from research import (
+    extract_sleep_apnea,
+    get_research,
+    pulse_arrhythmia_data,
+    pulse_arrhythmia_device,
+    update_summary,
+)
 from ecg import get_record, list_records
 from research_archive import archive_path, commit_archive, prepare_archive
 from research_records import VASCULAR
@@ -102,15 +110,23 @@ def import_snapshot(
     mode_label="本机导入",
     source_db_signature="",
     allow_incremental=True,
+    cancel_path="",
 ):
     """Validate, normalize (incrementally when possible), and atomically replace the local DB."""
     source, database = Path(source_path), Path(database_path)
+    cancel_marker = Path(cancel_path) if cancel_path else None
+
+    def check_cancel():
+        if cancel_marker is not None and cancel_marker.exists():
+            raise RuntimeError("SYNC_CANCELLED")
+
     temporary = database.with_name("panel-import.sqlite")
     timezone = dt.timezone(dt.timedelta(minutes=int(offset_minutes)))
     now = dt.datetime.now(timezone)
     now_ms = int(now.timestamp() * 1000)
 
     with _import_lock:
+        check_cancel()
         _remove_database(temporary)
         incremental = False
         daily_total = 0
@@ -122,10 +138,12 @@ def import_snapshot(
                 row = source_db.execute("PRAGMA quick_check(1)").fetchone()
                 if not row or row[0] != "ok":
                     raise ValueError("数据库完整性检查失败，请选择完整快照")
+                check_cancel()
                 tables = {r[0] for r in source_db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if _normalized_tables <= tables:
                     with closing(sqlite3.connect(temporary)) as target:
                         source_db.backup(target)
+                    check_cancel()
                     meta = {
                         "last_synced_iso": now.isoformat(timespec="seconds"),
                         "last_mode": str(mode_label or "本机导入"),
@@ -137,6 +155,7 @@ def import_snapshot(
                         daily_total = target.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
                         workouts_total = target.execute("SELECT COUNT(*) FROM workouts;").fetchone()[0]
                         _finalize(target)
+                    check_cancel()
                 elif tables.intersection({"hihealth_stat_day", "sample_sequence", "sample_session_core", "sample_point_health"}):
                     for name, columns in _optional_tables.items():
                         if name not in tables:
@@ -144,6 +163,7 @@ def import_snapshot(
                             source_db.execute(f"CREATE TEMP VIEW {name} AS SELECT {empty} WHERE 0")
 
                     last_mod = _prepare_incremental_base(database, temporary) if allow_incremental else None
+                    check_cancel()
                     if last_mod is not None:
                         incremental = True
                         min_mod_ms = max(0, last_mod - 86400_000)
@@ -178,6 +198,7 @@ def import_snapshot(
                         workouts, workout_stats = extract_workouts(
                             source_db, timezone, now_ms, True, window_start_ms, min_mod_ms
                         )
+                        check_cancel()
                         upsert_batch(target, {"workouts": workouts})
                         upsert_batch(target, {
                             "daily_summary": extract_daily_summary(
@@ -191,8 +212,10 @@ def import_snapshot(
                             "sync_meta": meta,
                         })
                         vitals = extract_vitals(source_db, timezone, now_ms, min_mod_ms, hourly_start_ms)
+                        check_cancel()
                         upsert_batch(target, {"vitals_points": vitals,
                                               "ecg_records": extract_ecg(source_db, timezone, now_ms)})
+                        check_cancel()
                         with target:
                             target.executemany("""
                                 INSERT OR REPLACE INTO sleep_apnea_results(start_ms, end_ms, risk_code)
@@ -221,10 +244,28 @@ def import_snapshot(
                         daily_total = target.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
                         workouts_total = target.execute("SELECT COUNT(*) FROM workouts;").fetchone()[0]
                         _finalize(target)
+                    check_cancel()
                 else:
                     raise ValueError("未识别到华为运动健康或面板数据库")
 
+            check_cancel()
             with _db_lock:
+                check_cancel()
+                if database.exists():
+                    with closing(open_health_db(temporary)) as target:
+                        target.execute("ATTACH DATABASE ? AS existing", (str(database),))
+                        if target.execute("SELECT 1 FROM existing.sqlite_master "
+                                          "WHERE type='table' AND name='ecg_records'").fetchone():
+                            columns = ", ".join(ECG_COLS)
+                            with target:
+                                target.execute(f"INSERT OR IGNORE INTO ecg_records ({columns}) "
+                                               f"SELECT {columns} FROM existing.ecg_records "
+                                               "WHERE meta_json = ? OR meta_json LIKE ? OR meta_json LIKE ?",
+                                               (SOURCE_META, '{"source":"watch_ecg_file_v0"%',
+                                                '{"source":"watch_independent_ecg_v0"%'))
+                        target.execute("DETACH DATABASE existing")
+                        _finalize(target)
+                check_cancel()
                 os.replace(temporary, database)
         finally:
             _remove_database(temporary)
@@ -234,6 +275,47 @@ def import_snapshot(
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+
+def import_watch_ecg(source_path, database_path, offset_minutes):
+    timezone = dt.timezone(dt.timedelta(minutes=int(offset_minutes)))
+    now_ms = int(dt.datetime.now(timezone).timestamp() * 1000)
+    with Path(source_path).open("rb") as source:
+        rows = parse_watch_ecg(source.read(MAX_FILE_BYTES + 1), timezone, now_ms)
+    with _import_lock, _db_lock, closing(open_health_db(database_path)) as target:
+        columns = ", ".join(ECG_COLS)
+        placeholders = ", ".join("?" for _ in ECG_COLS)
+        with target:
+            before = target.total_changes
+            target.executemany(f"INSERT OR IGNORE INTO ecg_records ({columns}) VALUES ({placeholders})",
+                               [tuple(row.get(col) for col in ECG_COLS) for row in rows])
+            return target.total_changes - before
+
+
+def import_watch_health(database_path, payload_json):
+    with _import_lock, _db_lock:
+        return _import_watch_health(database_path, payload_json)
+
+
+def latest_watch_ecg_end_ms(database_path):
+    """Return the latest end timestamp of an ECG that came from the paired watch."""
+    path = Path(database_path)
+    if not path.is_file():
+        return 0
+    with closing(open_health_db(path, readonly=True)) as connection:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ecg_records'"
+        ).fetchone()
+        if not table:
+            return 0
+        row = connection.execute(
+            """
+            SELECT MAX(end_ms) FROM ecg_records
+            WHERE meta_json LIKE '{"source":"watch_independent_ecg_v0"%'
+               OR meta_json LIKE '{"source":"watch_ecg_file_v0"%'
+            """
+        ).fetchone()
+        return int(row[0] or 0)
 
 
 def clear_database(database_path):

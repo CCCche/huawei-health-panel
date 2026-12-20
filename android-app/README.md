@@ -34,7 +34,7 @@ ANDROID_HOME=/opt/antigem/android-sdk ./gradlew -Pandroid.aapt2FromMavenOverride
 `panel` 模块（`xyz.orachen.health.panel`）保留网站原版 HTML/CSS/JS、Liquid Glass 交互、Leaflet 离线地图及全套 Python 统计引擎（`dashboard_api.py` / `health_import.py` / `db.py`），并集成与 `offline` 模块相同的原生 Root 自动密钥恢复与解密能力：
 
 - **打开应用自动同步与无变更跳过**：冷启动及切回前台（15 秒冷却防抖）时，立即显示本地数据并在后台通过 `su -M` 调用内置 `libhwh_keyrecover.so` 检查 `/data/data/com.huawei.health/databases/hihealth_003.db`；若源库 `mtime` 与大小未变则通过 `--if-changed` 直接跳过重复拷贝和解密；若有更新，则复用 `AndroidKeyStore`（AES-256-GCM）缓存的密钥（或在失效时从 `com.huawei.health:DaemonService` 内存自动恢复），在本地解密后通过 `local_panel.py` 执行非阻塞增量解析并原子替换 `panel.sqlite`，完成后自动刷新当前面板。
-- **沉浸式状态栏与导航栏**：全屏 Edge-to-Edge 延展粉蓝柔和渐变与 OLED 纯黑背景至状态栏及手势条区域，自动注入安全区边距并与浅色/OLED 深色外观实时同步状态栏及导航栏图标明暗对比度。
+- **沉浸式状态栏与导航栏**：全屏 Edge-to-Edge 延展粉蓝柔和渐变与 OLED 纯黑背景至状态栏及手势条区域，自动注入安全区边距；默认跟随手机白天/夜间模式，也可手动覆盖浅色或深色，状态栏及导航栏图标随最终主题同步。表单、日期/下拉控件、滑杆和图表统一读取同一组主题令牌，详见 [`docs/UI_ADAPTATION.md`](../docs/UI_ADAPTATION.md)。
 - **长下拉自动增量刷新**：在主页顶部向下长拉触发 iOS 26 Liquid Glass 进度胶囊与原生触感反馈，松开即通过 `--if-changed` 快速增量检查并刷新最新健康数据。
 - **原生图表拖动震动与高德在线地图底图**：通过 `VIBRATE` + `VibratorManager`（`USAGE_TOUCH`）提供与网页版一致的图表滑动与胶囊底栏拖动逐格震动；训练轨迹详情恢复高德矢量 / 高德暗黑 / 高德卫星底图切换（仅放行白名单 HTTPS 地图瓦片域名，健康数据仍 100% 本地离线解析）。
 - **Apple Health 风格首次使用指南**：首次进入提供 Root 授权、激活华为运动健康、自动同步/下拉刷新与本地 Keystore 安全说明，也可随时在「更多 → 首次使用指南」重新查看。
@@ -95,3 +95,27 @@ PYTHONPATH=android-app/panel/src/main/python python3 -m unittest discover -s and
 - 应用名称与自适应图标升级为 **`Health Panel`**，同步 `PanelMcpService` 通知与 `PanelMcpProtocol` 服务端版本号（`1.0.2`）。
 - 卡片展开/收起容器变换改用 Web Animations API 合成器动画，优化 React 玻璃图层与 CSS 样式范围以提升过渡帧率。
 - 心电图详情页新增拖动隐藏游标、单击显示采样竖线交互，并内置本地轻量单导联心电节律分类识别算法卡片。
+
+## 华为穿戴设备互联
+
+`panel` 模块增加了可选的独立设备会话，入口位于「更多 → 华为穿戴设备互联」和「更多 → 健康数据来源」。首次仍应由设备完成系统配对；之后可由 HP 使用自己保存的绑定连接。实现对“华为手表/手环”提供统一入口，连接后显示系统返回的名称，功能由设备能力位、服务查询和确认码决定，不按型号名称写死。
+
+- **连接与健康数据**：使用标准 Android 蓝牙 API 接入华为 RFCOMM 服务，支持 HiChain JSON 和已声明的 HiChain Lite 流程，绑定由 HP 自己的 AndroidKeyStore 别名加密保存。健康同步写入 HP 原有的 `daily_summary`、`sleep_sessions`、`vitals_points`、`workouts`、`ecg_records` 和 `sync_meta`，因此摘要、训练、地图与心电图继续复用原页面。后台 `connectedDevice` 前台服务约每 10 分钟检查健康更新，失败后约 1 分钟重试；通知、提醒与实况事件可单独唤醒服务交付。
+- **通知与提醒**：系统通知监听服务可按应用来源、提醒模式、免打扰/静默规则与连发冷却转发或撤回通知。闹钟、计时器、日历强提醒与 ColorOS 实况窗/设备空间通过可选的内置 LSPosed 模块桥接；模块只声明实际安装 Hook 的宿主，作用域未启用时不会改变宿主行为。
+- **设置与图片**：设备同步、通知、电量、Wi-Fi、入睡联动和保活设置复用 HP 的玻璃卡片与弹窗。设备空间图片优先级是手动图片、从本机华为设备资料缓存匹配并保存到 HP 私有目录的产品图、通用手表图；缓存后的产品图不依赖华为运动健康继续运行。
+- **跨设备与安全边界**：协议层对所有帧、文件、JSON 列表和图片大小设上限；Wi-Fi 密码只在 HP 进程内存中使用，诊断导出使用字段白名单且不包含通知正文、账号、地址、密钥或健康数值。当前实体覆盖以 WATCH Air 为主，其他机型需按能力探测结果实机验证。
+
+相关文档：
+
+- [`docs/WATCH_PROTOCOL.md`](../docs/WATCH_PROTOCOL.md)：协议范围、认证与文件通道、验证记录；
+- [`docs/WATCH_COMPATIBILITY.md`](../docs/WATCH_COMPATIBILITY.md)：设备能力、ColorOS 作用域与支持边界；
+- [`docs/UI_ADAPTATION.md`](../docs/UI_ADAPTATION.md)：跟随手机日夜模式、表单与图表适配。
+
+本地验证命令：
+
+```bash
+./gradlew :panel:testDebugUnitTest :panel:assembleDebug
+PYTHONPATH=panel/src/main/python python3 -m unittest discover -s panel/src/test/python -v
+```
+
+JVM 测试覆盖协议编解码、认证/能力协商、通知/提醒/电量/睡眠/Wi-Fi 策略、LSPosed 解析器、设备空间模型与主题策略；Python 测试覆盖手表健康、心电、数据库幂等导入与同步取消边界。运动心率、GPS、HiChain Lite 和部分第三方实况卡片目前以模拟报文和解析测试为主，真实设备覆盖情况以兼容文档为准。

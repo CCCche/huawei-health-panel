@@ -14,6 +14,8 @@ import java.io.RandomAccessFile
 import java.util.TimeZone
 import java.util.concurrent.Executors
 
+internal class SyncCancelledException : RuntimeException()
+
 internal fun panelPython(context: Context): PyObject = synchronized(Python::class.java) {
     if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
     Python.getInstance().getModule("local_panel")
@@ -22,6 +24,7 @@ internal fun panelPython(context: Context): PyObject = synchronized(Python::clas
 internal object PanelSyncManager {
     private const val PREFS_NAME = "panel_prefs"
     private const val KEY_AUTO_SYNC = "auto_sync_on_open"
+    private const val KEY_INDEPENDENT = "independent_watch_mode"
     private const val KEY_SOURCE_SIG = "source_db_signature"
     private const val KEY_IMPORT_SCHEMA = "source_import_schema"
     private const val KEY_RESEARCH_ISSUES = "research_issues"
@@ -39,6 +42,7 @@ internal object PanelSyncManager {
         val canLaunchHuaweiHealth: Boolean = false,
         val hasCachedKey: Boolean = false,
         val autoSyncOnOpen: Boolean = true,
+        val independent: Boolean = false,
         val revision: Int = 0,
         val syncResult: String? = null,
         val syncTrigger: String? = null,
@@ -54,6 +58,7 @@ internal object PanelSyncManager {
             put("can_launch_huawei_health", canLaunchHuaweiHealth)
             put("has_cached_key", hasCachedKey)
             put("auto_sync_on_open", autoSyncOnOpen)
+            put("independent", independent)
             put("revision", revision)
             put("sync_result", syncResult ?: JSONObject.NULL)
             put("sync_trigger", syncTrigger ?: JSONObject.NULL)
@@ -81,6 +86,9 @@ internal object PanelSyncManager {
     private var initialized = false
     private var suppressNextAutoSync = false
     private var listener: ((SyncState) -> Unit)? = null
+    private var generationCounter = System.nanoTime()
+    @Volatile
+    private var activeGeneration = 0L
     @Volatile
     private var state = SyncState()
 
@@ -96,12 +104,14 @@ internal object PanelSyncManager {
     fun currentState(context: Context): SyncState {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val hasKey = KeyCache(appContext).hasKey()
-        val autoSync = prefs.getBoolean(KEY_AUTO_SYNC, true)
+        val independent = prefs.getBoolean(KEY_INDEPENDENT, false)
+        val hasKey = !independent && KeyCache(appContext).hasKey()
+        val autoSync = !independent && prefs.getBoolean(KEY_AUTO_SYNC, true)
         val canLaunch = canLaunchHuaweiHealth(appContext)
         state = state.copy(
             hasCachedKey = hasKey,
             autoSyncOnOpen = autoSync,
+            independent = independent,
             canLaunchHuaweiHealth = canLaunch,
             researchIssues = readResearchIssues(appContext),
         )
@@ -141,7 +151,20 @@ internal object PanelSyncManager {
     }
 
     @Synchronized
+    fun setIndependent(context: Context, enabled: Boolean): SyncState {
+        val current = currentState(context)
+        if (current.busy) return current
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_INDEPENDENT, enabled).apply()
+        return currentState(context).copy(
+            message = null, shortLabel = null, error = false, needsHuaweiHealth = false,
+        ).also(::updateState)
+    }
+
+    @Synchronized
     fun setAutoSyncOnOpen(context: Context, enabled: Boolean): SyncState {
+        val current = currentState(context)
+        if (current.independent) return current
         val appContext = context.applicationContext
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -179,7 +202,7 @@ internal object PanelSyncManager {
     ): SyncState {
         val appContext = context.applicationContext
         val cur = currentState(appContext)
-        if (cur.busy) return cur
+        if (cur.busy || cur.independent) return cur
 
         val initialMsg = when (trigger) {
             SyncTrigger.AUTO -> "正在检查华为运动健康数据更新…"
@@ -199,12 +222,49 @@ internal object PanelSyncManager {
             syncResult = null,
             syncTrigger = trigger.name.lowercase(),
         )
+        val generation = ++generationCounter
+        activeGeneration = generation
         updateState(pending)
 
         syncExecutor.execute {
-            runSyncWorker(appContext, forceRecoverKey = forceRecoverKey, trigger = trigger)
+            runSyncWorker(
+                appContext,
+                forceRecoverKey = forceRecoverKey,
+                trigger = trigger,
+                generation = generation,
+            )
         }
         return pending
+    }
+
+    @Synchronized
+    fun cancelSync(context: Context): SyncState {
+        val appContext = context.applicationContext
+        val current = currentState(appContext)
+        if (!current.busy) return current
+        val cancelledGeneration = activeGeneration
+        activeGeneration = ++generationCounter
+        runCatching {
+            cancelMarker(appContext, cancelledGeneration).writeText("cancelled")
+        }
+        val cancelled = current.copy(
+            busy = false,
+            message = "同步已取消",
+            shortLabel = null,
+            error = false,
+            needsHuaweiHealth = false,
+            syncResult = "cancelled",
+            syncTrigger = null,
+            eventSeq = state.eventSeq + 1,
+        )
+        updateState(cancelled)
+        WatchDiagnosticLog.info(
+            appContext,
+            "sync",
+            "local_sync_cancelled",
+            mapOf("result" to "cancelled"),
+        )
+        return cancelled
     }
 
     fun clearAll(context: Context, onDone: (SyncState) -> Unit) {
@@ -266,11 +326,24 @@ internal object PanelSyncManager {
         }
     }
 
-    private fun runSyncWorker(context: Context, forceRecoverKey: Boolean, trigger: SyncTrigger) {
+    private fun runSyncWorker(
+        context: Context,
+        forceRecoverKey: Boolean,
+        trigger: SyncTrigger,
+        generation: Long,
+    ) {
         val database = File(context.noBackupFilesDir, "panel.sqlite")
         val snapshotFile = File(context.noBackupFilesDir, "huawei-snapshot.db")
         val keyCache = KeyCache(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cancellationMarker = cancelMarker(context, generation)
+        fun cancellationRequested(): Boolean =
+            generation != activeGeneration || cancellationMarker.exists()
+
+        fun requireActive() {
+            if (cancellationRequested()) throw SyncCancelledException()
+        }
+
         val importSchema = prefs.getInt(KEY_IMPORT_SCHEMA, 0)
         val importSchemaCurrent = importSchema == IMPORT_SCHEMA
         val ifChangedMeta = if (!forceRecoverKey && trigger != SyncTrigger.MANUAL && database.exists() && importSchemaCurrent) {
@@ -280,20 +353,25 @@ internal object PanelSyncManager {
         }
 
         fun refreshResearch(): PanelExport.Companion.ResearchRefresh {
-            publishProgress("正在检查华为创新研究…", "研究数据")
+            requireActive()
+            publishProgress(generation, "正在检查华为创新研究…", "研究数据")
             return runCatching { PanelExport.refreshResearchSummary(context) }
                 .getOrDefault(PanelExport.Companion.ResearchRefresh(
                     false,
                     3,
                     listOf(ResearchIssue("", "华为创新研究", "读取研究数据失败")),
                 ))
-                .also { saveResearchIssues(context, it.issues) }
+                .also {
+                    requireActive()
+                    saveResearchIssues(context, it.issues)
+                }
         }
 
         var finalState: SyncState? = null
         for (attempt in 0..1) {
             var decryptedTemp: File? = null
             try {
+                requireActive()
                 val cachedHex = if (forceRecoverKey) null else keyCache.loadHex()
                 val snapResult = HuaweiHealthSync.snapshotAndResolveKey(
                     context = context,
@@ -301,8 +379,10 @@ internal object PanelSyncManager {
                     cachedKeyHex = cachedHex,
                     forceRecoverKey = forceRecoverKey,
                     ifChangedMeta = ifChangedMeta,
-                    onProgress = { msg -> publishProgress(msg) },
+                    onProgress = { msg -> publishProgress(generation, msg) },
+                    isCancelled = ::cancellationRequested,
                 )
+                requireActive()
 
                 if (snapResult.unchanged && database.exists()) {
                     val research = refreshResearch()
@@ -340,21 +420,27 @@ internal object PanelSyncManager {
                 decryptedTemp = File.createTempFile("health-import-", ".sqlite", context.cacheDir)
 
                 BufferedInputStream(snapshotFile.inputStream()).use { input ->
+                    requireActive()
                     input.mark(16)
                     val header = ByteArray(16)
                     if (readBlock(input, header) != header.size) throw ImportError("数据库文件不完整")
                     input.reset()
                     decryptedTemp.outputStream().buffered().use { output ->
                         if (DatabaseDecryptor.isPlain(header)) {
-                            publishProgress("检测到明文数据库，正在读取…")
-                            input.copyTo(output)
+                            publishProgress(generation, "检测到明文数据库，正在读取…")
+                            copyCancellable(input, output, ::requireActive)
                         } else {
                             val key = DatabaseDecryptor.rawKey(effectiveHex)
                             try {
                                 DatabaseDecryptor.decrypt(input, output, key, totalBytes) { done, total ->
+                                    requireActive()
                                     if (total > 0) {
                                         val pct = ((done * 100L) / total).coerceIn(0L, 100L)
-                                        publishProgress("正在解密数据库… $pct%", "解密 $pct%")
+                                        publishProgress(
+                                            generation,
+                                            "正在解密数据库… $pct%",
+                                            "解密 $pct%",
+                                        )
                                     }
                                 }
                             } finally {
@@ -364,9 +450,10 @@ internal object PanelSyncManager {
                     }
                 }
                 snapshotFile.delete()
+                requireActive()
                 normalizeSqliteHeader(decryptedTemp)
 
-                publishProgress("正在解析健康记录…", "解析数据")
+                publishProgress(generation, "正在解析健康记录…", "解析数据")
                 val offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
                 val modeLabel = when (trigger) {
                     SyncTrigger.AUTO -> "自动同步"
@@ -383,8 +470,10 @@ internal object PanelSyncManager {
                         modeLabel,
                         snapResult.dbMeta.orEmpty(),
                         allowIncremental,
+                        cancellationMarker.path,
                     ).toString(),
                 )
+                requireActive()
 
                 if (snapResult.recoveredNewKey && effectiveHex.isNotEmpty()) {
                     keyCache.saveHex(effectiveHex)
@@ -395,6 +484,7 @@ internal object PanelSyncManager {
                 }
 
                 val research = refreshResearch()
+                requireActive()
                 val researchStatus = when {
                     research.missing > 0 -> "；${research.missing} 个研究数据源暂不可读"
                     research.changed -> "；已更新华为创新研究"
@@ -426,7 +516,10 @@ internal object PanelSyncManager {
                     eventSeq = state.eventSeq + 1,
                 )
                 break
+            } catch (_: SyncCancelledException) {
+                break
             } catch (e: SyncError) {
+                if (cancellationRequested()) break
                 finalState = currentState(context).copy(
                     busy = false,
                     message = e.message,
@@ -439,6 +532,7 @@ internal object PanelSyncManager {
                 )
                 break
             } catch (e: ImportError) {
+                if (cancellationRequested()) break
                 if (attempt == 0 && !e.message.orEmpty().contains("密钥不正确")) {
                     Thread.sleep(350)
                     continue
@@ -455,6 +549,7 @@ internal object PanelSyncManager {
                 )
                 break
             } catch (e: PyException) {
+                if (cancellationRequested()) break
                 val msg = e.message.orEmpty()
                 if (attempt == 0 && (msg.contains("完整性") || msg.contains("malformed") || msg.contains("disk image"))) {
                     Thread.sleep(350)
@@ -472,6 +567,7 @@ internal object PanelSyncManager {
                 )
                 break
             } catch (e: IOException) {
+                if (cancellationRequested()) break
                 finalState = currentState(context).copy(
                     busy = false,
                     message = "同步失败，请检查存储空间和文件权限（${formatExceptionDetail(e)}）",
@@ -484,6 +580,7 @@ internal object PanelSyncManager {
                 )
                 break
             } catch (e: Exception) {
+                if (cancellationRequested()) break
                 finalState = currentState(context).copy(
                     busy = false,
                     message = "自动同步失败（${formatExceptionDetail(e)}）",
@@ -498,13 +595,21 @@ internal object PanelSyncManager {
             } finally {
                 snapshotFile.delete()
                 decryptedTemp?.delete()
+                cancellationMarker.delete()
             }
         }
 
-        finalState?.let { updateState(it) }
+        if (generation == activeGeneration) {
+            finalState?.let { updateState(it) }
+        }
     }
 
-    private fun publishProgress(message: String, explicitShort: String? = null) {
+    private fun publishProgress(
+        generation: Long,
+        message: String,
+        explicitShort: String? = null,
+    ) {
+        if (generation != activeGeneration) throw SyncCancelledException()
         val shortText = explicitShort ?: when {
             message.contains("Root") && message.contains("请求") -> "请求权限"
             message.contains("检查数据库快照") || message.contains("复制数据库") -> "读取快照"
@@ -515,9 +620,27 @@ internal object PanelSyncManager {
             else -> "同步中"
         }
         synchronized(this) {
+            if (generation != activeGeneration) throw SyncCancelledException()
             updateState(state.copy(busy = true, message = message, shortLabel = shortText, error = false))
         }
     }
+
+    private fun copyCancellable(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        requireActive: () -> Unit,
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            requireActive()
+            val read = input.read(buffer)
+            if (read < 0) return
+            output.write(buffer, 0, read)
+        }
+    }
+
+    private fun cancelMarker(context: Context, generation: Long): File =
+        File(context.cacheDir, "panel-sync-cancel-$generation.flag")
 
     @Synchronized
     private fun updateState(next: SyncState) {

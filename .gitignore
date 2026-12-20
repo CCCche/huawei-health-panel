@@ -19,6 +19,7 @@ extract_and_sync.py
 *.pem
 *.key
 *.hex
+*.hprof
 android-app/releases/
 
 # Python caches

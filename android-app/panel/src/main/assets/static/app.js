@@ -431,78 +431,70 @@
   const isNarrowPhone = () => window.innerWidth < 640;
 
   // -----------------------------------------------------------------------
-  // Theme Engine (Light / OLED Dark + Liquid Glass)
+  // Theme Engine (Follow Phone / Light / OLED Dark)
   // -----------------------------------------------------------------------
+
+  const THEME_MODE_KEY = "hwh_theme_mode";
+  const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function normalizeThemeMode(value) {
+    return value === "light" || value === "dark" || value === "system" ? value : "system";
+  }
 
   function getTheme() {
     return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   }
 
-  function getThemePalette() {
-    const dark = getTheme() === "dark";
-    return dark
-      ? {
-          dark: true,
-          text: "#FFFFFF",
-          text2: "#98989D",
-          text3: "#6E6E73",
-          grid: "rgba(255,255,255,0.10)",
-          axisLine: "rgba(255,255,255,0.14)",
-          tooltipBg: "rgba(28, 28, 30, 0.96)",
-          tooltipBorder: "rgba(255, 255, 255, 0.14)",
-          tooltipText: "#FFFFFF",
-          surfaceSolid: "#1C1C1E",
-          red: "#FF375F",
-          green: "#30D158",
-          blue: "#0A84FF",
-          indigo: "#5E5CE6",
-          deep: "#6366F1",
-          lightSleep: "#3B82F6",
-          rem: "#5AC8FA",
-          awake: "#FF785A",
-          nap: "#BF5AF2",
-          orange: "#FF9F0A",
-          teal: "#64D2FF",
-          purple: "#BF5AF2",
-          move: "#FA114F",
-          ex: "#92E82A",
-          stand: "#00E5FF",
-          track: "rgba(255,255,255,0.14)",
-          baselineBand: "rgba(48, 209, 88, 0.18)",
-        }
-      : {
-          dark: false,
-          text: "#1C1C1E",
-          text2: "#6E6E73",
-          text3: "#8E8E93",
-          grid: "rgba(60,60,67,0.10)",
-          axisLine: "rgba(60,60,67,0.16)",
-          tooltipBg: "rgba(255, 255, 255, 0.96)",
-          tooltipBorder: "rgba(60, 60, 67, 0.12)",
-          tooltipText: "#1C1C1E",
-          surfaceSolid: "#FFFFFF",
-          red: "#FF2D55",
-          green: "#28CD41",
-          blue: "#007AFF",
-          indigo: "#5856D6",
-          deep: "#4338CA",
-          lightSleep: "#007AFF",
-          rem: "#32ADE6",
-          awake: "#FF6B4A",
-          nap: "#AF52DE",
-          orange: "#FF9500",
-          teal: "#30B0C7",
-          purple: "#AF52DE",
-          move: "#FA114F",
-          ex: "#30D158",
-          stand: "#00B4F0",
-          track: "rgba(120,120,128,0.15)",
-          baselineBand: "rgba(40, 205, 65, 0.15)",
-        };
+  function getThemeMode() {
+    return normalizeThemeMode(document.documentElement.dataset.themeMode);
   }
 
-  function syncNativeTheme(theme) {
-    fetch(`/api/v1/local/theme?mode=${encodeURIComponent(theme)}`, { method: "POST" }).catch(() => {});
+  function resolveTheme(mode) {
+    const normalized = normalizeThemeMode(mode);
+    if (normalized !== "system") return normalized;
+    return systemDarkQuery.matches ? "dark" : "light";
+  }
+
+  function readThemeToken(name, fallback) {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+
+  function getThemePalette() {
+    const dark = getTheme() === "dark";
+    return {
+      dark,
+      text: readThemeToken("--text", dark ? "#FFFFFF" : "#1C1C1E"),
+      text2: readThemeToken("--text-2", dark ? "#98989D" : "#6E6E73"),
+      text3: readThemeToken("--text-3", dark ? "#6E6E73" : "#8E8E93"),
+      grid: readThemeToken("--chart-grid", dark ? "rgba(255,255,255,0.10)" : "rgba(60,60,67,0.10)"),
+      axisLine: readThemeToken("--hairline", dark ? "rgba(255,255,255,0.14)" : "rgba(60,60,67,0.16)"),
+      tooltipBg: readThemeToken("--surface-solid", dark ? "#1C1C1E" : "#FFFFFF"),
+      tooltipBorder: readThemeToken("--border", dark ? "rgba(255,255,255,0.14)" : "rgba(60,60,67,0.12)"),
+      tooltipText: readThemeToken("--text", dark ? "#FFFFFF" : "#1C1C1E"),
+      surfaceSolid: readThemeToken("--surface-solid", dark ? "#1C1C1E" : "#FFFFFF"),
+      red: readThemeToken("--apple-red", dark ? "#FF375F" : "#FF2D55"),
+      green: readThemeToken("--apple-green", dark ? "#30D158" : "#28CD41"),
+      blue: readThemeToken("--apple-blue", dark ? "#0A84FF" : "#007AFF"),
+      indigo: readThemeToken("--apple-indigo", dark ? "#5E5CE6" : "#5856D6"),
+      deep: readThemeToken("--apple-deep", dark ? "#6366F1" : "#4338CA"),
+      lightSleep: readThemeToken("--apple-light-sleep", dark ? "#3B82F6" : "#007AFF"),
+      rem: readThemeToken("--apple-cyan", dark ? "#5AC8FA" : "#32ADE6"),
+      awake: readThemeToken("--apple-awake", dark ? "#FF785A" : "#FF6B4A"),
+      nap: readThemeToken("--apple-purple", dark ? "#BF5AF2" : "#AF52DE"),
+      orange: readThemeToken("--apple-orange", dark ? "#FF9F0A" : "#FF9500"),
+      teal: readThemeToken("--apple-teal", dark ? "#64D2FF" : "#30B0C7"),
+      purple: readThemeToken("--apple-purple", dark ? "#BF5AF2" : "#AF52DE"),
+      move: readThemeToken("--ring-move", "#FA114F"),
+      ex: readThemeToken("--ring-ex", dark ? "#92E82A" : "#30D158"),
+      stand: readThemeToken("--ring-stand", dark ? "#00E5FF" : "#00B4F0"),
+      track: readThemeToken("--ring-track", dark ? "rgba(255,255,255,0.14)" : "rgba(120,120,128,0.15)"),
+      baselineBand: readThemeToken("--baseline-band", dark ? "rgba(48, 209, 88, 0.18)" : "rgba(40, 205, 65, 0.15)"),
+    };
+  }
+
+  function syncNativeTheme(mode) {
+    fetch(`/api/v1/local/theme?mode=${encodeURIComponent(mode)}`, { method: "POST" }).catch(() => {});
   }
 
   function triggerNativeHaptic(kind = "tick") {
@@ -542,23 +534,68 @@
   window.__mountGlassSurface = mountGlassSurface;
   document.querySelectorAll(".glass-modal-surface").forEach((surface) => mountGlassSurface(surface, { size: "large", radius: 28 }));
 
-  function applyTheme(mode) {
-    const theme = mode === "dark" ? "dark" : "light";
-    document.documentElement.dataset.theme = theme;
+  function updateThemeControls() {
+    const mode = getThemeMode();
+    const theme = getTheme();
+    document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((button) => {
+      const active = button.dataset.themeVal === mode;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    const lbl = $("sidebar-theme-label");
+    if (lbl) {
+      lbl.textContent = mode === "system"
+        ? `跟随手机 · ${theme === "dark" ? "深色" : "浅色"}`
+        : (theme === "dark" ? "浅色外观" : "深色外观");
+    }
+    const nextMode = nextThemeMode();
+    const nextTheme = resolveTheme(nextMode);
+    const description = mode === "system"
+      ? `当前跟随手机（${theme === "dark" ? "深色" : "浅色"}），点击切换为${nextTheme === "dark" ? "深色" : "浅色"}外观`
+      : nextMode === "system"
+        ? `当前为${theme === "dark" ? "深色" : "浅色"}外观，点击切换为跟随手机`
+        : `切换为${nextTheme === "dark" ? "深色" : "浅色"}外观`;
+    [
+      "sidebar-theme-btn",
+      "mobile-theme-btn",
+      "detail-theme-btn",
+      "all-health-theme-btn",
+      "pro-insights-theme-btn",
+      "ai-view-theme-btn",
+    ].forEach((id) => {
+      const button = $(id);
+      if (!button) return;
+      button.setAttribute("aria-label", description);
+      button.title = description;
+    });
+  }
+
+  function applyTheme(mode, {
+    persist = true,
+    rerender = true,
+    syncNative = true,
+    resolvedTheme = null,
+  } = {}) {
+    const selectedMode = normalizeThemeMode(mode);
+    const theme = resolvedTheme === "dark" || resolvedTheme === "light"
+      ? resolvedTheme
+      : resolveTheme(selectedMode);
+    const root = document.documentElement;
+    root.dataset.themeMode = selectedMode;
+    root.dataset.theme = theme;
     syncLibraryGlassTheme(theme);
     try {
-      localStorage.setItem("hwh_theme", theme);
+      if (persist) {
+        localStorage.setItem(THEME_MODE_KEY, selectedMode);
+        localStorage.setItem("hwh_theme", theme);
+      }
     } catch (_) {}
     const meta = $("theme-color-meta");
     if (meta) meta.content = theme === "dark" ? "#000000" : "#F2F2F7";
-    syncNativeTheme(theme);
-    const lbl = $("sidebar-theme-label");
-    if (lbl) lbl.textContent = theme === "dark" ? "浅色外观" : "深色外观";
+    if (syncNative) syncNativeTheme(selectedMode);
+    updateThemeControls();
 
-    document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.themeVal === theme);
-    });
-
+    if (!rerender) return;
     invalidateViewRenderCaches({ clearData: false });
     if (detailState && detailDataCache) {
       renderMetricDetailScreen(detailDataCache, "resize");
@@ -636,8 +673,14 @@
    * one coordinated View Transition; the backdrop is applied instantly.
    */
   function switchTheme(mode, originEl = null) {
-    const theme = mode === "dark" ? "dark" : "light";
-    if (theme === getTheme()) return;
+    const selectedMode = normalizeThemeMode(mode);
+    const theme = resolveTheme(selectedMode);
+    if (theme === getTheme()) {
+      if (selectedMode !== getThemeMode()) {
+        applyTheme(selectedMode, { rerender: false });
+      }
+      return;
+    }
     const root = document.documentElement;
     const motion = themeMotionDraft;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -649,7 +692,7 @@
       viewBusy ||
       performance.now() < themeSwitchBusyUntil
     ) {
-      applyTheme(theme);
+      applyTheme(selectedMode);
       return;
     }
     let cx = window.innerWidth - 42;
@@ -680,7 +723,7 @@
       root.style.removeProperty("--theme-anim-duration");
     };
     clearTimeout(themeSwitchTimer);
-    const transition = document.startViewTransition(() => applyTheme(theme));
+    const transition = document.startViewTransition(() => applyTheme(selectedMode));
     if (transition && transition.finished && typeof transition.finished.finally === "function") {
       transition.finished.finally(cleanup);
     }
@@ -690,8 +733,15 @@
     }, motion.duration + 650);
   }
 
+  function nextThemeMode() {
+    const mode = getThemeMode();
+    if (mode === "system") return getTheme() === "dark" ? "light" : "dark";
+    if (mode === "light") return "dark";
+    return "system";
+  }
+
   function toggleTheme(originEl = null) {
-    switchTheme(getTheme() === "dark" ? "light" : "dark", originEl);
+    switchTheme(nextThemeMode(), originEl);
   }
 
   const themeButtons = [$("sidebar-theme-btn"), $("mobile-theme-btn"), $("detail-theme-btn"), $("all-health-theme-btn"), $("pro-insights-theme-btn"), $("ai-view-theme-btn")].filter(Boolean);
@@ -703,6 +753,23 @@
   document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTheme(btn.dataset.themeVal, btn));
   });
+  const onSystemThemeChange = () => {
+    if (getThemeMode() === "system" && resolveTheme("system") !== getTheme()) {
+      applyTheme("system", { persist: false });
+    }
+  };
+  if (typeof systemDarkQuery.addEventListener === "function") {
+    systemDarkQuery.addEventListener("change", onSystemThemeChange);
+  } else {
+    systemDarkQuery.addListener?.(onSystemThemeChange);
+  }
+  window.__onSystemAppearanceChanged = (dark) => {
+    const resolved = dark ? "dark" : "light";
+    if (getThemeMode() === "system" && resolved !== getTheme()) {
+      applyTheme("system", { persist: false, resolvedTheme: resolved });
+    }
+  };
+  applyTheme(getThemeMode(), { persist: false, rerender: false });
 
   // ---- Long-press on a theme icon: choose animation duration & style ----------------------------
   let themeMotionOrigin = null;
@@ -1229,12 +1296,7 @@
 
   function showAppShell() {
     $("app-shell").classList.remove("hidden");
-    const theme = getTheme();
-    document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.themeVal === theme);
-    });
-    const lbl = $("sidebar-theme-label");
-    if (lbl) lbl.textContent = theme === "dark" ? "浅色外观" : "深色外观";
+    updateThemeControls();
   }
 
   function openLocalImport() {
@@ -1254,6 +1316,7 @@
     needs_huawei_health: false,
     can_launch_huawei_health: false,
     has_cached_key: false,
+    independent: false,
     auto_sync_on_open: true,
     revision: 0,
     sync_result: null,
@@ -1267,14 +1330,82 @@
 
   const ONBOARDING_KEY = "hwh_onboarding_v1_done";
 
+  function renderOnboardingMode() {
+    const independent = Boolean(localSyncState.independent);
+    const setText = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = value;
+    };
+    if (independent) {
+      setText("onboarding-subtitle", "Health Panel 互联模式 · 健康数据保存在本机");
+      setText("onboarding-step1-title", "1. 保持设备与手机已配对");
+      setText(
+        "onboarding-step1-desc",
+        "首次扫码配对仍可使用华为运动健康；完成系统配对后，本应用会直接连接并认证设备，日常同步无需启动华为运动健康。",
+      );
+      setText("onboarding-step2-title", "2. 连接并同步设备");
+      setText(
+        "onboarding-step2-desc",
+        "点击下方按钮并选择已配对的设备。首次使用本应用绑定或提示绑定失效时，需要按提示在设备上确认。",
+      );
+      setText("onboarding-step3-title", "3. 后台与按需同步");
+      setText(
+        "onboarding-step3-desc",
+        "后台同步开启后约每 10 分钟检查一次；打开 HP、消息、提醒和设备空间会尽快触发，所有蓝牙会话串行执行。",
+      );
+      setText("onboarding-step4-title", "4. 本地保存与系统联动");
+      setText(
+        "onboarding-step4-desc",
+        "健康记录保存在本应用数据库中，不会上传。ColorOS 闹钟、日历、流体云和设备空间可在“华为穿戴设备互联”中分别启用。",
+      );
+    } else {
+      setText("onboarding-subtitle", "100% 本地离线 · Apple Health 风格健康看板");
+      setText("onboarding-step1-title", "1. 授予 Root 权限");
+      setText(
+        "onboarding-step1-desc",
+        "在 KernelSU 或 Magisk 中允许本应用使用 Root 权限，以便安全读取本机华为运动健康数据库快照。",
+      );
+      setText("onboarding-step2-title", "2. 首次打开一次华为运动健康");
+      setText(
+        "onboarding-step2-desc",
+        "首次恢复加密密钥需先打开「华为运动健康」等待设备数据刷新片刻，切回本面板即可自动完成解密与解析。",
+      );
+      setText("onboarding-step3-title", "3. 自动同步 · 长下拉增量刷新");
+      setText(
+        "onboarding-step3-desc",
+        "每次打开应用自动检测更新；在顶部页面向下长拉至绿环亮起后松开，可随时触发快速增量刷新。",
+      );
+      setText("onboarding-step4-title", "4. 本地加密与按需联网");
+      setText(
+        "onboarding-step4-desc",
+        "密钥通过 Android Keystore 加密存储于本机，健康数据全程离线解析不上传（仅训练轨迹加载高德底图时联网），也可在“更多”中手动导入数据库。",
+      );
+    }
+  }
+
   function renderOnboardingLiveStatus() {
     const strip = $("onboarding-live-strip");
     const txt = $("onboarding-live-text");
     const hwhBtn = $("onboarding-open-hwh-btn");
     const primaryBtn = $("onboarding-primary-btn");
+    const independent = Boolean(localSyncState.independent);
+    renderOnboardingMode();
     if (strip && txt) {
       strip.classList.remove("is-ready", "is-syncing", "is-warn");
-      if (localSyncState.busy) {
+      if (independent) {
+        const background = readWatchBackgroundStatus();
+        if (overviewCache && !overviewCache.empty) {
+          strip.classList.add("is-ready");
+          const days = overviewCache.sync_status?.counts?.daily_summary || 0;
+          txt.textContent = background?.name
+            ? `${background.name} · 已保存 ${days} 天数据`
+            : `已保存 ${days} 天本地数据`;
+        } else if (background?.name) {
+          txt.textContent = `已找到 ${background.name} · 点击连接并同步`;
+        } else {
+          txt.textContent = "将直接连接系统已配对的华为穿戴设备，无需打开华为运动健康";
+        }
+      } else if (localSyncState.busy) {
         strip.classList.add("is-syncing");
         txt.textContent = localSyncState.message || "正在从华为运动健康同步…";
       } else if (localSyncState.error) {
@@ -1292,16 +1423,22 @@
       }
     }
     if (hwhBtn) {
-      hwhBtn.classList.toggle("hidden", !localSyncState.can_launch_huawei_health);
+      hwhBtn.classList.toggle(
+        "hidden",
+        independent || !localSyncState.can_launch_huawei_health,
+      );
     }
     if (primaryBtn) {
-      primaryBtn.textContent = (overviewCache?.empty && !localSyncState.busy) ? "开始使用并同步" : "开始使用";
+      primaryBtn.textContent = independent
+        ? ((overviewCache?.empty && !localSyncState.busy) ? "连接并同步设备" : "开始使用")
+        : ((overviewCache?.empty && !localSyncState.busy) ? "开始使用并同步" : "开始使用");
     }
   }
 
   function openOnboardingGuide(fromSettings = false) {
     const dialog = $("onboarding-dialog");
     if (!dialog || dialog.open) return;
+    renderOnboardingMode();
     renderOnboardingLiveStatus();
     const skipBtn = $("onboarding-skip-btn");
     if (skipBtn) skipBtn.classList.toggle("hidden", Boolean(fromSettings));
@@ -1378,11 +1515,17 @@
     let settleTimer = 0;
     let finishTimer = 0;
     let safetyTimer = 0;
+    let progressTimer = 0;
+    let syncStartedAt = 0;
+    let progressFloor = 0;
+    let currentProgress = 0;
 
     function clearTimers() {
       clearTimeout(settleTimer);
       clearTimeout(finishTimer);
       clearTimeout(safetyTimer);
+      clearInterval(progressTimer);
+      progressTimer = 0;
     }
 
     function clearMainTransform() {
@@ -1404,10 +1547,30 @@
       indicator.style.opacity = "";
       indicator.style.transform = "";
       setRingProgress(0);
+      currentProgress = 0;
+      progressFloor = 0;
       label.textContent = "继续下拉增量刷新";
       mainContent.classList.add("ptr-spring-back");
       mainContent.style.transform = "translate3d(0, 0px, 0)";
       finishTimer = setTimeout(clearMainTransform, 340);
+    }
+
+    function applyProgress(value) {
+      if (phase !== "syncing") return;
+      const percent = Math.max(0, Math.min(100, Number(value) || 0));
+      currentProgress = percent;
+      setRingProgress(percent / 100);
+      label.textContent = `${Math.round(percent)}%`;
+    }
+
+    function stateProgressHint(st) {
+      const detail = String(st?.detail || st?.message || "");
+      if (/等待后台|准备/.test(detail)) return 15;
+      if (/经典蓝牙已连接|认证|绑定/.test(detail)) return 38;
+      if (/恢复密钥|校验密钥/.test(detail)) return 52;
+      if (/下载|读取|同步/.test(detail)) return 62;
+      if (/解析|导入|写入/.test(detail)) return 78;
+      return 12;
     }
 
     return {
@@ -1458,9 +1621,16 @@
         indicator.classList.add("is-visible", "is-syncing");
         indicator.style.opacity = "";
         indicator.style.transform = "";
-        label.textContent = localSyncState.busy
-          ? (localSyncState.short_label || "正在同步…")
-          : "增量检查更新…";
+        syncStartedAt = performance.now();
+        progressFloor = localSyncState.busy ? 12 : 8;
+        currentProgress = 0;
+        applyProgress(progressFloor);
+        progressTimer = setInterval(() => {
+          if (phase !== "syncing") return;
+          const elapsedMs = Math.max(0, performance.now() - syncStartedAt);
+          const smooth = Math.min(92, 10 + elapsedMs / 280);
+          applyProgress(Math.min(92, Math.max(progressFloor, smooth)));
+        }, 250);
         mainContent.classList.add("ptr-spring-back");
         mainContent.style.transform = isMobileViewport() ? "translate3d(0, 44px, 0)" : "translate3d(0, 32px, 0)";
         safetyTimer = setTimeout(resetIdle, 45000);
@@ -1470,7 +1640,17 @@
       },
       onSyncProgress(st) {
         if (phase !== "syncing") return;
-        label.textContent = st.short_label || "正在增量同步…";
+        progressFloor = Math.max(progressFloor, stateProgressHint(st));
+        const elapsedMs = Math.max(0, performance.now() - syncStartedAt);
+        applyProgress(Math.min(92, Math.max(
+          progressFloor,
+          10 + elapsedMs / 280,
+        )));
+      },
+      setProgress(value) {
+        if (phase !== "syncing") return;
+        progressFloor = Math.max(progressFloor, Math.min(100, Number(value) || 0));
+        applyProgress(progressFloor);
       },
       onSyncFinished(st) {
         if (phase !== "syncing") return;
@@ -1483,7 +1663,9 @@
           triggerNativeHaptic("reject");
         } else {
           indicator.classList.add("is-done");
-          label.textContent = st.short_label || (st.sync_result === "unchanged" ? "已是最新数据" : "增量同步完成");
+          setRingProgress(1);
+          currentProgress = 100;
+          label.textContent = st.short_label || "100%";
         }
         settleTimer = setTimeout(resetIdle, st.error ? 1800 : 1200);
       },
@@ -1497,6 +1679,8 @@
         indicator.style.opacity = "";
         indicator.style.transform = "";
         setRingProgress(0);
+        currentProgress = 0;
+        progressFloor = 0;
         label.textContent = "继续下拉增量刷新";
         mainContent.classList.remove("ptr-spring-back");
         mainContent.style.transform = "";
@@ -1507,7 +1691,113 @@
   const ptrController = createPullToRefreshController();
   window.__panelPtr = ptrController;
 
+  let silentWatchSyncTimer = 0;
+  let silentWatchSyncToken = 0;
+  let silentWatchSyncActive = false;
+
+  function deviceTerminology(value) {
+    return String(value ?? "").replaceAll("手表", "设备");
+  }
+
+  function watchSyncPercent(state, startedAt, now) {
+    if (state.phase === "success") return 100;
+    if (state.phase === "permission") return 5;
+    if (state.phase === "preparing") return 12;
+    if (state.phase === "choose") return 18;
+    const detail = String(state.detail || "");
+    let floor = 24;
+    if (/等待后台/.test(detail)) floor = 18;
+    else if (/经典蓝牙已连接|认证/.test(detail)) floor = 38;
+    else if (/绑定/.test(detail)) floor = 44;
+    else if (/恢复密钥|校验密钥/.test(detail)) floor = 54;
+    else if (/下载|读取|同步/.test(detail)) floor = 62;
+    else if (/解析|导入|写入/.test(detail)) floor = 79;
+    const elapsed = Math.max(0, now - startedAt);
+    return Math.min(92, Math.max(floor, 18 + elapsed / 280));
+  }
+
+  function finishSilentWatchSync(result) {
+    silentWatchSyncToken += 1;
+    silentWatchSyncActive = false;
+    clearTimeout(silentWatchSyncTimer);
+    silentWatchSyncTimer = 0;
+    ptrController?.onSyncFinished(result);
+  }
+
+  function startSilentWatchSync() {
+    if (typeof window.__panelNative?.beginWatchConnectSync !== "function") {
+      finishSilentWatchSync({ error: true, short_label: "同步失败" });
+      return;
+    }
+    silentWatchSyncToken += 1;
+    const token = silentWatchSyncToken;
+    silentWatchSyncActive = true;
+    clearTimeout(silentWatchSyncTimer);
+    const startedAt = performance.now();
+    ptrController?.setProgress(8);
+    window.__panelNative.beginWatchConnectSync();
+    const poll = () => {
+      if (token !== silentWatchSyncToken) return;
+      const state = readWatchConnectSyncState();
+      if (state.phase === "success") {
+        finishSilentWatchSync({ error: false, short_label: "100%" });
+        return;
+      }
+      if (state.phase === "error") {
+        finishSilentWatchSync({ error: true, short_label: "同步失败" });
+        showToast(state.detail || state.headline || "设备同步失败");
+        return;
+      }
+      if (state.phase === "choose") {
+        window.__panelNative?.dismissWatchConnectSync?.();
+        finishSilentWatchSync({ error: true, short_label: "请先绑定" });
+        showToast("检测到多个设备，请先在「华为穿戴设备互联」中连接并选择设备");
+        return;
+      }
+      if (state.phase !== "idle") {
+        ptrController?.setProgress(
+          watchSyncPercent(state, startedAt, performance.now()),
+        );
+      }
+      silentWatchSyncTimer = setTimeout(poll, 140);
+    };
+    silentWatchSyncTimer = setTimeout(poll, 100);
+  }
+
+  async function stopSyncsForModeSwitch() {
+    silentWatchSyncToken += 1;
+    silentWatchSyncActive = false;
+    clearTimeout(silentWatchSyncTimer);
+    silentWatchSyncTimer = 0;
+    ptrController?.cancelForNavigation();
+    try {
+      window.__panelNative?.cancelWatchConnectSyncForModeSwitch?.();
+    } catch (_) {}
+    try {
+      const raw = window.__panelNative?.cancelLocalSyncForModeSwitch?.();
+      if (raw) window.__onLocalSyncStatus(JSON.parse(raw));
+    } catch (_) {}
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const state = readWatchConnectSyncState();
+      if (!["permission", "preparing", "connecting"].includes(state.phase)) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
   async function triggerLocalSync(forceKey = false, mode = "manual") {
+    if (localSyncState.independent) {
+      if (mode === "pull") {
+        startSilentWatchSync();
+        return;
+      }
+      ptrController?.onSyncFinished({ error: false, short_label: "连接设备并同步" });
+      if (typeof window.__panelNative?.beginWatchConnectSync === "function") {
+        openWatchConnectSync();
+      } else {
+        showToast("当前版本无法发起设备连接");
+      }
+      return;
+    }
     try {
       const qs = `?mode=${encodeURIComponent(mode)}${forceKey ? "&force_key=1" : ""}`;
       const data = await apiJson(`/api/v1/local/sync${qs}`, { method: "POST" });
@@ -1531,6 +1821,277 @@
     fetch("/api/v1/local/open-huawei-health", { method: "POST" }).catch(() => {});
   }
 
+  let watchConnectSyncState = {
+    phase: "idle",
+    headline: "",
+    detail: "",
+    devices: [],
+    canRebind: false,
+    version: -1,
+  };
+  let watchConnectSyncTimer = 0;
+  let watchConnectSyncVersion = -1;
+  let watchConnectSyncReload = false;
+
+  function normalizeWatchConnectSyncState(parsed) {
+    const phases = new Set([
+      "idle",
+      "permission",
+      "choose",
+      "preparing",
+      "connecting",
+      "success",
+      "error",
+      "cancelled",
+    ]);
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        phase: "idle",
+        headline: "",
+        detail: "",
+        devices: [],
+        canRebind: false,
+        version: -1,
+      };
+    }
+    return {
+      phase: phases.has(parsed.phase) ? parsed.phase : "idle",
+      headline: deviceTerminology(parsed.headline),
+      detail: deviceTerminology(parsed.detail),
+      devices: Array.isArray(parsed.devices)
+        ? parsed.devices
+          .filter((item) =>
+            item
+            && typeof item.address === "string"
+            && typeof item.name === "string")
+          .map((item) => ({ address: item.address, name: item.name }))
+        : [],
+      canRebind: Boolean(parsed.can_rebind),
+      version: Number.isFinite(Number(parsed.version)) ? Number(parsed.version) : 0,
+    };
+  }
+
+  function readWatchConnectSyncState() {
+    try {
+      if (typeof window.__panelNative?.watchConnectSyncState === "function") {
+        return normalizeWatchConnectSyncState(
+          JSON.parse(window.__panelNative.watchConnectSyncState()),
+        );
+      }
+    } catch (_) {}
+    return {
+      phase: "idle",
+      headline: "",
+      detail: "",
+      devices: [],
+      canRebind: false,
+      version: -1,
+    };
+  }
+
+  function stopWatchConnectSyncPolling() {
+    if (watchConnectSyncTimer) {
+      clearTimeout(watchConnectSyncTimer);
+      watchConnectSyncTimer = 0;
+    }
+  }
+
+  function watchConnectSyncFallback(phase) {
+    if (phase === "permission") {
+      return {
+        headline: "需要附近设备权限",
+        detail: "请在系统授权提示中允许访问附近设备。",
+      };
+    }
+    if (phase === "choose") {
+      return {
+        headline: "选择要连接的设备",
+        detail: "选择后会立即连接并自动同步健康数据。",
+      };
+    }
+    if (phase === "success") {
+      return { headline: "连接和同步完成", detail: "健康数据已保存到本应用。" };
+    }
+    if (phase === "error") {
+      return {
+        headline: "未能完成连接和同步",
+        detail: "请检查设备状态后重试；认证被拒绝时可以重新绑定。",
+      };
+    }
+    return {
+      headline: phase === "preparing" ? "正在准备连接…" : "正在连接并同步",
+      detail: "正在建立与本应用的设备连接…",
+    };
+  }
+
+  function renderWatchConnectSyncState() {
+    const dialog = $("watch-connect-sync-dialog");
+    const status = $("watch-connect-sync-status");
+    if (!dialog || !status) return;
+    const state = watchConnectSyncState;
+    const phase = state.phase;
+    const busy = ["permission", "preparing", "connecting"].includes(phase);
+    const fallback = watchConnectSyncFallback(phase);
+    status.dataset.phase = phase;
+    $("watch-connect-sync-headline").textContent = state.headline || fallback.headline;
+    $("watch-connect-sync-detail").textContent = state.detail || fallback.detail;
+
+    const devices = $("watch-connect-sync-devices");
+    if (devices) {
+      devices.replaceChildren();
+      const showDevices = phase === "choose" && state.devices.length > 0;
+      devices.classList.toggle("hidden", !showDevices);
+      if (showDevices) {
+        for (const device of state.devices) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "glass-select-option";
+          button.setAttribute("role", "option");
+          button.setAttribute("aria-label", `${device.name}，连接并同步`);
+          const text = document.createElement("span");
+          const name = document.createElement("span");
+          name.className = "glass-select-opt-main";
+          name.textContent = device.name;
+          const meta = document.createElement("span");
+          meta.className = "glass-select-opt-meta";
+          meta.textContent = "系统已配对 · 点击后自动连接并同步";
+          text.append(name, meta);
+          const chevron = document.createElement("span");
+          chevron.className = "watch-sync-device-chevron";
+          chevron.setAttribute("aria-hidden", "true");
+          chevron.textContent = "›";
+          button.append(text, chevron);
+          button.addEventListener("click", () => {
+            watchConnectSyncState = {
+              phase: "preparing",
+              headline: "正在准备连接…",
+              detail: `正在连接 ${device.name}`,
+              devices: [],
+              canRebind: false,
+              version: watchConnectSyncState.version,
+            };
+            watchConnectSyncVersion = -1;
+            renderWatchConnectSyncState();
+            window.__panelNative?.selectWatchConnectSync?.(device.address);
+            scheduleWatchConnectSyncPolling();
+          });
+          devices.append(button);
+        }
+      }
+    }
+
+    const closeLabel = $("watch-connect-sync-close");
+    if (closeLabel) closeLabel.textContent = busy || phase === "choose" ? "取消" : "完成";
+    const actions = $("watch-connect-sync-actions");
+    const retry = $("watch-connect-sync-retry");
+    const rebind = $("watch-connect-sync-rebind");
+    const showErrorActions = phase === "error";
+    if (actions) actions.hidden = !showErrorActions;
+    if (retry) retry.hidden = !showErrorActions;
+    if (rebind) {
+      rebind.hidden = !(showErrorActions && state.canRebind);
+    }
+    $("watch-connect-sync-rebind-note")?.classList.toggle(
+      "hidden",
+      !(showErrorActions && state.canRebind),
+    );
+    if (phase === "success") watchConnectSyncReload = true;
+  }
+
+  function scheduleWatchConnectSyncPolling() {
+    stopWatchConnectSyncPolling();
+    const tick = () => {
+      watchConnectSyncTimer = 0;
+      const dialog = $("watch-connect-sync-dialog");
+      if (!dialog?.open) return;
+      const next = readWatchConnectSyncState();
+      if (next.version !== watchConnectSyncVersion || next.phase !== watchConnectSyncState.phase) {
+        watchConnectSyncVersion = next.version;
+        watchConnectSyncState = next;
+        renderWatchConnectSyncState();
+      }
+      if (!["success", "error", "cancelled"].includes(next.phase)) {
+        watchConnectSyncTimer = setTimeout(tick, 180);
+      }
+    };
+    watchConnectSyncTimer = setTimeout(tick, 100);
+  }
+
+  async function openWatchConnectSync() {
+    const dialog = $("watch-connect-sync-dialog");
+    if (!dialog || dialog.open) return;
+    if (typeof window.__panelNative?.beginWatchConnectSync !== "function") {
+      showToast("当前版本无法发起设备连接");
+      return;
+    }
+    const settings = $("watch-feature-settings-dialog");
+    if (settings?.open) await closeAnimatedDialog(settings);
+    stopWatchConnectSyncPolling();
+    watchConnectSyncVersion = -1;
+    watchConnectSyncReload = false;
+    watchConnectSyncState = {
+      phase: "preparing",
+      headline: "正在准备连接…",
+      detail: "正在检查系统已配对的华为穿戴设备",
+      devices: [],
+      canRebind: false,
+      version: -1,
+    };
+    renderWatchConnectSyncState();
+    dialog.showModal();
+    syncNativeBackState();
+    window.__panelNative.beginWatchConnectSync();
+    scheduleWatchConnectSyncPolling();
+  }
+
+  async function closeWatchConnectSync() {
+    const dialog = $("watch-connect-sync-dialog");
+    const shouldReload = watchConnectSyncReload;
+    stopWatchConnectSyncPolling();
+    window.__panelNative?.dismissWatchConnectSync?.();
+    watchConnectSyncReload = false;
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (shouldReload) window.location.reload();
+  }
+
+  function retryWatchConnectSync() {
+    stopWatchConnectSyncPolling();
+    watchConnectSyncVersion = -1;
+    watchConnectSyncReload = false;
+    watchConnectSyncState = {
+      phase: "preparing",
+      headline: "正在准备连接…",
+      detail: "正在重新检查系统已配对的华为穿戴设备",
+      devices: [],
+      canRebind: false,
+      version: -1,
+    };
+    renderWatchConnectSyncState();
+    window.__panelNative?.beginWatchConnectSync?.();
+    scheduleWatchConnectSyncPolling();
+  }
+
+  function rebindWatchConnectSync() {
+    if (typeof window.__panelNative?.rebindWatchConnectSync !== "function") {
+      showToast("当前版本无法重新绑定设备");
+      return;
+    }
+    stopWatchConnectSyncPolling();
+    watchConnectSyncVersion = -1;
+    watchConnectSyncReload = false;
+    watchConnectSyncState = {
+      phase: "preparing",
+      headline: "正在准备重新绑定…",
+      detail: "正在清除本应用保存的旧绑定，并准备在设备上确认新的配对请求",
+      devices: [],
+      canRebind: false,
+      version: -1,
+    };
+    renderWatchConnectSyncState();
+    window.__panelNative.rebindWatchConnectSync();
+    scheduleWatchConnectSyncPolling();
+  }
+
   function clearLocalDatabase() {
     fetch("/api/v1/local/clear", { method: "POST" }).catch(() => {});
   }
@@ -1540,6 +2101,12 @@
     if (!card) return;
     card.removeAttribute("role");
     card.removeAttribute("tabindex");
+    if (localSyncState.independent) {
+      card.innerHTML = `<p class="card-note">暂无本地记录，可导入数据库或设备心电文件。</p>
+        <button type="button" class="ios-btn-secondary" id="empty-import-btn">导入本地记录</button>`;
+      $("empty-import-btn").onclick = openLocalImport;
+      return;
+    }
     if (localSyncState.busy) {
       card.innerHTML = `<p class="card-note">${escapeHtml(localSyncState.message || "正在从华为运动健康同步数据…")}</p>`;
       return;
@@ -1552,7 +2119,7 @@
       <p class="card-note">${escapeHtml(statusText)}</p>
       <div class="local-sync-actions">
         <button type="button" class="liquid-pill mini-pill-btn" id="empty-auto-sync-btn">从华为运动健康同步</button>
-        <button type="button" class="ios-btn-secondary" id="empty-import-btn">手动导入数据库</button>
+        <button type="button" class="ios-btn-secondary" id="empty-import-btn">导入数据库或设备心电文件</button>
         ${openHwhHtml}
         <button type="button" class="ios-btn-secondary" id="empty-guide-btn">使用指南</button>
       </div>
@@ -1564,7 +2131,2092 @@
     if (hwhBtn) hwhBtn.onclick = openHuaweiHealthApp;
   }
 
+  const WATCH_FEATURE_DEFAULTS = Object.freeze({
+    background_sync: true,
+    coloros_live: false,
+    game_flashback: false,
+    wifi_sync: false,
+    device_space: false,
+    notification_bridge: false,
+    alarm_bridge: false,
+    timer_bridge: false,
+    calendar_bridge: false,
+  });
+
+  let watchFeaturePreferences = { ...WATCH_FEATURE_DEFAULTS };
+
+  function readWatchBackgroundStatus() {
+    try {
+      if (typeof window.__panelNative?.watchBackgroundStatus === "function") {
+        return JSON.parse(window.__panelNative.watchBackgroundStatus());
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  const WATCH_COLOROS_FEATURE_CAPABILITIES = Object.freeze({
+    coloros_live: "live_window",
+    game_flashback: "live_window",
+    device_space: "device_space",
+    alarm_bridge: "clock",
+    timer_bridge: "clock",
+    calendar_bridge: "calendar",
+  });
+
+  let watchPlatformCapabilityState = {
+    coloros: true,
+    live_window: true,
+    device_space: true,
+    clock: true,
+    calendar: true,
+    scope_reload: true,
+  };
+
+  function loadWatchPlatformCapabilities() {
+    try {
+      if (typeof window.__panelNative?.watchPlatformCapabilities === "function") {
+        const parsed = JSON.parse(window.__panelNative.watchPlatformCapabilities());
+        if (parsed && typeof parsed === "object") {
+          watchPlatformCapabilityState = {
+            coloros: parsed.coloros === true,
+            live_window: parsed.live_window === true,
+            device_space: parsed.device_space === true,
+            clock: parsed.clock === true,
+            calendar: parsed.calendar === true,
+            scope_reload: parsed.scope_reload === true,
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  function supportsWatchPlatformCapability(capability) {
+    if (!capability) return true;
+    return watchPlatformCapabilityState[capability] !== false;
+  }
+
+  function watchFeaturePlatformSupported(key) {
+    const capability = WATCH_COLOROS_FEATURE_CAPABILITIES[key];
+    return !capability || supportsWatchPlatformCapability(capability);
+  }
+
+  function watchPlatformUnavailableMessage(capability) {
+    if (!watchPlatformCapabilityState.coloros) {
+      return "当前系统不是 ColorOS，无法使用这项功能";
+    }
+    switch (capability) {
+      case "live_window":
+        return "当前系统未提供 ColorOS 智慧服务，实况窗和游戏闪回不可用";
+      case "device_space":
+        return "当前系统未提供 ColorOS 设备空间，无法使用该功能";
+      case "clock":
+        return "当前系统未提供 ColorOS 时钟，闹钟与计时器联动不可用";
+      case "calendar":
+        return "当前系统未提供 ColorOS 日历，日历提醒联动不可用";
+      case "scope_reload":
+        return "当前系统没有可重载的 ColorOS 作用域";
+      default:
+        return "当前系统不支持这项 ColorOS 功能";
+    }
+  }
+
+  function renderWatchPlatformCapabilities() {
+    document.querySelectorAll("[data-platform-capability]").forEach((row) => {
+      const capability = row.dataset.platformCapability;
+      const supported = supportsWatchPlatformCapability(capability);
+      row.classList.toggle("platform-unavailable", !supported);
+      row.setAttribute("aria-disabled", String(!supported));
+      const title = row.querySelector(".row-title");
+      if (title) {
+        let badge = title.querySelector(".platform-capability-note");
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "platform-capability-note";
+          title.appendChild(badge);
+        }
+        badge.textContent = "仅 ColorOS 可用";
+        badge.classList.toggle("hidden", supported);
+      }
+      row.querySelectorAll("button, input, select, textarea").forEach((control) => {
+        if (!supported) {
+          control.dataset.platformBlocked = "true";
+          control.setAttribute("aria-disabled", "true");
+        } else if (control.dataset.platformBlocked === "true") {
+          delete control.dataset.platformBlocked;
+          control.removeAttribute("aria-disabled");
+        }
+      });
+    });
+    const note = $("watch-coloros-unavailable-note");
+    if (note) {
+      const colorOsCapabilities = ["live_window", "device_space", "clock", "calendar"];
+      const hasUnavailable = colorOsCapabilities.some(
+        (capability) => !supportsWatchPlatformCapability(capability),
+      );
+      note.classList.toggle("hidden", !hasUnavailable);
+      if (hasUnavailable) {
+        note.textContent = watchPlatformCapabilityState.coloros
+          ? "当前 ColorOS 未提供部分系统组件，标灰能力已停用；其余功能仍可正常使用。"
+          : "当前系统不是 ColorOS，标灰的实况窗、设备空间及系统联动已停用；健康同步、通知、提醒和保活仍可使用。";
+      }
+    }
+  }
+
+  window.__refreshWatchPlatformCapabilities = () => {
+    loadWatchPlatformCapabilities();
+    renderWatchPlatformCapabilities();
+  };
+
+  function watchCompatibilityFeatureSummary(profile) {
+    const features = [];
+    if (profile.health_summary) features.push("健康数据");
+    if (profile.declares_live_window) features.push("实况窗");
+    if (profile.declares_silent_push) features.push("静默通知");
+    if (profile.declares_ecg) features.push("心电图");
+    if (profile.declares_daytime_hrv) features.push("日间 HRV");
+    if (profile.declares_wrist_temperature) features.push("腕温");
+    return features.length
+      ? `已读取设备能力：${features.join("、")}`
+      : "已完成当前设备的能力检查";
+  }
+
+  function renderWatchCompatibilityDetails(background = readWatchBackgroundStatus()) {
+    const container = $("watch-compatibility-details");
+    if (!container) return;
+    const profile = background?.compatibility;
+    if (!profile || typeof profile !== "object") {
+      container.innerHTML = `<div class="row-sub">尚未取得兼容报告。请先连接并同步设备。</div>`;
+      return;
+    }
+    const authentication = profile.authentication_protocol_label ||
+      (profile.authentication_protocol === "hichain_lite" ? "HiChain Lite" : "HiChain");
+    const encryption = Number(profile.encryption_method) === 1 ? "AES-GCM" : "AES-CBC";
+    const rows = [
+      ["当前设备", background?.name || "华为穿戴设备"],
+      ["认证通道", authentication],
+      [
+        "连接协议",
+        `协议 v${Number(profile.protocol_version) || 0} · 设备类型 ${Number(profile.device_type) || 0}`,
+      ],
+      [
+        "会话加密",
+        `认证版本 ${Number(profile.authentication_version) || 0} · ${encryption} · 分片 ${Number(profile.fragment_size) || 0}`,
+      ],
+      ["扩展能力", profile.capabilities_summary || "设备未返回扩展能力表"],
+      ["健康服务", profile.health_summary || "设备未返回健康服务能力表"],
+    ];
+    container.innerHTML = rows.map(([label, value]) => `
+      <div class="ai-settings-row">
+        <div>
+          <div class="row-title">${escapeHtml(String(label))}</div>
+          <div class="row-sub">${escapeHtml(String(value))}</div>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  async function openWatchCompatibilityDetails() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-compatibility-dialog");
+    if (!dialog || dialog.open) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    renderWatchCompatibilityDetails();
+    dialog.showModal();
+    syncNativeBackState();
+  }
+
+  async function closeWatchCompatibilityDetails(returnToSettings = true) {
+    const dialog = $("watch-compatibility-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  function loadWatchFeaturePreferences() {
+    loadWatchPlatformCapabilities();
+    let stored = null;
+    try {
+      if (typeof window.__panelNative?.watchFeatureSettings === "function") {
+        stored = JSON.parse(window.__panelNative.watchFeatureSettings());
+      } else {
+        const raw = localStorage.getItem("watch_feature_preferences");
+        if (raw) stored = JSON.parse(raw);
+      }
+    } catch (_) {
+      stored = null;
+    }
+    watchFeaturePreferences = {
+      ...WATCH_FEATURE_DEFAULTS,
+      ...(stored && typeof stored === "object" ? stored : {}),
+    };
+    renderWatchFeaturePreferences();
+  }
+
+  function persistWatchFeaturePreference(key, enabled) {
+    if (!(key in WATCH_FEATURE_DEFAULTS)) return false;
+    watchFeaturePreferences = { ...watchFeaturePreferences, [key]: enabled };
+    try {
+      if (typeof window.__panelNative?.setWatchFeatureSetting === "function") {
+        if (window.__panelNative.setWatchFeatureSetting(key, enabled)) return true;
+      }
+      localStorage.setItem("watch_feature_preferences", JSON.stringify(watchFeaturePreferences));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let huaweiHealthControlState = {
+    phase: "idle",
+    busy: false,
+    installed: true,
+    enabled: false,
+    action: "",
+    message: "",
+    version: 0,
+  };
+  let huaweiHealthControlTimer = 0;
+
+  function readHuaweiHealthControl() {
+    try {
+      if (typeof window.__panelNative?.huaweiHealthControlState === "function") {
+        const parsed = JSON.parse(window.__panelNative.huaweiHealthControlState());
+        if (parsed && typeof parsed === "object") {
+          return {
+            phase: ["idle", "working", "success", "error"].includes(parsed.phase)
+              ? parsed.phase
+              : "idle",
+            busy: Boolean(parsed.busy),
+            installed: Boolean(parsed.installed),
+            enabled: Boolean(parsed.enabled),
+            action: String(parsed.action || ""),
+            message: String(parsed.message || ""),
+            version: Number(parsed.version) || 0,
+          };
+        }
+      }
+    } catch (_) {}
+    return {
+      ...huaweiHealthControlState,
+      phase: "idle",
+      busy: false,
+      installed: true,
+      enabled: false,
+      action: "",
+      message: "无法读取华为运动健康状态",
+    };
+  }
+
+  function renderHuaweiHealthControl() {
+    const status = $("huawei-health-control-status");
+    const button = $("huawei-health-control-toggle");
+    if (!status || !button) return;
+    const state = huaweiHealthControlState;
+    if (!state.installed) {
+      status.textContent = "当前手机用户下未安装";
+      button.textContent = "不可用";
+      button.disabled = true;
+      button.setAttribute("aria-label", "华为运动健康未安装");
+      return;
+    }
+    if (state.busy) {
+      status.textContent = state.message || "正在切换应用状态…";
+      button.textContent = state.action === "enable" ? "恢复中…" : "停用中…";
+      button.disabled = true;
+      button.setAttribute("aria-label", status.textContent);
+      return;
+    }
+    status.textContent = state.message || (
+      state.enabled
+        ? "当前已启用，可停用以释放蓝牙连接"
+        : "当前已停用，可恢复后扫码或使用原应用"
+    );
+    button.textContent = state.enabled ? "停用" : "恢复";
+    button.disabled = false;
+    button.setAttribute(
+      "aria-label",
+      state.enabled ? "一键停用华为运动健康" : "一键恢复华为运动健康",
+    );
+  }
+
+  function refreshHuaweiHealthControl(reportResult = false) {
+    clearTimeout(huaweiHealthControlTimer);
+    huaweiHealthControlState = readHuaweiHealthControl();
+    renderHuaweiHealthControl();
+    if (huaweiHealthControlState.busy) {
+      huaweiHealthControlTimer = setTimeout(
+        () => refreshHuaweiHealthControl(true),
+        300,
+      );
+      return;
+    }
+    if (reportResult && ["success", "error"].includes(huaweiHealthControlState.phase)) {
+      showToast(huaweiHealthControlState.message);
+    }
+  }
+
+  function toggleHuaweiHealthControl() {
+    if (huaweiHealthControlState.busy) return;
+    if (typeof window.__panelNative?.setHuaweiHealthEnabled !== "function") {
+      showToast("当前版本无法切换华为运动健康状态");
+      return;
+    }
+    const enable = !huaweiHealthControlState.enabled;
+    const accepted = window.__panelNative.setHuaweiHealthEnabled(enable) === true;
+    if (!accepted) {
+      showToast("无法切换华为运动健康状态，请稍后重试");
+      refreshHuaweiHealthControl(false);
+      return;
+    }
+    huaweiHealthControlState = {
+      ...huaweiHealthControlState,
+      phase: "working",
+      busy: true,
+      action: enable ? "enable" : "disable",
+      message: enable ? "正在恢复华为运动健康…" : "正在停用华为运动健康…",
+    };
+    renderHuaweiHealthControl();
+    refreshHuaweiHealthControl(true);
+  }
+
+  let watchKeepAliveState = {
+    phase: "ready",
+    message: "申请后加入系统电池优化白名单，并保持后台同步服务运行",
+    action_label: "申请保活",
+    actionable: true,
+  };
+
+  function readWatchKeepAliveState() {
+    try {
+      if (typeof window.__panelNative?.watchKeepAliveState === "function") {
+        const parsed = JSON.parse(window.__panelNative.watchKeepAliveState());
+        if (parsed && typeof parsed === "object") {
+          return {
+            phase: String(parsed.phase || "ready"),
+            message: String(parsed.message || ""),
+            action_label: String(parsed.action_label || "申请保活"),
+            actionable: parsed.actionable === true,
+          };
+        }
+      }
+    } catch (_) {}
+    return { ...watchKeepAliveState };
+  }
+
+  function renderWatchKeepAlive() {
+    const status = $("watch-keep-alive-status");
+    const button = $("watch-keep-alive-request");
+    if (!status || !button) return;
+    status.textContent = watchKeepAliveState.message;
+    button.textContent = watchKeepAliveState.action_label;
+    button.disabled = !watchKeepAliveState.actionable;
+  }
+
+  function refreshWatchKeepAlive() {
+    watchKeepAliveState = readWatchKeepAliveState();
+    renderWatchKeepAlive();
+  }
+
+  function requestWatchKeepAlive() {
+    if (!watchKeepAliveState.actionable) return;
+    if (typeof window.__panelNative?.requestWatchKeepAlive !== "function") {
+      showToast("当前版本无法申请同步保活");
+      return;
+    }
+    if (window.__panelNative.requestWatchKeepAlive() !== true) {
+      showToast("无法启动同步保活，请稍后重试");
+      refreshWatchKeepAlive();
+      return;
+    }
+    watchKeepAliveState = {
+      phase: "requesting",
+      message: "正在打开系统授权…",
+      action_label: "等待确认",
+      actionable: false,
+    };
+    renderWatchKeepAlive();
+    setTimeout(refreshWatchKeepAlive, 500);
+  }
+
+  window.__refreshWatchKeepAlive = refreshWatchKeepAlive;
+
+  async function showWatchKeepAliveGuide() {
+    const guide = $("watch-keepalive-guide-dialog");
+    if (!guide) return;
+    const settings = $("watch-feature-settings-dialog");
+    if (settings?.open) await closeAnimatedDialog(settings);
+    if (!guide.open) {
+      guide.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchKeepAliveGuide(returnToSettings = true) {
+    const guide = $("watch-keepalive-guide-dialog");
+    if (guide?.open) await closeAnimatedDialog(guide);
+    syncNativeBackState();
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  async function reopenWatchKeepAliveApplicationSettings() {
+    const guide = $("watch-keepalive-guide-dialog");
+    if (guide?.open) await closeAnimatedDialog(guide);
+    window.__panelNative?.openWatchKeepAliveApplicationSettings?.();
+  }
+
+  window.__showWatchKeepAliveGuide = showWatchKeepAliveGuide;
+
+  let watchDiagnosticSummary = {
+    count: 0,
+    size_bytes: 0,
+    max_bytes: 2 * 1024 * 1024,
+    retention_days: 7,
+  };
+
+  function readWatchDiagnosticSummary() {
+    try {
+      if (typeof window.__panelNative?.watchDiagnosticSummary === "function") {
+        const parsed = JSON.parse(window.__panelNative.watchDiagnosticSummary());
+        if (parsed && typeof parsed === "object") {
+          return {
+            count: Math.max(0, Number(parsed.count) || 0),
+            size_bytes: Math.max(0, Number(parsed.size_bytes) || 0),
+            max_bytes: Math.max(1, Number(parsed.max_bytes) || 2 * 1024 * 1024),
+            retention_days: Math.max(1, Number(parsed.retention_days) || 7),
+          };
+        }
+      }
+    } catch (_) {}
+    return { ...watchDiagnosticSummary };
+  }
+
+  function watchDiagnosticSizeLabel(bytes) {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (bytes <= 0) return "0 KB";
+    return `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`;
+  }
+
+  function renderWatchDiagnosticSummary() {
+    const status = $("watch-diagnostic-status");
+    const button = $("watch-diagnostic-export");
+    if (!status || !button) return;
+    const summary = watchDiagnosticSummary;
+    const retention = `${summary.retention_days} 天`;
+    const maxSize = `${Math.round(summary.max_bytes / (1024 * 1024))} MB`;
+    status.textContent = summary.count > 0
+      ? `已脱敏 · 最近 ${summary.count} 条，约 ${watchDiagnosticSizeLabel(summary.size_bytes)}；保留 ${retention}，最多 ${maxSize}`
+      : `已脱敏 · 暂无记录；保留 ${retention}，最多 ${maxSize}`;
+    button.disabled = false;
+  }
+
+  function refreshWatchDiagnosticSummary() {
+    watchDiagnosticSummary = readWatchDiagnosticSummary();
+    renderWatchDiagnosticSummary();
+  }
+
+  function exportWatchDiagnostics() {
+    if (typeof window.__panelNative?.exportWatchDiagnostics !== "function") {
+      showToast("当前版本无法导出诊断日志");
+      return;
+    }
+    window.__panelNative.exportWatchDiagnostics();
+  }
+
+  let lsposedScopeReloadState = {
+    busy: false,
+    phase: "idle",
+    message: "勾选或取消作用域后，可在这里让已运行的系统应用重新加载",
+    version: 0,
+  };
+  let lsposedScopeReloadTimer = 0;
+
+  function readLsposedScopeReloadState() {
+    try {
+      const parsed = JSON.parse(window.__panelNative?.lsposedScopeReloadState?.() || "{}");
+      return {
+        busy: Boolean(parsed.busy),
+        phase: ["idle", "working", "success", "error"].includes(parsed.phase)
+          ? parsed.phase
+          : "idle",
+        message: String(parsed.message || ""),
+        version: Number(parsed.version) || 0,
+      };
+    } catch (_) {
+      return { ...lsposedScopeReloadState, busy: false };
+    }
+  }
+
+  function renderLsposedScopeReload() {
+    const status = $("lsposed-scope-reload-status");
+    const button = $("lsposed-scope-reload");
+    if (!status || !button) return;
+    status.textContent = lsposedScopeReloadState.message ||
+      "勾选或取消作用域后，可在这里让已运行的系统应用重新加载";
+    button.disabled = Boolean(lsposedScopeReloadState.busy);
+    button.textContent = lsposedScopeReloadState.busy ? "重载中…" : "一键重载";
+  }
+
+  function refreshLsposedScopeReload(reportResult = false) {
+    clearTimeout(lsposedScopeReloadTimer);
+    lsposedScopeReloadState = readLsposedScopeReloadState();
+    renderLsposedScopeReload();
+    if (lsposedScopeReloadState.busy) {
+      lsposedScopeReloadTimer = setTimeout(
+        () => refreshLsposedScopeReload(true),
+        250,
+      );
+      return;
+    }
+    if (reportResult && ["success", "error"].includes(lsposedScopeReloadState.phase)) {
+      showToast(lsposedScopeReloadState.message);
+    }
+  }
+
+  function reloadLsposedScopes() {
+    if (lsposedScopeReloadState.busy) return;
+    if (typeof window.__panelNative?.reloadLsposedScopes !== "function") {
+      showToast("当前版本无法重载 LSPosed 作用域");
+      return;
+    }
+    if (window.__panelNative.reloadLsposedScopes() !== true) {
+      refreshLsposedScopeReload(false);
+      return;
+    }
+    lsposedScopeReloadState = {
+      ...lsposedScopeReloadState,
+      busy: true,
+      phase: "working",
+      message: "正在查找运行中的作用域进程…",
+    };
+    renderLsposedScopeReload();
+    refreshLsposedScopeReload(true);
+  }
+
+  function refreshWatchDeviceSpaceImage() {
+    if (!$("watch-feature-settings-dialog")?.open) return;
+    const preview = $("watch-device-image-preview");
+    const state = $("watch-device-image-state");
+    const reset = $("watch-device-image-reset");
+    let custom = false;
+    let catalog = false;
+    let source = "";
+    try {
+      custom = window.__panelNative?.watchDeviceSpaceImageIsCustom?.() === true;
+      catalog = !custom &&
+        window.__panelNative?.watchDeviceSpaceImageIsCatalog?.() === true;
+      source = window.__panelNative?.watchDeviceSpaceImagePreview?.() || "";
+    } catch (_) {}
+    if (preview) {
+      preview.src = source || "/watch_device_icon.webp";
+      preview.hidden = false;
+    }
+    if (state) {
+      state.textContent = custom
+        ? "当前使用这台设备的自定义图片；切换其他设备时会显示各自保存的图片"
+        : catalog
+          ? "已从本机华为运动健康的设备资料缓存取得该型号的产品图，并保存在本应用；停用或卸载华为运动健康后仍可使用"
+          : "暂未取得该型号的产品图，当前显示通用示意图；可选择这台设备的真实图片";
+    }
+    if (reset) {
+      const platformSupported = supportsWatchPlatformCapability("device_space");
+      reset.disabled = !custom || !platformSupported;
+      reset.setAttribute(
+        "aria-disabled",
+        String(!custom || !platformSupported),
+      );
+    }
+  }
+
+  window.__refreshWatchDeviceSpaceImage = refreshWatchDeviceSpaceImage;
+
+  function pickWatchDeviceSpaceImage() {
+    if (typeof window.__panelNative?.pickWatchDeviceImage !== "function") {
+      showToast("当前版本无法选择设备空间图片");
+      return;
+    }
+    window.__panelNative.pickWatchDeviceImage();
+  }
+
+  function resetWatchDeviceSpaceImage() {
+    if (typeof window.__panelNative?.resetWatchDeviceImage !== "function") {
+      showToast("当前版本无法恢复默认图片");
+      return;
+    }
+    if (window.__panelNative.resetWatchDeviceImage() !== true) {
+      showToast("恢复默认图片失败，请稍后重试");
+      return;
+    }
+    refreshWatchDeviceSpaceImage();
+    showToast("已恢复此设备的默认图片");
+  }
+
+  function renderWatchFeaturePreferences() {
+    renderWatchPlatformCapabilities();
+    document.querySelectorAll("[data-watch-feature]").forEach((button) => {
+      const enabled = Boolean(watchFeaturePreferences[button.dataset.watchFeature]);
+      button.setAttribute("aria-checked", String(enabled));
+    });
+    const status = $("watch-feature-sync-status");
+    if (!status) return;
+    const background = readWatchBackgroundStatus();
+    const summary = $("watch-feature-summary");
+    if (summary) {
+      summary.textContent = background?.name
+        ? `${background.name} · 设备同步与手机联动`
+        : "设备同步、通知、提醒与 ColorOS 联动";
+    }
+    const compatibility = $("watch-device-compatibility");
+    const compatibilityButton = $("watch-compatibility-open");
+    const profile = background?.compatibility;
+    const hasProfile = Boolean(profile && typeof profile === "object");
+    if (compatibility) {
+      compatibility.textContent = hasProfile
+        ? watchCompatibilityFeatureSummary(profile)
+        : "连接后会读取设备实际支持的功能，不支持的联动会自动跳过。";
+    }
+    if (compatibilityButton) {
+      compatibilityButton.classList.toggle("hidden", !hasProfile);
+      compatibilityButton.disabled = !hasProfile;
+    }
+    refreshHuaweiHealthControl(false);
+    refreshWatchKeepAlive();
+    refreshWatchDiagnosticSummary();
+    refreshLsposedScopeReload(false);
+    const notificationStatus = $("watch-notification-status");
+    if (notificationStatus) {
+      notificationStatus.textContent = watchFeaturePreferences.notification_bridge
+        ? (background?.notification_access
+          ? "通知镜像已开启，可在系统通知使用权中管理本应用的访问权限"
+          : "还需要在系统通知使用权中允许 Health Panel")
+        : "把本应用允许发送的应用通知发送到设备";
+    }
+    renderWatchNotificationAppsSummary();
+    renderWatchNotificationReminderModeSummary();
+    renderWatchNotificationManagementSummary();
+    renderWatchBatteryAlertsSummary();
+    renderWatchGameFlashbackSummary();
+    renderWatchWifiSummary();
+    renderWatchSleepLinkSummary();
+    refreshWatchDeviceSpaceImage();
+    if (!localSyncState.independent) {
+      status.textContent = "请先在「健康数据来源」中选择互联模式";
+    } else if (localSyncState.busy) {
+      status.textContent = localSyncState.short_label || "正在同步设备健康数据";
+    } else if (background?.enabled) {
+      status.textContent = deviceTerminology(background.status_text) ||
+        (background.background_running ? "后台同步运行中" : "等待后台同步服务启动");
+    } else if (background?.name) {
+      const battery = background.last_battery >= 0 ? ` · 电量 ${background.last_battery}%` : "";
+      status.textContent = `${background.name}${battery} · 上次同步 ${background.last_success ? "成功" : "待重试"}`;
+    } else {
+      status.textContent = "使用现有系统配对，把健康记录保存到本应用";
+    }
+  }
+
+  async function closeWatchFeatureSettings() {
+    const dialog = $("watch-feature-settings-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+  }
+
+  let watchNotificationPromptContinuation = null;
+  const NOTIFICATION_PERMISSION_COPY = Object.freeze({
+    watch: {
+      title: "允许发送设备通知",
+      subtitle: "华为穿戴设备互联",
+      rowTitle: "手机通知权限",
+      rowDesc: "用于显示后台同步状态，以及设备闹钟、计时器、日程和电量提醒的手机侧通知",
+      note: "这里只允许本应用发送通知，不会读取你的通知内容。把其他应用的通知镜像到设备，还需要另外开启「通知使用权」并选择来源应用。",
+    },
+    web: {
+      title: "允许发送网页服务通知",
+      subtitle: "本地网页服务",
+      rowTitle: "后台服务通知",
+      rowDesc: "用于显示本地网页服务的运行状态和停止入口",
+      note: "这里只允许本应用发送通知，不会读取你的通知内容。你也可以稍后在系统设置中修改。",
+    },
+    mcp: {
+      title: "允许发送 MCP 服务通知",
+      subtitle: "本地 MCP 服务",
+      rowTitle: "后台服务通知",
+      rowDesc: "用于显示本地 MCP 服务的运行状态和停止入口",
+      note: "这里只允许本应用发送通知，不会读取你的通知内容。你也可以稍后在系统设置中修改。",
+    },
+  });
+
+  function watchNotificationPermissionGranted() {
+    try {
+      if (typeof window.__panelNative?.watchNotificationPermissionGranted === "function") {
+        return window.__panelNative.watchNotificationPermissionGranted() === true;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function finishWatchFeatureSettingsOpen() {
+    const dialog = $("watch-feature-settings-dialog");
+    if (!dialog || dialog.open) return;
+    try {
+      window.__panelNative?.requestWatchFeaturePermissions?.();
+    } catch (_) {}
+    dialog.showModal();
+    syncNativeBackState();
+    setTimeout(() => {
+      try {
+        window.__panelNative?.refreshWatchDeviceImageFromCatalog?.();
+      } catch (_) {}
+    }, 0);
+    setTimeout(renderWatchFeaturePreferences, 500);
+  }
+
+  function showWatchNotificationPermissionPrompt(continuation = null, context = "watch") {
+    if (watchNotificationPermissionGranted()) {
+      if (typeof continuation === "function") continuation();
+      return;
+    }
+    watchNotificationPromptContinuation =
+      typeof continuation === "function" ? continuation : null;
+    const dialog = $("watch-notification-permission-dialog");
+    if (!dialog) {
+      const next = watchNotificationPromptContinuation;
+      watchNotificationPromptContinuation = null;
+      if (next) next();
+      return;
+    }
+    const copy = NOTIFICATION_PERMISSION_COPY[context] || NOTIFICATION_PERMISSION_COPY.watch;
+    const text = (id, value) => {
+      const node = $(id);
+      if (node) node.textContent = value;
+    };
+    text("watch-notification-permission-title", copy.title);
+    text("watch-notification-permission-subtitle", copy.subtitle);
+    text("watch-notification-permission-row-title", copy.rowTitle);
+    text("watch-notification-permission-row-desc", copy.rowDesc);
+    text("watch-notification-permission-note", copy.note);
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function finishWatchNotificationPermissionPrompt() {
+    const dialog = $("watch-notification-permission-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    syncNativeBackState();
+    const next = watchNotificationPromptContinuation;
+    watchNotificationPromptContinuation = null;
+    if (next) next();
+  }
+
+  async function continueWatchNotificationPermission() {
+    if (typeof window.__panelNative?.requestWatchNotificationPermission !== "function") {
+      await finishWatchNotificationPermissionPrompt();
+      return;
+    }
+    const dialog = $("watch-notification-permission-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    try {
+      window.__panelNative.requestWatchNotificationPermission();
+    } catch (_) {
+      await finishWatchNotificationPermissionPrompt();
+    }
+  }
+
+  window.__openWatchNotificationPermissionPrompt = () =>
+    showWatchNotificationPermissionPrompt(null, "watch");
+  window.__openAppNotificationPermissionPrompt = (context) =>
+    showWatchNotificationPermissionPrompt(null, context);
+  window.__onWatchNotificationPermissionResult = async () => {
+    await finishWatchNotificationPermissionPrompt();
+  };
+
+  function openWatchFeatureSettings() {
+    const dialog = $("watch-feature-settings-dialog");
+    if (!dialog) return;
+    loadWatchFeaturePreferences();
+    if (!dialog.open) {
+      showWatchNotificationPermissionPrompt(finishWatchFeatureSettingsOpen);
+    }
+  }
+
+  const WATCH_GAME_FLASHBACK_DEFAULTS = Object.freeze({
+    enabled: false,
+    lead_seconds: 5,
+  });
+
+  let watchGameFlashbackState = { ...WATCH_GAME_FLASHBACK_DEFAULTS };
+
+  function normalizeWatchGameFlashback(parsed) {
+    const lead = Number(parsed?.lead_seconds);
+    return {
+      enabled: Boolean(parsed?.enabled),
+      lead_seconds: Number.isFinite(lead)
+        ? Math.max(0, Math.min(300, Math.round(lead)))
+        : 5,
+    };
+  }
+
+  function readWatchGameFlashback() {
+    try {
+      let raw = null;
+      if (typeof window.__panelNative?.watchGameFlashbackSettings === "function") {
+        raw = window.__panelNative.watchGameFlashbackSettings();
+      } else {
+        raw = localStorage.getItem("watch_game_flashback");
+      }
+      return normalizeWatchGameFlashback(raw ? JSON.parse(raw) : null);
+    } catch (_) {
+      return { ...WATCH_GAME_FLASHBACK_DEFAULTS };
+    }
+  }
+
+  function persistWatchGameFlashbackLead() {
+    const seconds = Math.max(
+      0,
+      Math.min(300, Math.round(Number(watchGameFlashbackState.lead_seconds) || 0)),
+    );
+    watchGameFlashbackState.lead_seconds = seconds;
+    try {
+      if (typeof window.__panelNative?.setWatchGameFlashbackLeadSeconds === "function") {
+        return window.__panelNative.setWatchGameFlashbackLeadSeconds(seconds) === true;
+      }
+      localStorage.setItem("watch_game_flashback", JSON.stringify(watchGameFlashbackState));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderWatchGameFlashbackSummary(useCurrentState = false) {
+    const status = $("watch-game-flashback-status");
+    if (!status) return;
+    const view = useCurrentState ? watchGameFlashbackState : readWatchGameFlashback();
+    const timing = view.lead_seconds === 0
+      ? "倒计时结束时提醒"
+      : `倒计时提前 ${view.lead_seconds} 秒提醒`;
+    status.textContent = `${timing} · ${view.enabled ? "已开启" : "已关闭"}`;
+  }
+
+  function renderWatchGameFlashbackDialog() {
+    const state = watchGameFlashbackState;
+    const toggle = document.querySelector("[data-watch-game-flashback-enabled]");
+    if (toggle) toggle.setAttribute("aria-checked", String(Boolean(state.enabled)));
+    const slider = $("watch-game-flashback-lead");
+    const output = $("watch-game-flashback-lead-value");
+    if (slider) {
+      slider.value = String(state.lead_seconds);
+      slider.disabled = !state.enabled;
+    }
+    if (output) output.textContent = `${state.lead_seconds} 秒`;
+    renderWatchGameFlashbackSummary(true);
+  }
+
+  function updateWatchGameFlashback(changes, persist = true) {
+    watchGameFlashbackState = normalizeWatchGameFlashback({
+      ...watchGameFlashbackState,
+      ...changes,
+    });
+    if (persist && !persistWatchGameFlashbackLead()) {
+      watchGameFlashbackState = readWatchGameFlashback();
+      showToast("游戏闪回设置未能保存");
+    }
+    renderWatchGameFlashbackDialog();
+  }
+
+  async function openWatchGameFlashback() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-game-flashback-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchGameFlashbackState = readWatchGameFlashback();
+    renderWatchGameFlashbackDialog();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchGameFlashback(returnToSettings = true) {
+    const dialog = $("watch-game-flashback-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  const WATCH_WIFI_DEFAULTS = Object.freeze({
+    enabled: false,
+    scanning: false,
+    phase: "idle",
+    message: "尚未读取手机保存的 Wi-Fi 网络",
+    networks: [],
+    queue: {
+      pending: 0,
+      status: "idle",
+      message: "",
+      success_count: 0,
+      failure_count: 0,
+    },
+  });
+
+  let watchWifiState = {
+    ...WATCH_WIFI_DEFAULTS,
+    networks: [],
+    queue: { ...WATCH_WIFI_DEFAULTS.queue },
+  };
+  let watchWifiSelected = new Set();
+  let watchWifiPollTimer = null;
+
+  function normalizeWatchWifi(parsed) {
+    const networks = Array.isArray(parsed?.networks)
+      ? parsed.networks
+          .filter((item) => item && typeof item.id === "string")
+          .map((item) => ({
+            id: item.id,
+            ssid: String(item.ssid || ""),
+            security: String(item.security || "未知安全类型"),
+            hidden: Boolean(item.hidden),
+            supported: Boolean(item.supported),
+            last_connected_ms: Number(item.last_connected_ms) || 0,
+          }))
+      : [];
+    const queue = parsed?.queue && typeof parsed.queue === "object"
+      ? {
+          pending: Math.max(0, Number(parsed.queue.pending) || 0),
+          status: String(parsed.queue.status || "idle"),
+          message: String(parsed.queue.message || ""),
+          success_count: Math.max(0, Number(parsed.queue.success_count) || 0),
+          failure_count: Math.max(0, Number(parsed.queue.failure_count) || 0),
+        }
+      : { ...WATCH_WIFI_DEFAULTS.queue };
+    return {
+      enabled: Boolean(parsed?.enabled),
+      scanning: Boolean(parsed?.scanning),
+      phase: String(parsed?.phase || "idle"),
+      message: String(parsed?.message || WATCH_WIFI_DEFAULTS.message),
+      networks,
+      queue,
+    };
+  }
+
+  function readWatchWifiState() {
+    try {
+      if (typeof window.__panelNative?.watchWifiState === "function") {
+        return normalizeWatchWifi(JSON.parse(window.__panelNative.watchWifiState()));
+      }
+    } catch (_) {}
+    return normalizeWatchWifi(null);
+  }
+
+  function renderWatchWifiSummary(useCurrentState = false) {
+    const status = $("watch-wifi-status");
+    if (!status) return;
+    const view = useCurrentState ? watchWifiState : readWatchWifiState();
+    const pending = view.queue.pending;
+    if (pending > 0) {
+      status.textContent = `待发送 ${pending} 个 Wi-Fi 网络${view.enabled ? " · 自动同步已开启" : ""}`;
+    } else if (view.enabled) {
+      status.textContent = "连接新 Wi-Fi 时自动同步 · 已开启";
+    } else {
+      status.textContent = "连接新 Wi-Fi 时自动同步 · 已关闭";
+    }
+  }
+
+  function renderWatchWifiDialog() {
+    const state = watchWifiState;
+    const toggle = document.querySelector("[data-watch-wifi-enabled]");
+    if (toggle) toggle.setAttribute("aria-checked", String(Boolean(state.enabled)));
+    const nativeAvailable =
+      typeof window.__panelNative?.beginWatchWifiScan === "function";
+    const scan = $("watch-wifi-scan");
+    if (scan) {
+      scan.disabled = !nativeAvailable || state.scanning;
+      scan.textContent = state.scanning ? "读取中…" : "读取";
+    }
+    const status = $("watch-wifi-scan-status");
+    if (status) {
+      status.textContent = [state.message, state.queue.message]
+        .filter(Boolean)
+        .join("；") || WATCH_WIFI_DEFAULTS.message;
+    }
+
+    const availableIds = new Set(state.networks.map((network) => network.id));
+    watchWifiSelected = new Set(
+      [...watchWifiSelected].filter((id) => availableIds.has(id)),
+    );
+    const list = $("watch-wifi-network-list");
+    if (list) {
+      list.replaceChildren();
+      if (state.networks.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "row-sub";
+        empty.textContent = state.scanning
+          ? "正在读取系统 Wi-Fi 配置…"
+          : "未读取到网络。点击「读取」后选择需要发送的网络。";
+        list.appendChild(empty);
+      } else {
+        for (const network of state.networks) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "glass-select-option";
+          button.setAttribute("role", "checkbox");
+          const selected = watchWifiSelected.has(network.id);
+          button.setAttribute("aria-checked", String(selected));
+          button.disabled = !network.supported || state.queue.status === "sending";
+          button.dataset.watchWifiNetwork = network.id;
+          const copy = document.createElement("span");
+          const title = document.createElement("span");
+          title.className = "glass-select-opt-main";
+          title.textContent = network.ssid;
+          const meta = document.createElement("span");
+          meta.className = "glass-select-opt-meta";
+          const details = [network.security];
+          if (network.hidden) details.push("隐藏网络");
+          if (!network.supported) details.push("当前协议不支持");
+          meta.textContent = details.join(" · ");
+          copy.append(title, meta);
+          const check = document.createElement("span");
+          check.className = "glass-select-check";
+          check.setAttribute("aria-hidden", "true");
+          check.textContent = "✓";
+          check.hidden = !selected;
+          button.append(copy, check);
+          list.appendChild(button);
+        }
+      }
+    }
+    const syncSelected = $("watch-wifi-sync-selected");
+    if (syncSelected) {
+      syncSelected.disabled =
+        watchWifiSelected.size === 0 ||
+        typeof window.__panelNative?.syncWatchWifiNetworks !== "function" ||
+        state.queue.status === "sending";
+      syncSelected.textContent = watchWifiSelected.size > 0
+        ? `同步所选（${watchWifiSelected.size}）`
+        : "同步所选";
+    }
+    const clearQueue = $("watch-wifi-clear-queue");
+    if (clearQueue) clearQueue.disabled = state.queue.pending === 0;
+    renderWatchWifiSummary(true);
+  }
+
+  function refreshWatchWifiState() {
+    watchWifiState = readWatchWifiState();
+    renderWatchWifiDialog();
+    scheduleWatchWifiPolling();
+  }
+
+  function stopWatchWifiPolling() {
+    if (watchWifiPollTimer !== null) {
+      clearTimeout(watchWifiPollTimer);
+      watchWifiPollTimer = null;
+    }
+  }
+
+  function scheduleWatchWifiPolling() {
+    stopWatchWifiPolling();
+    const active = watchWifiState.scanning ||
+      watchWifiState.queue.pending > 0 ||
+      watchWifiState.queue.status === "sending";
+    if (!active || !$("watch-wifi-dialog")?.open) return;
+    watchWifiPollTimer = setTimeout(() => {
+      watchWifiPollTimer = null;
+      if (!$("watch-wifi-dialog")?.open) return;
+      refreshWatchWifiState();
+    }, 600);
+  }
+
+  async function openWatchWifi() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-wifi-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchWifiSelected = new Set();
+    refreshWatchWifiState();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+    scheduleWatchWifiPolling();
+  }
+
+  async function closeWatchWifi(returnToSettings = true) {
+    stopWatchWifiPolling();
+    if (typeof window.__panelNative?.clearWatchWifiCatalog === "function") {
+      window.__panelNative.clearWatchWifiCatalog();
+    }
+    watchWifiSelected = new Set();
+    const dialog = $("watch-wifi-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    watchWifiState = readWatchWifiState();
+    renderWatchWifiSummary(true);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  const WATCH_SLEEP_LINK_DEFAULTS = Object.freeze({
+    fall_asleep_enable_dnd: false,
+    wake_up_exit_dnd: false,
+    fall_asleep_pause_media: false,
+    fall_asleep_stop_video: false,
+    custom_video_packages: [],
+    policy_access: false,
+    media_access: false,
+    device_support: "unknown",
+    last_event: "",
+    last_event_ms: 0,
+  });
+
+  let watchSleepLinkState = {
+    ...WATCH_SLEEP_LINK_DEFAULTS,
+    custom_video_packages: [],
+  };
+
+  function normalizeWatchSleepLink(parsed) {
+    const packages = Array.isArray(parsed?.custom_video_packages)
+      ? parsed.custom_video_packages
+          .map((item) => String(item || "").trim().toLowerCase())
+          .filter(Boolean)
+      : [];
+    const deviceSupport = ["supported", "unsupported", "unknown"].includes(
+      parsed?.device_support,
+    ) ? parsed.device_support : "unknown";
+    return {
+      fall_asleep_enable_dnd: Boolean(parsed?.fall_asleep_enable_dnd),
+      wake_up_exit_dnd: Boolean(parsed?.wake_up_exit_dnd),
+      fall_asleep_pause_media: Boolean(parsed?.fall_asleep_pause_media),
+      fall_asleep_stop_video: Boolean(parsed?.fall_asleep_stop_video),
+      custom_video_packages: packages,
+      policy_access: Boolean(parsed?.policy_access),
+      media_access: Boolean(parsed?.media_access),
+      device_support: deviceSupport,
+      last_event: String(parsed?.last_event || ""),
+      last_event_ms: Number(parsed?.last_event_ms) || 0,
+    };
+  }
+
+  function readWatchSleepLink() {
+    try {
+      if (typeof window.__panelNative?.watchSleepLinkSettings === "function") {
+        return normalizeWatchSleepLink(
+          JSON.parse(window.__panelNative.watchSleepLinkSettings()),
+        );
+      }
+    } catch (_) {}
+    return normalizeWatchSleepLink(null);
+  }
+
+  function persistWatchSleepLink() {
+    const payload = JSON.stringify({
+      fall_asleep_enable_dnd: watchSleepLinkState.fall_asleep_enable_dnd,
+      wake_up_exit_dnd: watchSleepLinkState.wake_up_exit_dnd,
+      fall_asleep_pause_media: watchSleepLinkState.fall_asleep_pause_media,
+      fall_asleep_stop_video: watchSleepLinkState.fall_asleep_stop_video,
+      custom_video_packages: watchSleepLinkState.custom_video_packages,
+    });
+    try {
+      if (typeof window.__panelNative?.setWatchSleepLinkSettings === "function") {
+        return window.__panelNative.setWatchSleepLinkSettings(payload) === true;
+      }
+      localStorage.setItem("watch_sleep_link", payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let watchSleepVideoCatalog = { builtIn: [], apps: [] };
+
+  function readWatchSleepVideoCatalog() {
+    try {
+      const raw = typeof window.__panelNative?.watchSleepVideoApps === "function"
+        ? window.__panelNative.watchSleepVideoApps()
+        : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (!parsed || typeof parsed !== "object") return { builtIn: [], apps: [] };
+      return {
+        builtIn: Array.isArray(parsed.built_in)
+          ? parsed.built_in
+              .filter((item) => item && typeof item.package === "string")
+              .map((item) => ({
+                package: item.package,
+                label: typeof item.label === "string" && item.label ? item.label : item.package,
+                installed: Boolean(item.installed),
+              }))
+          : [],
+        apps: Array.isArray(parsed.apps)
+          ? parsed.apps
+              .filter((item) => item && typeof item.package === "string")
+              .map((item) => ({
+                package: item.package,
+                label: typeof item.label === "string" && item.label ? item.label : item.package,
+                system: Boolean(item.system),
+              }))
+          : [],
+      };
+    } catch (_) {
+      return { builtIn: [], apps: [] };
+    }
+  }
+
+  function renderWatchSleepBuiltInApps() {
+    const box = $("watch-sleep-builtin-apps");
+    if (!box) return;
+    box.replaceChildren();
+    if (!watchSleepVideoCatalog.builtIn.length) {
+      const empty = document.createElement("span");
+      empty.className = "row-sub";
+      empty.textContent = "正在读取内置应用列表";
+      box.append(empty);
+      return;
+    }
+    for (const item of watchSleepVideoCatalog.builtIn) {
+      const chip = document.createElement("span");
+      chip.className = "watch-sleep-builtin-chip";
+      chip.dataset.installed = String(item.installed);
+      chip.textContent = item.installed ? item.label : `${item.label} · 未安装`;
+      chip.title = item.installed
+        ? `${item.label} 已安装，无需额外选择`
+        : `${item.label} 当前未安装；安装后会自动识别`;
+      box.append(chip);
+    }
+  }
+
+  function customSleepVideoPackages() {
+    const builtIn = new Set(watchSleepVideoCatalog.builtIn.map((item) => item.package));
+    return watchSleepLinkState.custom_video_packages.filter((item) => !builtIn.has(item));
+  }
+
+  function renderWatchSleepCustomAppsSummary() {
+    const status = $("watch-sleep-custom-apps-status");
+    if (!status) return;
+    const packages = customSleepVideoPackages();
+    if (!packages.length) {
+      status.textContent = "尚未额外选择应用";
+      return;
+    }
+    const labels = packages.map((packageName) =>
+      watchSleepVideoCatalog.apps.find((item) => item.package === packageName)?.label ||
+      "已选应用");
+    const visible = labels.slice(0, 3).join("、");
+    status.textContent = `已额外选择 ${packages.length} 个：${visible}${labels.length > 3 ? " 等" : ""}`;
+  }
+
+  function renderWatchSleepLinkSummary(useCurrentState = false) {
+    const status = $("watch-sleep-link-status");
+    if (!status) return;
+    const view = useCurrentState ? watchSleepLinkState : readWatchSleepLink();
+    const enabled = [
+      view.fall_asleep_enable_dnd,
+      view.wake_up_exit_dnd,
+      view.fall_asleep_pause_media,
+      view.fall_asleep_stop_video,
+    ].filter(Boolean).length;
+    if (enabled === 0) {
+      status.textContent = "设备实时入睡与醒来状态 · 全部关闭";
+      return;
+    }
+    const support = view.device_support === "supported"
+      ? "设备已声明能力"
+      : view.device_support === "unsupported"
+        ? "当前设备未声明能力"
+        : "等待连接探测";
+    status.textContent = `已开启 ${enabled} 项 · ${support}`;
+  }
+
+  function renderWatchSleepLinkDialog() {
+    const state = watchSleepLinkState;
+    document.querySelectorAll("[data-watch-sleep-switch]").forEach((button) => {
+      button.setAttribute(
+        "aria-checked",
+        String(Boolean(state[button.dataset.watchSleepSwitch])),
+      );
+    });
+    const compatibility = $("watch-sleep-link-compatibility");
+    if (compatibility) {
+      compatibility.textContent = state.device_support === "supported"
+        ? "当前设备支持实时睡眠状态，连接后会监听入睡与醒来事件。"
+        : state.device_support === "unsupported"
+          ? "当前设备不支持实时睡眠状态；开关会保留，但不会启动监听。"
+          : "尚未读取当前设备的实时睡眠状态能力；连接并同步后会检查。";
+    }
+    const policy = $("watch-sleep-policy-status");
+    if (policy) {
+      policy.textContent = state.policy_access
+        ? "已授权，可直接开启或关闭系统免打扰"
+        : "尚未授予；仅开启免打扰联动时需要";
+    }
+    const policyButton = $("watch-sleep-policy-open");
+    if (policyButton) policyButton.textContent = state.policy_access ? "已授权" : "授权";
+    const mediaStatus = $("watch-sleep-media-status");
+    if (mediaStatus) {
+      mediaStatus.textContent = state.media_access
+        ? "已授权，可识别正在播放的视频应用"
+        : "尚未授予；识别正在播放的视频应用时需要";
+    }
+    const mediaButton = $("watch-sleep-media-open");
+    if (mediaButton) mediaButton.textContent = state.media_access ? "已授权" : "授权";
+    renderWatchSleepBuiltInApps();
+    renderWatchSleepCustomAppsSummary();
+    renderWatchSleepLinkSummary(true);
+  }
+
+  function updateWatchSleepLink(changes, persist = true) {
+    watchSleepLinkState = normalizeWatchSleepLink({
+      ...watchSleepLinkState,
+      ...changes,
+    });
+    if (persist && !persistWatchSleepLink()) {
+      watchSleepLinkState = readWatchSleepLink();
+      showToast("入睡联动设置未能保存");
+    }
+    renderWatchSleepLinkDialog();
+  }
+
+  async function openWatchSleepLink() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-sleep-link-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchSleepLinkState = readWatchSleepLink();
+    watchSleepVideoCatalog = readWatchSleepVideoCatalog();
+    renderWatchSleepLinkDialog();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchSleepLink(returnToSettings = true) {
+    const dialog = $("watch-sleep-link-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  function renderWatchSleepVideoAppsList() {
+    const list = $("watch-sleep-video-app-list");
+    const count = $("watch-sleep-video-apps-count");
+    if (!list) return;
+    const builtIn = new Set(watchSleepVideoCatalog.builtIn.map((item) => item.package));
+    const selected = new Set(
+      watchSleepLinkState.custom_video_packages.filter((item) => !builtIn.has(item)),
+    );
+    const needle = ($("watch-sleep-video-app-search")?.value || "").trim().toLocaleLowerCase();
+    const filtered = watchSleepVideoCatalog.apps.filter((app) =>
+      !needle
+      || app.label.toLocaleLowerCase().includes(needle)
+      || app.package.toLocaleLowerCase().includes(needle));
+    if (count) {
+      count.textContent = `已额外选择 ${selected.size} 个应用 · 当前显示 ${filtered.length} 个`;
+    }
+    list.replaceChildren();
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "watch-notification-empty";
+      empty.textContent = watchSleepVideoCatalog.apps.length
+        ? "没有匹配的应用"
+        : "当前没有可列出的已安装应用";
+      list.append(empty);
+      return;
+    }
+    for (const app of filtered) {
+      const row = document.createElement("div");
+      row.className = "ai-settings-row";
+      const text = document.createElement("div");
+      text.style.minWidth = "0";
+      const label = document.createElement("div");
+      label.className = "watch-notification-app-label";
+      label.textContent = app.label;
+      const packageName = document.createElement("div");
+      packageName.className = "watch-notification-app-package";
+      packageName.textContent = app.package;
+      text.append(label, packageName);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "ios-switch-btn";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", `入睡时停止 ${app.label}`);
+      toggle.setAttribute("aria-checked", String(selected.has(app.package)));
+      const track = document.createElement("span");
+      track.className = "ios-switch";
+      track.setAttribute("aria-hidden", "true");
+      const knob = document.createElement("span");
+      knob.className = "ios-switch-knob";
+      track.append(knob);
+      toggle.append(track);
+      toggle.addEventListener("click", () => {
+        const next = new Set(selected);
+        if (next.has(app.package)) next.delete(app.package);
+        else next.add(app.package);
+        updateWatchSleepLink({ custom_video_packages: [...next].sort() });
+        renderWatchSleepVideoAppsList();
+      });
+      row.append(text, toggle);
+      list.append(row);
+    }
+  }
+
+  function loadWatchSleepVideoApps() {
+    watchSleepLinkState = readWatchSleepLink();
+    watchSleepVideoCatalog = readWatchSleepVideoCatalog();
+    const search = $("watch-sleep-video-app-search");
+    if (search) search.value = "";
+    renderWatchSleepVideoAppsList();
+  }
+
+  async function openWatchSleepVideoApps() {
+    const settings = $("watch-sleep-link-dialog");
+    const dialog = $("watch-sleep-video-apps-dialog");
+    if (!dialog || dialog.open) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    loadWatchSleepVideoApps();
+    dialog.showModal();
+    syncNativeBackState();
+  }
+
+  async function closeWatchSleepVideoApps(returnToSettings = true) {
+    const dialog = $("watch-sleep-video-apps-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchSleepLink();
+  }
+
+  let watchNotificationAppsState = { mode: "all", packages: [], apps: [] };
+
+  function readWatchNotificationApps() {
+    try {
+      let raw = null;
+      if (typeof window.__panelNative?.watchNotificationApps === "function") {
+        raw = window.__panelNative.watchNotificationApps();
+      } else {
+        raw = localStorage.getItem("watch_notification_app_selection");
+      }
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (!parsed || typeof parsed !== "object") {
+        return { mode: "all", packages: [], apps: [] };
+      }
+      return {
+        mode: parsed.mode === "selected" ? "selected" : "all",
+        packages: Array.isArray(parsed.packages)
+          ? [...new Set(parsed.packages.filter((value) => typeof value === "string"))]
+          : [],
+        apps: Array.isArray(parsed.apps)
+          ? parsed.apps.filter((item) => item && typeof item.package === "string")
+            .map((item) => ({
+              package: item.package,
+              label: typeof item.label === "string" && item.label ? item.label : item.package,
+              system: Boolean(item.system),
+            }))
+          : [],
+      };
+    } catch (_) {
+      return { mode: "all", packages: [], apps: [] };
+    }
+  }
+
+  function persistWatchNotificationApps() {
+    const payload = JSON.stringify({
+      mode: watchNotificationAppsState.mode,
+      packages: watchNotificationAppsState.packages,
+    });
+    try {
+      if (typeof window.__panelNative?.setWatchNotificationApps === "function") {
+        return window.__panelNative.setWatchNotificationApps(payload) === true;
+      }
+      localStorage.setItem("watch_notification_app_selection", payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderWatchNotificationAppsSummary(useCurrentState = false) {
+    const status = $("watch-notification-apps-status");
+    if (!status) return;
+    const view = useCurrentState ? watchNotificationAppsState : readWatchNotificationApps();
+    if (!view.apps.length) {
+      status.textContent = view.mode === "selected"
+        ? (view.packages.length
+            ? `${view.packages.length} 个已选应用的通知会发送到设备`
+            : "未选择任何通知来源")
+        : "当前没有可列出的通知来源应用";
+    } else {
+      status.textContent = view.mode === "selected"
+        ? (view.packages.length
+            ? `${view.packages.length} 个已选应用的通知会发送到设备`
+            : "已清空，所有应用通知都不会发送到设备")
+        : `全部 ${view.apps.length} 个可列出应用的通知会发送到设备`;
+    }
+  }
+
+  function renderWatchNotificationAppsList() {
+    const list = $("watch-notification-app-list");
+    const count = $("watch-notification-apps-count");
+    if (!list) return;
+    const allMode = watchNotificationAppsState.mode === "all";
+    const selected = new Set(
+      allMode
+        ? watchNotificationAppsState.apps.map((item) => item.package)
+        : watchNotificationAppsState.packages,
+    );
+    const needle = ($("watch-notification-app-search")?.value || "").trim().toLocaleLowerCase();
+    const filtered = watchNotificationAppsState.apps.filter((app) =>
+      !needle
+      || app.label.toLocaleLowerCase().includes(needle)
+      || app.package.toLocaleLowerCase().includes(needle));
+    if (count) {
+      count.textContent = `已允许 ${selected.size} 个应用 · 当前显示 ${filtered.length} 个`;
+    }
+    list.replaceChildren();
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "watch-notification-empty";
+      empty.textContent = watchNotificationAppsState.apps.length
+        ? "没有匹配的应用"
+        : "当前环境没有可列出的应用";
+      list.append(empty);
+      return;
+    }
+    for (const app of filtered) {
+      const row = document.createElement("div");
+      row.className = "ai-settings-row";
+      const text = document.createElement("div");
+      text.style.minWidth = "0";
+      const label = document.createElement("div");
+      label.className = "watch-notification-app-label";
+      label.textContent = app.label;
+      const packageName = document.createElement("div");
+      packageName.className = "watch-notification-app-package";
+      packageName.textContent = app.package;
+      text.append(label, packageName);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "ios-switch-btn";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", `${app.label} 的通知`);
+      toggle.setAttribute("aria-checked", String(selected.has(app.package)));
+      const track = document.createElement("span");
+      track.className = "ios-switch";
+      track.setAttribute("aria-hidden", "true");
+      const knob = document.createElement("span");
+      knob.className = "ios-switch-knob";
+      track.append(knob);
+      toggle.append(track);
+      toggle.addEventListener("click", () => {
+        const next = new Set(selected);
+        if (next.has(app.package)) next.delete(app.package);
+        else next.add(app.package);
+        watchNotificationAppsState = {
+          ...watchNotificationAppsState,
+          mode: "selected",
+          packages: [...next],
+        };
+        if (!persistWatchNotificationApps()) {
+          watchNotificationAppsState = readWatchNotificationApps();
+          showToast("通知来源设置未能保存");
+        }
+        renderWatchNotificationAppsList();
+        renderWatchNotificationAppsSummary(true);
+      });
+      row.append(text, toggle);
+      list.append(row);
+    }
+  }
+
+  function loadWatchNotificationApps() {
+    watchNotificationAppsState = readWatchNotificationApps();
+    const search = $("watch-notification-app-search");
+    if (search) search.value = "";
+    renderWatchNotificationAppsList();
+    renderWatchNotificationAppsSummary(true);
+  }
+
+  async function openWatchNotificationApps() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-notification-apps-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    loadWatchNotificationApps();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchNotificationApps(returnToSettings = true) {
+    const dialog = $("watch-notification-apps-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  let watchNotificationReminderMode = "simultaneous";
+
+  function readWatchNotificationReminderMode() {
+    try {
+      let raw;
+      if (typeof window.__panelNative?.watchNotificationReminderMode === "function") {
+        raw = window.__panelNative.watchNotificationReminderMode();
+      } else {
+        raw = localStorage.getItem("watch_notification_reminder_mode");
+      }
+      return raw === "single_device" ? "single_device" : "simultaneous";
+    } catch (_) {
+      return "simultaneous";
+    }
+  }
+
+  function persistWatchNotificationReminderMode() {
+    try {
+      if (typeof window.__panelNative?.setWatchNotificationReminderMode === "function") {
+        return window.__panelNative.setWatchNotificationReminderMode(
+          watchNotificationReminderMode,
+        ) === true;
+      }
+      localStorage.setItem(
+        "watch_notification_reminder_mode",
+        watchNotificationReminderMode,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderWatchNotificationReminderModeSummary(useCurrentState = false) {
+    const status = $("watch-notification-reminder-mode-status");
+    if (!status) return;
+    const mode = useCurrentState
+      ? watchNotificationReminderMode
+      : readWatchNotificationReminderMode();
+    status.textContent = mode === "single_device"
+      ? "单设备提醒 · 亮屏使用手机时，设备不提醒"
+      : "多设备提醒 · 手机和设备同时提醒";
+  }
+
+  function renderWatchNotificationReminderModeDialog() {
+    document.querySelectorAll("[data-watch-reminder-mode]").forEach((button) => {
+      const selected = button.dataset.watchReminderMode === watchNotificationReminderMode;
+      button.classList.toggle("is-selected", selected);
+      button.setAttribute("aria-checked", String(selected));
+      const check = button.querySelector(".glass-select-check");
+      if (check) check.hidden = !selected;
+    });
+  }
+
+  async function openWatchNotificationReminderMode() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-notification-reminder-mode-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchNotificationReminderMode = readWatchNotificationReminderMode();
+    renderWatchNotificationReminderModeDialog();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchNotificationReminderMode(returnToSettings = true) {
+    const dialog = $("watch-notification-reminder-mode-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  const WATCH_NOTIFICATION_MANAGEMENT_DEFAULTS = {
+    silent_on_dnd: false,
+    silent_on_phone_silent: false,
+    silent_on_focus: false,
+    silent_on_game: false,
+    burst_throttle_enabled: false,
+    burst_window_sec: 10,
+    disconnect_stage_enabled: false,
+  };
+
+  let watchNotificationManagementState = {
+    ...WATCH_NOTIFICATION_MANAGEMENT_DEFAULTS,
+  };
+
+  function normalizeWatchNotificationManagement(parsed) {
+    const number = Number(parsed?.burst_window_sec);
+    return {
+      silent_on_dnd: Boolean(parsed?.silent_on_dnd),
+      silent_on_phone_silent: Boolean(parsed?.silent_on_phone_silent),
+      silent_on_focus: Boolean(parsed?.silent_on_focus),
+      silent_on_game: Boolean(parsed?.silent_on_game),
+      burst_throttle_enabled: Boolean(parsed?.burst_throttle_enabled),
+      burst_window_sec: Number.isFinite(number)
+        ? Math.max(1, Math.min(300, number))
+        : 10,
+      disconnect_stage_enabled: Boolean(parsed?.disconnect_stage_enabled),
+    };
+  }
+
+  function readWatchNotificationManagement() {
+    try {
+      let raw = null;
+      if (typeof window.__panelNative?.watchNotificationManagement === "function") {
+        raw = window.__panelNative.watchNotificationManagement();
+      } else {
+        raw = localStorage.getItem("watch_notification_management");
+      }
+      return normalizeWatchNotificationManagement(raw ? JSON.parse(raw) : null);
+    } catch (_) {
+      return { ...WATCH_NOTIFICATION_MANAGEMENT_DEFAULTS };
+    }
+  }
+
+  function persistWatchNotificationManagement() {
+    const payload = JSON.stringify(watchNotificationManagementState);
+    try {
+      if (typeof window.__panelNative?.setWatchNotificationManagement === "function") {
+        return window.__panelNative.setWatchNotificationManagement(payload) === true;
+      }
+      localStorage.setItem("watch_notification_management", payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderWatchNotificationManagementSummary(useCurrentState = false) {
+    const status = $("watch-notification-management-status");
+    if (!status) return;
+    const view = useCurrentState
+      ? watchNotificationManagementState
+      : readWatchNotificationManagement();
+    const enabled = [
+      view.silent_on_dnd,
+      view.silent_on_phone_silent,
+      view.silent_on_focus,
+      view.silent_on_game,
+      view.burst_throttle_enabled,
+      view.disconnect_stage_enabled,
+    ].filter(Boolean).length;
+    status.textContent = enabled === 0
+      ? "静默规则、连发冷却和断连暂存均关闭"
+      : `已开启 ${enabled} 项通知管理规则`;
+  }
+
+  function renderWatchNotificationManagementDialog() {
+    const state = watchNotificationManagementState;
+    document.querySelectorAll("[data-watch-notification-rule]").forEach((button) => {
+      button.setAttribute(
+        "aria-checked",
+        String(Boolean(state[button.dataset.watchNotificationRule])),
+      );
+    });
+    const slider = $("watch-notification-burst-window");
+    const output = $("watch-notification-burst-value");
+    if (slider) {
+      slider.value = String(state.burst_window_sec);
+      slider.disabled = !state.burst_throttle_enabled;
+    }
+    if (output) output.textContent = `${state.burst_window_sec} 秒`;
+    renderWatchNotificationManagementSummary(true);
+  }
+
+  function updateWatchNotificationManagement(changes, persist = true) {
+    watchNotificationManagementState = {
+      ...watchNotificationManagementState,
+      ...changes,
+    };
+    if (persist && !persistWatchNotificationManagement()) {
+      watchNotificationManagementState = readWatchNotificationManagement();
+      showToast("通知管理设置未能保存");
+    }
+    renderWatchNotificationManagementDialog();
+  }
+
+  async function openWatchNotificationManagement() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-notification-management-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchNotificationManagementState = readWatchNotificationManagement();
+    renderWatchNotificationManagementDialog();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchNotificationManagement(returnToSettings = true) {
+    const dialog = $("watch-notification-management-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  const WATCH_BATTERY_DEFAULTS = {
+    phone_low_to_watch: false,
+    phone_low_threshold: 20,
+    phone_full_to_watch: false,
+    watch_low_to_phone: false,
+    watch_low_threshold: 20,
+    watch_full_to_phone: false,
+    watch_charge_threshold: 100,
+    notification_access: false,
+  };
+
+  let watchBatteryAlertState = { ...WATCH_BATTERY_DEFAULTS };
+
+  function normalizeWatchBatteryAlerts(parsed) {
+    const clamp = (value, min, max, fallback) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
+    };
+    return {
+      phone_low_to_watch: Boolean(parsed?.phone_low_to_watch),
+      phone_low_threshold: clamp(parsed?.phone_low_threshold, 1, 80, 20),
+      phone_full_to_watch: Boolean(parsed?.phone_full_to_watch),
+      watch_low_to_phone: Boolean(parsed?.watch_low_to_phone),
+      watch_low_threshold: clamp(parsed?.watch_low_threshold, 1, 80, 20),
+      watch_full_to_phone: Boolean(parsed?.watch_full_to_phone),
+      watch_charge_threshold: clamp(parsed?.watch_charge_threshold, 60, 100, 100),
+      notification_access: parsed?.notification_access !== false,
+    };
+  }
+
+  function readWatchBatteryAlerts() {
+    try {
+      let raw = null;
+      if (typeof window.__panelNative?.watchBatteryAlerts === "function") {
+        raw = window.__panelNative.watchBatteryAlerts();
+      } else {
+        raw = localStorage.getItem("watch_battery_alerts");
+      }
+      return normalizeWatchBatteryAlerts(raw ? JSON.parse(raw) : null);
+    } catch (_) {
+      return { ...WATCH_BATTERY_DEFAULTS };
+    }
+  }
+
+  function persistWatchBatteryAlerts() {
+    const payload = JSON.stringify({
+      phone_low_to_watch: watchBatteryAlertState.phone_low_to_watch,
+      phone_low_threshold: watchBatteryAlertState.phone_low_threshold,
+      phone_full_to_watch: watchBatteryAlertState.phone_full_to_watch,
+      watch_low_to_phone: watchBatteryAlertState.watch_low_to_phone,
+      watch_low_threshold: watchBatteryAlertState.watch_low_threshold,
+      watch_full_to_phone: watchBatteryAlertState.watch_full_to_phone,
+      watch_charge_threshold: watchBatteryAlertState.watch_charge_threshold,
+    });
+    try {
+      if (typeof window.__panelNative?.setWatchBatteryAlerts === "function") {
+        return window.__panelNative.setWatchBatteryAlerts(payload) === true;
+      }
+      localStorage.setItem("watch_battery_alerts", payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderWatchBatteryAlertsSummary(useCurrentState = false) {
+    const status = $("watch-battery-alerts-status");
+    if (!status) return;
+    const view = useCurrentState ? watchBatteryAlertState : readWatchBatteryAlerts();
+    const enabled = [
+      view.phone_low_to_watch,
+      view.phone_full_to_watch,
+      view.watch_low_to_phone,
+      view.watch_full_to_phone,
+    ].filter(Boolean).length;
+    status.textContent = enabled === 0 ? "全部关闭" : `已开启 ${enabled} 项提醒`;
+  }
+
+  function renderWatchBatteryAlertsDialog() {
+    const state = watchBatteryAlertState;
+    document.querySelectorAll("[data-watch-battery-switch]").forEach((button) => {
+      button.setAttribute(
+        "aria-checked",
+        String(Boolean(state[button.dataset.watchBatterySwitch])),
+      );
+    });
+    const sliders = [
+      {
+        input: "watch-battery-phone-low-threshold",
+        output: "watch-battery-phone-low-value",
+        key: "phone_low_threshold",
+        toggle: "phone_low_to_watch",
+      },
+      {
+        input: "watch-battery-watch-low-threshold",
+        output: "watch-battery-watch-low-value",
+        key: "watch_low_threshold",
+        toggle: "watch_low_to_phone",
+      },
+      {
+        input: "watch-battery-watch-charge-threshold",
+        output: "watch-battery-watch-charge-value",
+        key: "watch_charge_threshold",
+        toggle: "watch_full_to_phone",
+      },
+    ];
+    for (const slider of sliders) {
+      const input = $(slider.input);
+      const output = $(slider.output);
+      if (input) {
+        input.value = String(state[slider.key]);
+        input.disabled = !state[slider.toggle];
+      }
+      if (output) output.textContent = `${state[slider.key]}%`;
+    }
+    const note = $("watch-battery-notification-note");
+    if (note) {
+      note.textContent = state.notification_access
+        ? "手机通知权限已允许。设备提醒手机会由本应用直接发送系统通知，不依赖华为运动健康。"
+        : "尚未允许 Health Panel 发送系统通知；设备低电量或充电提醒暂时不会在手机显示。";
+    }
+    renderWatchBatteryAlertsSummary(true);
+  }
+
+  function updateWatchBatteryAlert(changes, persist = true) {
+    watchBatteryAlertState = { ...watchBatteryAlertState, ...changes };
+    if (persist && !persistWatchBatteryAlerts()) {
+      const retainedAccess = watchBatteryAlertState.notification_access;
+      watchBatteryAlertState = readWatchBatteryAlerts();
+      watchBatteryAlertState.notification_access =
+        watchBatteryAlertState.notification_access && retainedAccess;
+      showToast("电量提醒设置未能保存");
+    }
+    renderWatchBatteryAlertsDialog();
+  }
+
+  async function openWatchBatteryAlerts() {
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-battery-alerts-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    watchBatteryAlertState = readWatchBatteryAlerts();
+    renderWatchBatteryAlertsDialog();
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeWatchBatteryAlerts(returnToSettings = true) {
+    const dialog = $("watch-battery-alerts-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    if (returnToSettings) openWatchFeatureSettings();
+  }
+
+  let pendingSourceMode = null;
+  let sourceModeSwitching = false;
+
+  function renderTopSyncStatus() {
+    const independent = Boolean(localSyncState.independent);
+    const syncIso = overviewCache?.sync_status?.sync_meta?.last_synced_iso || "";
+    const shortSync = syncIso ? syncIso.slice(5, 16).replace("T", " ") : "本地";
+    const syncing = Boolean(localSyncState.busy || sourceModeSwitching);
+    const failed = Boolean(!syncing && localSyncState.error && overviewCache?.empty);
+    const modeLabel = independent ? "互联" : "本地";
+    const label = modeLabel;
+    const description = syncing
+      ? (localSyncState.message || "正在同步本应用数据")
+      : (independent
+        ? "当前为互联模式，点击切换到本地模式"
+        : "当前为本地模式，点击切换到互联模式");
+    const pill = $("mobile-sync-pill");
+    if (pill) {
+      pill.classList.toggle("is-syncing", syncing);
+      pill.classList.toggle("is-error", failed);
+      pill.classList.toggle("is-linked", independent && !failed);
+      pill.setAttribute("aria-label", description);
+      pill.title = description;
+    }
+    const mobileText = $("mobile-sync-text");
+    if (mobileText && mobileText.textContent !== label) mobileText.textContent = label;
+    const sidebarText = $("sidebar-sync-text");
+    if (sidebarText) {
+      const next = syncing ? (localSyncState.short_label || "同步中") : `${modeLabel}模式`;
+      if (sidebarText.textContent !== next) sidebarText.textContent = next;
+    }
+  }
+
+  function sourceModeConfirmation(mode) {
+    if (mode === "independent") {
+      return {
+        title: "切换到互联模式？",
+        text: "互联模式显示由本应用直接连接设备取得的健康数据。已有离线数据、导入记录和华为运动健康同步结果都会保留，不会被删除。",
+        confirm: "切换到互联",
+        success: "已切换到互联模式",
+      };
+    }
+    return {
+      title: "切换到本地模式？",
+      text: "本地模式恢复原有数据来源，可继续读取离线数据或从华为运动健康同步。系统蓝牙配对和互联模式保留的设备绑定不会被解除。",
+      confirm: "切换到本地",
+      success: "已切换到本地模式",
+    };
+  }
+
+  function requestSourceModeSwitch(mode) {
+    if (sourceModeSwitching) {
+      showToast("正在切换数据模式，请稍后再试");
+      return;
+    }
+    const nextMode = mode === "independent" ? "independent" : "legacy";
+    if (nextMode === (localSyncState.independent ? "independent" : "legacy")) return;
+    const dialog = $("source-mode-confirm-dialog");
+    if (!dialog) return;
+    pendingSourceMode = nextMode;
+    const copy = sourceModeConfirmation(nextMode);
+    if (localSyncState.busy || silentWatchSyncActive) {
+      copy.text += " 当前正在进行的下拉同步会先停止。";
+    }
+    $("source-mode-confirm-title").textContent = copy.title;
+    $("source-mode-confirm-text").textContent = copy.text;
+    $("source-mode-confirm-ok").textContent = copy.confirm;
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  async function closeSourceModeConfirmation() {
+    pendingSourceMode = null;
+    const dialog = $("source-mode-confirm-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+  }
+
+  async function confirmSourceModeSwitch() {
+    const target = pendingSourceMode;
+    if (!target || sourceModeSwitching) return;
+    pendingSourceMode = null;
+    const dialog = $("source-mode-confirm-dialog");
+    sourceModeSwitching = true;
+    const copy = sourceModeConfirmation(target);
+    renderTopSyncStatus();
+    try {
+      await stopSyncsForModeSwitch();
+      if (dialog?.open) await closeAnimatedDialog(dialog);
+      const state = await apiJson(
+        `/api/v1/local/data-source?mode=${encodeURIComponent(target)}`,
+        { method: "POST" },
+      );
+      window.__onLocalSyncStatus(state);
+      await refreshDashboardAfterSync();
+      if (overviewCache?.empty) renderEmptySyncCard();
+      showToast(copy.success);
+    } catch (err) {
+      showToast(err?.message || "无法切换数据模式");
+      try {
+        window.__onLocalSyncStatus(await apiJson("/api/v1/local/sync-status"));
+      } catch (_) {}
+    } finally {
+      sourceModeSwitching = false;
+      renderLocalSyncUI();
+    }
+  }
+
   function renderLocalSyncUI() {
+    $("local-auto-sync-card")?.classList.toggle("hidden", localSyncState.independent);
+    $("local-pair-hwh-btn")?.classList.toggle("hidden",
+      !localSyncState.independent || !localSyncState.can_launch_huawei_health);
+    $("local-check-watch-btn")?.classList.toggle("hidden",
+      !localSyncState.independent || typeof window.__panelNative?.beginWatchConnectSync !== "function");
+    $("more-onboarding-btn")?.parentElement?.classList.toggle("hidden", localSyncState.independent);
+    document.querySelectorAll("#more-source-segmented .seg-btn").forEach((button) => {
+      const active = button.dataset.sourceMode === (localSyncState.independent ? "independent" : "legacy");
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+      button.disabled = typeof window.__panelNative?.vibrate !== "function";
+    });
     document.querySelectorAll("#more-autosync-segmented .seg-btn").forEach((b) => {
       const want = localSyncState.auto_sync_on_open ? "1" : "0";
       b.classList.toggle("active", b.dataset.autosyncVal === want);
@@ -1612,23 +4264,10 @@
       );
     }
 
-    const syncIso = overviewCache?.sync_status?.sync_meta?.last_synced_iso || "";
-    const shortSync = syncIso ? syncIso.slice(5, 16).replace("T", " ") : "本地";
-    const pill = $("mobile-sync-pill");
-    if (pill) {
-      pill.classList.toggle("is-syncing", Boolean(localSyncState.busy));
-      pill.classList.toggle("is-error", Boolean(!localSyncState.busy && localSyncState.error));
-    }
-    if ($("mobile-sync-text")) {
-      $("mobile-sync-text").textContent = localSyncState.busy
-        ? (localSyncState.short_label || "同步中")
-        : (localSyncState.error && overviewCache?.empty ? "同步失败" : shortSync);
-    }
-    if ($("sidebar-sync-text")) {
-      $("sidebar-sync-text").textContent = localSyncState.busy
-        ? (localSyncState.short_label || "同步中")
-        : `同步 ${shortSync}`;
-    }
+    renderTopSyncStatus();
+    const shortSync = overviewCache?.sync_status?.sync_meta?.last_synced_iso
+      ?.slice(5, 16)
+      .replace("T", " ") || "本地";
     if ($("summary-sync-tag")) {
       $("summary-sync-tag").textContent = localSyncState.busy
         ? (localSyncState.message || "正在同步…")
@@ -1638,6 +4277,7 @@
       renderEmptySyncCard();
     }
     renderOnboardingLiveStatus();
+    renderWatchFeaturePreferences();
   }
 
   function flushPendingDashboardRefresh() {
@@ -1711,7 +4351,7 @@
   };
 
   async function startOfflinePanel() {
-    syncNativeTheme(getTheme());
+    syncNativeTheme(getThemeMode());
     showAppShell();
     try {
       const [statusRes, overviewRes] = await Promise.allSettled([
@@ -1743,6 +4383,12 @@
   $("more-clear-btn")?.addEventListener("click", clearLocalDatabase);
   $("more-onboarding-btn")?.addEventListener("click", () => openOnboardingGuide(true));
   $("onboarding-primary-btn")?.addEventListener("click", () => {
+    if (localSyncState.independent) {
+      const shouldConnect = Boolean(overviewCache?.empty);
+      closeOnboardingGuide(true);
+      if (shouldConnect) openWatchConnectSync();
+      return;
+    }
     const shouldSync = Boolean(overviewCache?.empty && !localSyncState.busy);
     closeOnboardingGuide(true);
     if (shouldSync) triggerLocalSync(false, "manual");
@@ -1770,8 +4416,465 @@
   $("local-sync-now-btn")?.addEventListener("click", () => triggerLocalSync(false, "manual"));
   $("local-rekey-btn")?.addEventListener("click", () => triggerLocalSync(true, "manual"));
   $("local-open-hwh-btn")?.addEventListener("click", openHuaweiHealthApp);
-  $("mobile-sync-pill")?.addEventListener("click", () => { if (!localSyncState.busy) triggerLocalSync(false, "manual"); });
+  $("local-pair-hwh-btn")?.addEventListener("click", openHuaweiHealthApp);
+  $("local-check-watch-btn")?.addEventListener("click", openWatchConnectSync);
+  $("watch-connect-sync-close")?.addEventListener("click", closeWatchConnectSync);
+  $("watch-connect-sync-retry")?.addEventListener("click", retryWatchConnectSync);
+  $("watch-connect-sync-rebind")?.addEventListener("click", rebindWatchConnectSync);
+  $("watch-connect-sync-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchConnectSync();
+  });
+  $("watch-connect-sync-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-connect-sync-dialog")) closeWatchConnectSync();
+  });
+  $("watch-feature-settings-open")?.addEventListener("click", openWatchFeatureSettings);
+  $("watch-feature-settings-close")?.addEventListener("click", closeWatchFeatureSettings);
+  $("watch-notification-permission-later")?.addEventListener(
+    "click",
+    finishWatchNotificationPermissionPrompt,
+  );
+  $("watch-notification-permission-continue")?.addEventListener(
+    "click",
+    continueWatchNotificationPermission,
+  );
+  $("watch-notification-permission-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finishWatchNotificationPermissionPrompt();
+  });
+  $("watch-notification-permission-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-notification-permission-dialog")) {
+      finishWatchNotificationPermissionPrompt();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const row = event.target?.closest?.("[data-platform-capability]");
+    if (!row) return;
+    const capability = row.dataset.platformCapability;
+    if (supportsWatchPlatformCapability(capability)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    showToast(watchPlatformUnavailableMessage(capability));
+  }, true);
+  $("huawei-health-control-toggle")?.addEventListener("click", toggleHuaweiHealthControl);
+  $("watch-keep-alive-request")?.addEventListener("click", requestWatchKeepAlive);
+  $("watch-keepalive-guide-close")?.addEventListener(
+    "click",
+    () => closeWatchKeepAliveGuide(true),
+  );
+  $("watch-keepalive-guide-done")?.addEventListener(
+    "click",
+    () => closeWatchKeepAliveGuide(true),
+  );
+  $("watch-keepalive-guide-settings")?.addEventListener(
+    "click",
+    reopenWatchKeepAliveApplicationSettings,
+  );
+  $("watch-keepalive-guide-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchKeepAliveGuide(true);
+  });
+  $("watch-keepalive-guide-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-keepalive-guide-dialog")) {
+      closeWatchKeepAliveGuide(true);
+    }
+  });
+  $("watch-diagnostic-export")?.addEventListener("click", exportWatchDiagnostics);
+  $("lsposed-scope-reload")?.addEventListener("click", reloadLsposedScopes);
+  $("watch-compatibility-open")?.addEventListener("click", openWatchCompatibilityDetails);
+  $("watch-device-image-pick")?.addEventListener("click", pickWatchDeviceSpaceImage);
+  $("watch-device-image-reset")?.addEventListener("click", resetWatchDeviceSpaceImage);
+  $("watch-compatibility-close")?.addEventListener(
+    "click",
+    () => closeWatchCompatibilityDetails(true),
+  );
+  $("watch-compatibility-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchCompatibilityDetails();
+  });
+  $("watch-compatibility-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-compatibility-dialog")) closeWatchCompatibilityDetails();
+  });
+  $("watch-notification-apps-open")?.addEventListener("click", openWatchNotificationApps);
+  $("watch-notification-reminder-mode-open")?.addEventListener(
+    "click",
+    openWatchNotificationReminderMode,
+  );
+  $("watch-notification-reminder-mode-close")?.addEventListener(
+    "click",
+    () => closeWatchNotificationReminderMode(true),
+  );
+  $("watch-notification-reminder-mode-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchNotificationReminderMode(true);
+  });
+  $("watch-notification-reminder-mode-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-notification-reminder-mode-dialog")) {
+      closeWatchNotificationReminderMode(true);
+    }
+  });
+  document.querySelectorAll("[data-watch-reminder-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.watchReminderMode;
+      if (mode !== "simultaneous" && mode !== "single_device") return;
+      watchNotificationReminderMode = mode;
+      if (!persistWatchNotificationReminderMode()) {
+        watchNotificationReminderMode = readWatchNotificationReminderMode();
+        showToast("提醒模式设置未能保存");
+      }
+      renderWatchNotificationReminderModeDialog();
+      renderWatchNotificationReminderModeSummary(true);
+    });
+  });
+  $("watch-notification-management-open")?.addEventListener(
+    "click",
+    openWatchNotificationManagement,
+  );
+  $("watch-notification-management-close")?.addEventListener(
+    "click",
+    () => closeWatchNotificationManagement(true),
+  );
+  $("watch-notification-management-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchNotificationManagement(true);
+  });
+  $("watch-notification-management-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-notification-management-dialog")) {
+      closeWatchNotificationManagement(true);
+    }
+  });
+  document.querySelectorAll("[data-watch-notification-rule]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.watchNotificationRule;
+      if (!(key in WATCH_NOTIFICATION_MANAGEMENT_DEFAULTS)) return;
+      updateWatchNotificationManagement({
+        [key]: !watchNotificationManagementState[key],
+      });
+    });
+  });
+  $("watch-notification-burst-window")?.addEventListener("input", (event) => {
+    const seconds = Math.max(1, Math.min(300, Number(event.currentTarget.value) || 10));
+    updateWatchNotificationManagement({ burst_window_sec: seconds }, false);
+  });
+  $("watch-notification-burst-window")?.addEventListener("change", (event) => {
+    const seconds = Math.max(1, Math.min(300, Number(event.currentTarget.value) || 10));
+    updateWatchNotificationManagement({ burst_window_sec: seconds });
+  });
+  $("watch-battery-alerts-open")?.addEventListener("click", openWatchBatteryAlerts);
+  $("watch-battery-alerts-close")?.addEventListener(
+    "click",
+    () => closeWatchBatteryAlerts(true),
+  );
+  $("watch-battery-alerts-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchBatteryAlerts(true);
+  });
+  $("watch-battery-alerts-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-battery-alerts-dialog")) {
+      closeWatchBatteryAlerts(true);
+    }
+  });
+  document.querySelectorAll("[data-watch-battery-switch]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.watchBatterySwitch;
+      if (!(key in WATCH_BATTERY_DEFAULTS)) return;
+      updateWatchBatteryAlert({ [key]: !watchBatteryAlertState[key] });
+    });
+  });
+  const watchBatterySliders = [
+    ["watch-battery-phone-low-threshold", "phone_low_threshold", 1, 80],
+    ["watch-battery-watch-low-threshold", "watch_low_threshold", 1, 80],
+    ["watch-battery-watch-charge-threshold", "watch_charge_threshold", 60, 100],
+  ];
+  for (const [id, key, min, max] of watchBatterySliders) {
+    const input = $(id);
+    if (!input) continue;
+    const readValue = () => Math.max(min, Math.min(max, Number(input.value) || min));
+    input.addEventListener("input", () => {
+      updateWatchBatteryAlert({ [key]: readValue() }, false);
+    });
+    input.addEventListener("change", () => {
+      updateWatchBatteryAlert({ [key]: readValue() });
+    });
+  }
+  $("watch-game-flashback-open")?.addEventListener("click", openWatchGameFlashback);
+  $("watch-game-flashback-close")?.addEventListener(
+    "click",
+    () => closeWatchGameFlashback(true),
+  );
+  $("watch-game-flashback-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchGameFlashback(true);
+  });
+  $("watch-game-flashback-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-game-flashback-dialog")) {
+      closeWatchGameFlashback(true);
+    }
+  });
+  document.querySelector("[data-watch-game-flashback-enabled]")?.addEventListener(
+    "click",
+    () => {
+      if (!watchFeaturePlatformSupported("game_flashback")) {
+        showToast(watchPlatformUnavailableMessage("live_window"));
+        return;
+      }
+      const enabled = !watchGameFlashbackState.enabled;
+      if (!persistWatchFeaturePreference("game_flashback", enabled)) {
+        showToast("游戏闪回开关未能保存");
+        return;
+      }
+      watchGameFlashbackState = { ...watchGameFlashbackState, enabled };
+      if (typeof window.__panelNative?.watchGameFlashbackSettings !== "function") {
+        localStorage.setItem(
+          "watch_game_flashback",
+          JSON.stringify(watchGameFlashbackState),
+        );
+      }
+      renderWatchGameFlashbackDialog();
+      renderWatchFeaturePreferences();
+    },
+  );
+  $("watch-game-flashback-lead")?.addEventListener("input", (event) => {
+    const seconds = Math.max(
+      0,
+      Math.min(300, Math.round(Number(event.currentTarget.value) || 0)),
+    );
+    updateWatchGameFlashback({ lead_seconds: seconds }, false);
+  });
+  $("watch-game-flashback-lead")?.addEventListener("change", (event) => {
+    const seconds = Math.max(
+      0,
+      Math.min(300, Math.round(Number(event.currentTarget.value) || 0)),
+    );
+    updateWatchGameFlashback({ lead_seconds: seconds });
+  });
+  $("watch-wifi-open")?.addEventListener("click", openWatchWifi);
+  $("watch-wifi-close")?.addEventListener("click", () => closeWatchWifi(true));
+  $("watch-wifi-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchWifi(true);
+  });
+  $("watch-wifi-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-wifi-dialog")) closeWatchWifi(true);
+  });
+  document.querySelector("[data-watch-wifi-enabled]")?.addEventListener("click", () => {
+    const enabled = !watchWifiState.enabled;
+    if (!persistWatchFeaturePreference("wifi_sync", enabled)) {
+      showToast("Wi-Fi 同步开关未能保存");
+      return;
+    }
+    watchWifiState = { ...watchWifiState, enabled };
+    renderWatchWifiDialog();
+    scheduleWatchWifiPolling();
+    renderWatchFeaturePreferences();
+  });
+  $("watch-wifi-scan")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.beginWatchWifiScan !== "function") return;
+    if (window.__panelNative.beginWatchWifiScan() !== true) return;
+    watchWifiState = {
+      ...watchWifiState,
+      scanning: true,
+      phase: "scanning",
+      message: "正在请求 Root 并读取已保存网络；密码只保留在本次内存中",
+    };
+    watchWifiSelected = new Set();
+    renderWatchWifiDialog();
+    scheduleWatchWifiPolling();
+    setTimeout(refreshWatchWifiState, 500);
+  });
+  $("watch-wifi-network-list")?.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-watch-wifi-network]");
+    if (!button || button.disabled) return;
+    const id = button.dataset.watchWifiNetwork;
+    if (!id) return;
+    if (watchWifiSelected.has(id)) watchWifiSelected.delete(id);
+    else watchWifiSelected.add(id);
+    renderWatchWifiDialog();
+  });
+  $("watch-wifi-sync-selected")?.addEventListener("click", () => {
+    if (watchWifiSelected.size === 0 ||
+        typeof window.__panelNative?.syncWatchWifiNetworks !== "function") {
+      return;
+    }
+    const accepted = window.__panelNative.syncWatchWifiNetworks(
+      JSON.stringify([...watchWifiSelected]),
+    );
+    if (accepted !== true) {
+      showToast("所选网络未能加入发送队列");
+      return;
+    }
+    watchWifiSelected = new Set();
+    showToast("已加入后台发送队列");
+    renderWatchWifiDialog();
+    setTimeout(refreshWatchWifiState, 350);
+  });
+  $("watch-wifi-clear-queue")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.clearWatchWifiQueue !== "function") return;
+    window.__panelNative.clearWatchWifiQueue();
+    refreshWatchWifiState();
+  });
+  $("watch-sleep-link-open")?.addEventListener("click", openWatchSleepLink);
+  $("watch-sleep-link-close")?.addEventListener(
+    "click",
+    () => closeWatchSleepLink(true),
+  );
+  $("watch-sleep-link-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchSleepLink(true);
+  });
+  $("watch-sleep-link-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-sleep-link-dialog")) closeWatchSleepLink(true);
+  });
+  document.querySelectorAll("[data-watch-sleep-switch]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.watchSleepSwitch;
+      if (!(key in WATCH_SLEEP_LINK_DEFAULTS)) return;
+      const next = !watchSleepLinkState[key];
+      updateWatchSleepLink({ [key]: next });
+      if (key === "fall_asleep_enable_dnd" && next && !watchSleepLinkState.policy_access) {
+        showToast("请先授予健康面板的免打扰控制权限");
+        if (typeof window.__panelNative?.openWatchSleepPolicyAccess === "function") {
+          window.__panelNative.openWatchSleepPolicyAccess();
+        }
+      }
+      if (key === "fall_asleep_stop_video" && next && !watchSleepLinkState.media_access) {
+        showToast("请先授予通知使用权，本应用才能识别正在播放的视频应用");
+        if (typeof window.__panelNative?.openWatchSleepMediaAccess === "function") {
+          window.__panelNative.openWatchSleepMediaAccess();
+        }
+      }
+    });
+  });
+  $("watch-sleep-policy-open")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.openWatchSleepPolicyAccess === "function") {
+      window.__panelNative.openWatchSleepPolicyAccess();
+    }
+  });
+  $("watch-sleep-media-open")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.openWatchSleepMediaAccess === "function") {
+      window.__panelNative.openWatchSleepMediaAccess();
+    }
+  });
+  $("watch-sleep-video-apps-open")?.addEventListener("click", openWatchSleepVideoApps);
+  $("watch-sleep-video-apps-close")?.addEventListener(
+    "click",
+    () => closeWatchSleepVideoApps(true),
+  );
+  $("watch-sleep-video-apps-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchSleepVideoApps(true);
+  });
+  $("watch-sleep-video-apps-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-sleep-video-apps-dialog")) {
+      closeWatchSleepVideoApps(true);
+    }
+  });
+  $("watch-sleep-video-app-search")?.addEventListener(
+    "input",
+    renderWatchSleepVideoAppsList,
+  );
+  $("watch-sleep-video-apps-clear")?.addEventListener("click", () => {
+    updateWatchSleepLink({ custom_video_packages: [] });
+    renderWatchSleepVideoAppsList();
+  });
+  window.addEventListener("focus", () => {
+    if ($("watch-feature-settings-dialog")?.open) refreshHuaweiHealthControl(false);
+    if ($("watch-feature-settings-dialog")?.open) refreshWatchKeepAlive();
+    if ($("watch-feature-settings-dialog")?.open) refreshWatchDiagnosticSummary();
+    if ($("watch-sleep-link-dialog")?.open) {
+      watchSleepLinkState = readWatchSleepLink();
+      watchSleepVideoCatalog = readWatchSleepVideoCatalog();
+      renderWatchSleepLinkDialog();
+    }
+    if ($("watch-sleep-video-apps-dialog")?.open) loadWatchSleepVideoApps();
+  });
+  $("watch-notification-apps-close")?.addEventListener(
+    "click",
+    () => closeWatchNotificationApps(true),
+  );
+  $("watch-notification-apps-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchNotificationApps(true);
+  });
+  $("watch-notification-apps-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-notification-apps-dialog")) {
+      closeWatchNotificationApps(true);
+    }
+  });
+  $("watch-notification-apps-select-all")?.addEventListener("click", () => {
+    watchNotificationAppsState = {
+      ...watchNotificationAppsState,
+      mode: "all",
+      packages: [],
+    };
+    if (!persistWatchNotificationApps()) showToast("通知来源设置未能保存");
+    renderWatchNotificationAppsList();
+    renderWatchNotificationAppsSummary(true);
+  });
+  $("watch-notification-app-search")?.addEventListener(
+    "input",
+    renderWatchNotificationAppsList,
+  );
+  $("watch-notification-apps-clear")?.addEventListener("click", () => {
+    watchNotificationAppsState = {
+      ...watchNotificationAppsState,
+      mode: "selected",
+      packages: [],
+    };
+    if (!persistWatchNotificationApps()) showToast("通知来源设置未能保存");
+    renderWatchNotificationAppsList();
+    renderWatchNotificationAppsSummary(true);
+  });
+  $("watch-feature-settings-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchFeatureSettings();
+  });
+  $("watch-feature-settings-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-feature-settings-dialog")) closeWatchFeatureSettings();
+  });
+  document.querySelectorAll("[data-watch-feature]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.watchFeature;
+      if (!watchFeaturePlatformSupported(key)) {
+        showToast(
+          watchPlatformUnavailableMessage(WATCH_COLOROS_FEATURE_CAPABILITIES[key]),
+        );
+        renderWatchPlatformCapabilities();
+        return;
+      }
+      const next = button.getAttribute("aria-checked") !== "true";
+      if (!persistWatchFeaturePreference(key, next)) {
+        showToast("设置未能保存");
+        return;
+      }
+      renderWatchFeaturePreferences();
+      triggerHapticTick(8);
+      setTimeout(renderWatchFeaturePreferences, 700);
+    });
+  });
+  loadWatchFeaturePreferences();
+  document.querySelectorAll("#more-source-segmented .seg-btn").forEach((button) => {
+    button.addEventListener("click", () => requestSourceModeSwitch(button.dataset.sourceMode));
+  });
+  $("mobile-sync-pill")?.addEventListener("click", () => {
+    requestSourceModeSwitch(localSyncState.independent ? "legacy" : "independent");
+  });
+  $("source-mode-confirm-cancel")?.addEventListener("click", closeSourceModeConfirmation);
+  $("source-mode-confirm-ok")?.addEventListener("click", confirmSourceModeSwitch);
+  $("source-mode-confirm-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeSourceModeConfirmation();
+  });
+  $("source-mode-confirm-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("source-mode-confirm-dialog")) closeSourceModeConfirmation();
+  });
   $("summary-sync-tag")?.addEventListener("click", () => { if (!localSyncState.busy) triggerLocalSync(false, "manual"); });
+  setInterval(() => {
+    if (document.visibilityState === "visible") renderTopSyncStatus();
+  }, 2000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") renderTopSyncStatus();
+  });
   document.querySelectorAll("#more-autosync-segmented .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setAutoSyncOnOpen(btn.dataset.autosyncVal === "1"));
   });
@@ -5707,7 +8810,7 @@
         <div class="ti-section-head">
           <span class="ti-section-title">单次训练负荷口径</span>
         </div>
-        <p class="ti-section-desc">优先采用手表记录的运动负荷；当部分训练未返回原始负荷值时，自动按运动时长与储备心率百分比（Banister TRIMP 模型）估算补充。</p>
+        <p class="ti-section-desc">优先采用设备记录的运动负荷；当部分训练未返回原始负荷值时，自动按运动时长与储备心率百分比（Banister TRIMP 模型）估算补充。</p>
       </div>
     `;
     if (!dialog.open) {

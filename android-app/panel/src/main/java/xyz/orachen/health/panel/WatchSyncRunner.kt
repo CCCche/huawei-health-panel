@@ -1,0 +1,134 @@
+package xyz.orachen.health.panel
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import xyz.orachen.health.panel.watch.WatchBindingStore
+import xyz.orachen.health.panel.watch.WatchProtocolException
+import xyz.orachen.health.panel.watch.WatchSession
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal object WatchSyncGate {
+    private val busy = AtomicBoolean(false)
+
+    fun tryAcquire(): Boolean = busy.compareAndSet(false, true)
+
+    fun isBusy(): Boolean = busy.get()
+
+    fun release() {
+        busy.set(false)
+    }
+}
+
+internal data class WatchSyncOutcome(
+    val message: String,
+    val batteryPercent: Int,
+    val batteryCharging: Boolean,
+    val wroteHealthData: Boolean,
+    val healthCompleted: Boolean,
+    val deliveredNotifications: Boolean,
+    val notificationCompleted: Boolean,
+)
+
+internal object WatchSyncRunner {
+    fun run(
+        context: Context,
+        address: String,
+        input: InputStream,
+        output: OutputStream,
+        progress: (String) -> Unit,
+        pullHealth: Boolean = true,
+        interact: ((WatchSession) -> String)? = null,
+        afterHealth: ((WatchSession) -> String)? = null,
+        allowNewBinding: Boolean = true,
+        createNewBinding: Boolean = false,
+    ): WatchSyncOutcome {
+        val identity = WatchBindingStore(context.applicationContext, address)
+        if (createNewBinding) {
+            progress("正在清除本应用保存的旧绑定，随后请在手表上确认新的配对请求")
+            identity.clearForRebind()
+        } else if (!allowNewBinding && identity.binding() == null) {
+            throw WatchProtocolException(
+                "本应用还没有保存的手表绑定，或旧绑定已被清除。请在本应用中点击“重新绑定并同步”",
+            )
+        }
+        val session = WatchSession(
+            input = input,
+            output = output,
+            progress = progress,
+        )
+        val summary = session.authenticateAndInspect(
+            identity,
+            Build.MODEL.orEmpty(),
+        )
+        WatchDevicePreferences.recordCompatibility(
+            context.applicationContext,
+            WatchCompatibilityProfile.from(summary).toJson(),
+        )
+        var notificationCompleted = interact == null
+        val notificationMessage = if (interact != null) {
+            try {
+                val result = interact(session)
+                notificationCompleted = true
+                result
+            } catch (error: WatchProtocolException) {
+                Log.w("WatchNotify", "watch interaction failed", error)
+                "手表交互未完成：${error.message ?: "手表未确认指令能力"}"
+            }
+        } else {
+            ""
+        }
+        var healthCompleted = !pullHealth
+        val healthMessage = if (pullHealth) {
+            try {
+                val latestEcgEndMs = runCatching {
+                    WatchHealthImport.latestEcgEndMs(context.applicationContext)
+                }.getOrDefault(0L)
+                val ecgStartSeconds = latestEcgEndMs
+                    .takeIf { it > 0L }
+                    ?.let {
+                        ((it + 999L) / 1000L)
+                            .coerceAtMost(Int.MAX_VALUE.toLong())
+                            .toInt()
+                    }
+                val data = session.pullFitnessData(ecgStartSeconds = ecgStartSeconds)
+                val message = WatchHealthImport.intoPanel(context.applicationContext, data)
+                healthCompleted = true
+                message
+            } catch (error: WatchProtocolException) {
+                "基础健康同步未完成：${error.message ?: "手表返回了无法识别的数据"}"
+            } catch (error: Exception) {
+                Log.w("WatchHealthImport", "watch health import failed", error)
+                "基础健康同步未完成：无法保存到本应用本地数据库。"
+            }
+        } else {
+            ""
+        }
+        val afterHealthMessage = if (afterHealth != null) {
+            try {
+                afterHealth(session).also { notificationCompleted = true }
+            } catch (error: WatchProtocolException) {
+                Log.w("WatchSleep", "watch sleep listener failed", error)
+                "入睡监听完结：${error.message ?: "设备返回了无法识别的指令"}"
+            }
+        } else {
+            ""
+        }
+        val details = listOf(
+            notificationMessage,
+            healthMessage,
+            afterHealthMessage,
+        ).filter { it.isNotBlank() }
+        return WatchSyncOutcome(
+            message = summary.message() + if (details.isEmpty()) "" else "\n\n" + details.joinToString("\n"),
+            batteryPercent = summary.battery.percent,
+            batteryCharging = summary.battery.charging,
+            wroteHealthData = healthMessage.startsWith("已保存到本应用"),
+            healthCompleted = healthCompleted,
+            deliveredNotifications = notificationMessage.startsWith("通知与撤回"),
+            notificationCompleted = notificationCompleted,
+        )
+    }
+}

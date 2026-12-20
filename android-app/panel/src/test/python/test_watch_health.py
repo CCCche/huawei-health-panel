@@ -1,0 +1,426 @@
+from contextlib import closing
+import base64
+import datetime as dt
+import gzip
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from db import open_health_db
+from dashboard_api import get_workout_detail_full
+from ecg import encode_waveform, get_record
+from watch_health import MAX_SAMPLES, import_watch_health
+
+
+def epoch_ms(year, month, day, hour, minute=0):
+    return int(dt.datetime(year, month, day, hour, minute).timestamp() * 1000)
+
+
+class WatchHealthImportTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp.name) / "panel.sqlite")
+        self.day_0505 = epoch_ms(2026, 12, 19, 8, 5)
+        self.day_0506 = self.day_0505 + 60_000
+        self.day_start = epoch_ms(2026, 12, 19, 0, 1)
+        self.sleep_light = epoch_ms(2026, 12, 18, 23, 0)
+        self.sleep_deep = epoch_ms(2026, 12, 18, 23, 30)
+        self.sleep_end = epoch_ms(2026, 12, 19, 0, 0)
+        self.captured = epoch_ms(2026, 12, 19, 8, 10)
+        self.payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "activity_samples": [
+                {
+                    "start_ms": self.day_0505,
+                    "steps": 100,
+                    "calories_mcal": 5000,
+                    "distance_m": 80,
+                    "heart_rate": 70,
+                    "spo2": 98,
+                },
+                {
+                    "start_ms": self.day_0506,
+                    "steps": 50,
+                    "calories_mcal": 3000,
+                    "distance_m": 40,
+                    "heart_rate": 80,
+                    "spo2": 97,
+                },
+            ],
+            "sleep_segments": [
+                {
+                    "start_ms": self.sleep_light,
+                    "end_ms": self.sleep_deep,
+                    "stage": "light",
+                },
+                {
+                    "start_ms": self.sleep_deep,
+                    "end_ms": self.sleep_end,
+                    "stage": "deep",
+                },
+            ],
+            "daily_totals": {
+                "start_ms": self.day_start,
+                "end_ms": self.day_0506,
+                "steps": 300,
+                "distance_m": 200,
+                "calories_kcal": 12,
+            },
+            "stress_samples": [
+                {
+                    "start_ms": self.day_0505,
+                    "end_ms": self.day_0505 + 60_000,
+                    "score": 55,
+                }
+            ],
+            "dictionary_samples": [
+                {"metric": "hrv", "start_ms": self.day_0505, "value": 54},
+                {
+                    "metric": "skin_temperature",
+                    "start_ms": self.day_0506,
+                    "value": 32.1,
+                },
+                {
+                    "metric": "body_temperature",
+                    "start_ms": self.day_0506,
+                    "value": 36.8,
+                },
+            ],
+            "workouts": [
+                {
+                    "start_ms": self.day_0505,
+                    "end_ms": self.day_0505 + 600_000,
+                    "sport_type_id": 257,
+                    "duration_s": 600,
+                    "distance_m": 3200,
+                    "calories_kcal": 123,
+                    "steps": 4321,
+                }
+            ],
+        }
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_imports_activity_vitals_and_sleep_into_hp_schema_idempotently(self):
+        result = json.loads(import_watch_health(self.database, json.dumps(self.payload)))
+        self.assertEqual(2, result["heart_samples"])
+        self.assertEqual(2, result["oxygen_samples"])
+        self.assertEqual(1, result["sleep_sessions"])
+        self.assertEqual(1, result["stress_samples"])
+        self.assertEqual(3, result["dictionary_samples"])
+        self.assertEqual(1, result["hrv_samples"])
+        self.assertEqual(1, result["wrist_temperature_samples"])
+        self.assertEqual(1, result["body_temperature_samples"])
+        self.assertEqual(1, result["workouts"])
+
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            day = connection.execute(
+                "SELECT * FROM daily_summary WHERE date = ?",
+                (dt.datetime.fromtimestamp(self.day_0505 / 1000).date().isoformat(),),
+            ).fetchone()
+            self.assertEqual(300, day["steps"])
+            self.assertEqual(200, day["distance_m"])
+            self.assertEqual(12, day["calories_kcal"])
+            self.assertEqual(70, day["hr_min"])
+            self.assertEqual(80, day["hr_max"])
+            self.assertEqual(75.0, day["hr_avg"])
+            self.assertEqual(80, day["hr_last"])
+            self.assertEqual(97, day["spo2_min"])
+            self.assertEqual(98, day["spo2_max"])
+            self.assertEqual(97.5, day["spo2_avg"])
+            self.assertEqual(55, day["stress_min"])
+            self.assertEqual(55, day["stress_max"])
+            self.assertEqual(55, day["stress_avg"])
+            self.assertEqual(1, day["stress_count"])
+            self.assertEqual(54, day["hrv_avg"])
+            self.assertEqual(32.1, day["skin_temp_baseline_delta"])
+            self.assertEqual(36.8, day["temp_avg"])
+            self.assertEqual(60, day["sleep_total_min"])
+            self.assertEqual(30, day["sleep_deep_min"])
+            self.assertEqual(30, day["sleep_light_min"])
+
+            sleep = connection.execute("SELECT * FROM sleep_sessions").fetchone()
+            self.assertEqual("night", sleep["session_type"])
+            self.assertEqual(60, sleep["total_sleep_min"])
+            stages = json.loads(sleep["stages_json"])
+            self.assertEqual(["light", "deep"], [row["stage"] for row in stages])
+
+            metrics = dict(
+                connection.execute(
+                    "SELECT metric, COUNT(*) FROM vitals_points GROUP BY metric"
+                ).fetchall()
+            )
+            self.assertEqual(
+                {
+                    "heart_rate": 2,
+                    "spo2": 2,
+                    "steps_hourly": 1,
+                    "calories_hourly": 1,
+                    "intensity_hourly": 1,
+                    "stress": 1,
+                    "hrv_rmssd": 1,
+                    "skin_temperature": 1,
+                    "body_temperature": 1,
+                },
+                metrics,
+            )
+            workout = connection.execute("SELECT * FROM workouts").fetchone()
+            self.assertEqual("户外步行", workout["sport_name"])
+            self.assertEqual(600, workout["duration_s"])
+            self.assertEqual(3200, workout["distance_m"])
+            self.assertEqual(123, workout["calories_kcal"])
+            self.assertEqual(4321, workout["steps"])
+            self.assertEqual(0, workout["has_gps"])
+
+        import_watch_health(self.database, json.dumps(self.payload))
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(
+                1, connection.execute("SELECT COUNT(*) FROM sleep_sessions").fetchone()[0]
+            )
+            self.assertEqual(
+                11, connection.execute("SELECT COUNT(*) FROM vitals_points").fetchone()[0]
+            )
+            self.assertEqual(1, connection.execute("SELECT COUNT(*) FROM workouts").fetchone()[0])
+
+    def test_invalid_values_are_ignored_and_oversized_payload_is_rejected(self):
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "activity_samples": [
+                {
+                    "start_ms": self.day_0505,
+                    "steps": 99999,
+                    "heart_rate": 300,
+                    "spo2": 10,
+                },
+                {
+                    "start_ms": self.day_0506,
+                    "heart_rate": 72,
+                },
+            ],
+            "sleep_segments": [
+                {
+                    "start_ms": self.sleep_end,
+                    "end_ms": self.sleep_light,
+                    "stage": "deep",
+                }
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(1, result["heart_samples"])
+        self.assertEqual(0, result["oxygen_samples"])
+        self.assertEqual(0, result["sleep_sessions"])
+
+        oversized = dict(self.payload)
+        oversized["activity_samples"] = [{}] * (MAX_SAMPLES + 1)
+        with self.assertRaisesRegex(ValueError, "数量异常"):
+            import_watch_health(self.database, json.dumps(oversized))
+
+    def test_true_sleep_stages_and_summary_replace_classic_segments(self):
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "activity_samples": [],
+            "sleep_segments": [
+                {
+                    "start_ms": self.sleep_light,
+                    "end_ms": self.sleep_end,
+                    "stage": "light",
+                }
+            ],
+            "true_sleep_nights": [
+                {
+                    "start_ms": self.sleep_light,
+                    "end_ms": self.sleep_end,
+                    "sleep_score": 88,
+                    "avg_heart_rate": 61,
+                    "avg_spo2": 97,
+                    "avg_hrv": 54,
+                    "avg_breath_rate": 15,
+                    "stages": [
+                        {
+                            "start_ms": self.sleep_light,
+                            "end_ms": self.sleep_deep,
+                            "stage": "light",
+                        },
+                        {
+                            "start_ms": self.sleep_deep,
+                            "end_ms": self.sleep_end,
+                            "stage": "deep",
+                        },
+                    ],
+                }
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(1, result["sleep_sessions"])
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            sleep = connection.execute("SELECT * FROM sleep_sessions").fetchone()
+            self.assertEqual(88, sleep["sleep_score"])
+            self.assertEqual(61, sleep["avg_hr"])
+            self.assertEqual(54, sleep["avg_hrv"])
+            self.assertEqual(15, sleep["avg_breath_rate"])
+            day = connection.execute("SELECT * FROM daily_summary").fetchone()
+            self.assertEqual(60, day["sleep_total_min"])
+            self.assertEqual(88, day["sleep_score"])
+            self.assertEqual(61, day["sleep_avg_hr"])
+            self.assertEqual(97, day["sleep_avg_spo2"])
+            self.assertEqual(54, day["sleep_avg_hrv"])
+            self.assertEqual(15, day["sleep_avg_breath_rate"])
+
+    def test_workout_heart_rate_populates_details_and_survives_summary_refresh(self):
+        start = self.day_0505
+        end = start + 120_000
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "activity_samples": [],
+            "workouts": [
+                {
+                    "start_ms": start,
+                    "end_ms": end,
+                    "sport_type_id": 257,
+                    "duration_s": 120,
+                    "distance_m": 180,
+                    "calories_kcal": 12,
+                    "steps": 200,
+                    "heart_rate_samples": [
+                        {"start_ms": start + 10_000, "bpm": 96},
+                        {"start_ms": start + 25_000, "bpm": 110},
+                        {"start_ms": start + 40_000, "bpm": 120},
+                        {"start_ms": start + 45_000, "bpm": 300},
+                        {"start_ms": end + 5_000, "bpm": 130},
+                    ],
+                    "gps_points": [
+                        [start + 5_000, 31.0, 121.0],
+                        [start + 15_000, 31.0001, 121.0001],
+                        [start + 30_000, 31.0002, 121.0002],
+                        [start + 40_000, 100.0, 121.0],
+                    ],
+                }
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(1, result["workouts"])
+        self.assertEqual(3, result["workout_heart_rate_samples"])
+        self.assertEqual(3, result["workout_gps_points"])
+
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            workout = connection.execute("SELECT * FROM workouts").fetchone()
+            self.assertEqual(96, workout["hr_min"])
+            self.assertEqual(108.7, workout["hr_avg"])
+            self.assertEqual(120, workout["hr_max"])
+            self.assertEqual(1, workout["has_gps"])
+            self.assertEqual(3, workout["gps_point_count"])
+            track_points = json.loads(gzip.decompress(workout["track_points_gz"]))
+            self.assertEqual(
+                [
+                    [start + 5_000, 31.0, 121.0, None, None, None],
+                    [start + 15_000, 31.0001, 121.0001, None, None, None],
+                    [start + 30_000, 31.0002, 121.0002, None, None, None],
+                ],
+                track_points,
+            )
+            self.assertEqual(
+                [96, 110, 120],
+                [
+                    int(row[0])
+                    for row in connection.execute(
+                        "SELECT value FROM vitals_points "
+                        "WHERE metric='heart_rate' ORDER BY ts_ms"
+                    )
+                ],
+            )
+            day = connection.execute("SELECT * FROM daily_summary").fetchone()
+            self.assertEqual(96, day["hr_min"])
+            self.assertEqual(108.7, day["hr_avg"])
+            self.assertEqual(120, day["hr_max"])
+            self.assertEqual(120, day["hr_last"])
+
+        detail = get_workout_detail_full(self.database, start, max_points=100)
+        self.assertEqual(3, len(detail["hr_series"]))
+        self.assertEqual([96, 110, 120], [point["hr"] for point in detail["hr_series"]])
+        self.assertEqual(3, len(detail["gps_track"]))
+        self.assertEqual(31.0, detail["gps_track"][0]["lat"])
+        self.assertEqual(121.0, detail["gps_track"][0]["lon"])
+        self.assertTrue(detail["has_gps"])
+
+        import_watch_health(self.database, json.dumps(payload))
+        payload["workouts"][0].pop("heart_rate_samples")
+        payload["workouts"][0].pop("gps_points")
+        import_watch_health(self.database, json.dumps(payload))
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            self.assertEqual(
+                3,
+                connection.execute(
+                    "SELECT COUNT(*) FROM vitals_points WHERE metric='heart_rate'"
+                ).fetchone()[0],
+            )
+            workout = connection.execute("SELECT * FROM workouts").fetchone()
+            self.assertEqual(96, workout["hr_min"])
+            self.assertEqual(108.7, workout["hr_avg"])
+            self.assertEqual(120, workout["hr_max"])
+            self.assertEqual(1, workout["has_gps"])
+            self.assertEqual(3, workout["gps_point_count"])
+            self.assertEqual(
+                track_points,
+                json.loads(gzip.decompress(workout["track_points_gz"])),
+            )
+
+    def test_imports_compressed_ecg_and_keeps_it_across_idempotent_syncs(self):
+        start = self.day_0505
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "ecg_records": [
+                {
+                    "start_ms": start,
+                    "end_ms": start + 30_000,
+                    "avg_hr": 72,
+                    "sample_rate_hz": 500,
+                    "duration_s": 30,
+                    "classification_code": 1,
+                    "source_version": "1.2.3",
+                    "waveform_gz_b64": base64.b64encode(
+                        encode_waveform([1.0] * 15_000)
+                    ).decode("ascii"),
+                },
+                {
+                    "start_ms": start + 60_000,
+                    "end_ms": start + 90_000,
+                    "avg_hr": 70,
+                    "classification_code": 3,
+                    "source_version": "1.2.3",
+                    "waveform_gz_b64": "not-base64",
+                },
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(1, result["ecg_records"])
+        record = get_record(self.database, start)
+        self.assertEqual(72, record["avg_hr"])
+        self.assertEqual(1, record["classification_code"])
+        self.assertEqual(15_000, len(record["waveform_mv"]))
+        self.assertEqual(1.0, record["waveform_mv"][0])
+        with closing(sqlite3.connect(self.database)) as connection:
+            meta = connection.execute("SELECT meta_json FROM ecg_records").fetchone()[0]
+        self.assertIn("watch_independent_ecg_v0", meta)
+
+        import_watch_health(self.database, json.dumps(payload))
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(
+                1,
+                connection.execute("SELECT COUNT(*) FROM ecg_records").fetchone()[0],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

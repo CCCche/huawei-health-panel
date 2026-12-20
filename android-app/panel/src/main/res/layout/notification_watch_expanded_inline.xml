@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="start|center_vertical"
+    android:orientation="horizontal"
+    android:paddingTop="0dp"
+    android:paddingBottom="6dp">
+
+    <TextView
+        android:id="@+id/watch_notification_device"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/watch_notification_device_placeholder"
+        android:textColor="?android:attr/textColorPrimary"
+        android:textSize="@dimen/watch_notification_text_size" />
+
+    <TextView
+        android:id="@+id/watch_notification_detail"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/watch_notification_inline_gap"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/watch_notification_detail_placeholder"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="@dimen/watch_notification_text_size" />
+</LinearLayout>
