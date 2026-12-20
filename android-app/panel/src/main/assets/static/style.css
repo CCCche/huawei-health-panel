@@ -4850,7 +4850,7 @@ html { overscroll-behavior-y: contain; }
 }
 
 .watch-battery-indicator > span {
-  transform: translateY(-0.5px);
+  transform: translateY(0.5px);
 }
 
 .watch-battery-indicator.is-high {
