@@ -10,6 +10,7 @@ from local_panel import (
     watch_pulse_arrhythmia_summary,
     watch_pulse_arrhythmia_sync_hint,
 )
+from research import get_research
 from watch_health import import_watch_health
 from watch_pulse_arrhythmia import classify_rr
 
@@ -81,6 +82,13 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
                 0,
                 connection.execute("SELECT COUNT(*) FROM pulse_arrhythmia").fetchone()[0],
             )
+        research = get_research(self.database, "research_heart")
+        self.assertEqual([], research["health_detections"])
+        self.assertEqual(self.start_ms, research["local_detections"][0]["time"])
+        self.assertEqual(
+            intervals,
+            research["local_details"][str(self.start_ms)]["intervals"],
+        )
 
     def test_unsupported_device_hides_the_entry_without_inventing_records(self):
         import_watch_health(
