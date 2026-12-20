@@ -303,9 +303,10 @@ internal class WatchSession(
                 start,
                 nowSeconds,
                 "读取步数、心率与血氧页数",
-            ).coerceAtMost(14)
-            for (page in 0 until pages) {
-                progress("同步步数、心率与血氧 ${page + 1}/$pages")
+            )
+            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(pages, 14)
+            for ((offset, page) in pageIndexes.withIndex()) {
+                progress("同步步数、心率与血氧 ${offset + 1}/${pageIndexes.size}")
                 samples += WatchFitnessProtocol.stepPage(
                     requestService(
                         WatchFitnessProtocol.SERVICE,
@@ -330,9 +331,10 @@ internal class WatchSession(
                 start,
                 nowSeconds,
                 "读取基础睡眠页数",
-            ).coerceAtMost(28)
-            for (page in 0 until pages) {
-                progress("同步基础睡眠 ${page + 1}/$pages")
+            )
+            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(pages, 28)
+            for ((offset, page) in pageIndexes.withIndex()) {
+                progress("同步基础睡眠 ${offset + 1}/${pageIndexes.size}")
                 sleep += WatchFitnessProtocol.sleepPage(
                     requestService(
                         WatchFitnessProtocol.SERVICE,

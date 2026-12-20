@@ -237,6 +237,17 @@ internal object WatchFitnessProtocol {
         return WatchFields.parse(response.requireBytes(0x81)).unsigned(2, 0)
     }
 
+    /**
+     * Huawei Fitness returns pages from oldest to newest. When a range has more pages than the
+     * per-sync budget, reading from zero would repeatedly return only the oldest hours and could
+     * never deliver current minute heart-rate samples. Prefer the newest bounded tail instead.
+     */
+    fun latestPageIndexes(pageCount: Int, limit: Int): List<Int> {
+        if (pageCount <= 0 || limit <= 0) return emptyList()
+        val count = minOf(pageCount, limit)
+        return (pageCount - count until pageCount).toList()
+    }
+
     fun stepPage(response: WatchFields): List<WatchFitnessSample> {
         if (response.has(127)) return emptyList()
         val outer = WatchWire.records(response.requireBytes(0x81))

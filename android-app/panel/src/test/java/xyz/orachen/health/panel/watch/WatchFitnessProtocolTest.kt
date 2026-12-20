@@ -62,6 +62,15 @@ class WatchFitnessProtocolTest {
     }
 
     @Test
+    fun selectsTheNewestBoundedPageTailInsteadOfReplayingOldPages() {
+        assertEquals(listOf(286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299),
+            WatchFitnessProtocol.latestPageIndexes(pageCount = 300, limit = 14))
+        assertEquals(listOf(0, 1, 2), WatchFitnessProtocol.latestPageIndexes(3, 14))
+        assertTrue(WatchFitnessProtocol.latestPageIndexes(0, 14).isEmpty())
+        assertTrue(WatchFitnessProtocol.latestPageIndexes(10, 0).isEmpty())
+    }
+
+    @Test
     fun parsesClassicSleepSegmentsAndDailyTotals() {
         val startSeconds = 1_800_000_000
         val stamp = ByteBuffer.allocate(6)
