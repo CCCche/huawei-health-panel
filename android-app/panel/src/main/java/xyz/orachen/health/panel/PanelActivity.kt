@@ -654,27 +654,6 @@ class PanelActivity : AppCompatActivity() {
             WatchFeaturePreferences.read(applicationContext).toString()
 
         @JavascriptInterface
-        fun watchPulseArrhythmiaSummary(): String = runCatching {
-            panelPython(applicationContext).callAttr(
-                "watch_pulse_arrhythmia_summary",
-                database.path,
-            ).toString()
-        }.getOrElse {
-            JSONObject()
-                .put(
-                    "capability",
-                    JSONObject()
-                        .put("state", "error")
-                        .put("reason_code", "summary_unavailable")
-                        .put("message", "暂时无法读取脉搏波心律失常记录。"),
-                )
-                .put("record_count", 0)
-                .put("recent", JSONArray())
-                .put("source_label", "本软件算法")
-                .toString()
-        }
-
-        @JavascriptInterface
         fun requestWatchFeaturePermissions() = runOnUiThread {
             if (!isDestroyed && !isFinishing) requestWatchFeaturePermissionsIfNeeded()
         }

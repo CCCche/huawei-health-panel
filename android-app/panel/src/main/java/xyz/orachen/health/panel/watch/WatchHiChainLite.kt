@@ -21,7 +21,7 @@ internal enum class WatchAuthenticationProtocol(
 internal object WatchAuthenticationNegotiation {
     fun resolve(reply: WatchFields): WatchAuthenticationProtocol {
         if (reply.resultCode() >= 0) {
-            throw WatchProtocolException("手表拒绝认证协商（返回码 ${reply.resultCode()}）")
+            throw WatchProtocolException("设备拒绝认证协商（返回码 ${reply.resultCode()}）")
         }
         val mode = reply.unsigned(1, -1)
         var selected = if (mode == 1) 100000 else -1
@@ -37,7 +37,7 @@ internal object WatchAuthenticationNegotiation {
 
             selected == 1 || selected == 2 -> WatchAuthenticationProtocol.HICHAIN_LITE
             else -> throw WatchProtocolException(
-                "手表要求尚未适配的认证方式（模式 $mode，认证类型 $selected）",
+                "设备要求尚未适配的认证方式（模式 $mode，认证类型 $selected）",
             )
         }
     }
@@ -94,7 +94,7 @@ internal object WatchHiChainLiteCrypto {
     ): ByteArray {
         val encrypted = response.requireBytes(1)
         val iv = response.requireBytes(2)
-        if (iv.size != 16) throw WatchProtocolException("手表返回的配对数据 IV 长度异常")
+        if (iv.size != 16) throw WatchProtocolException("设备返回的配对数据 IV 长度异常")
         val clear = try {
             WatchCrypto.aes(
                 encrypt = false,
@@ -105,9 +105,9 @@ internal object WatchHiChainLiteCrypto {
                 input = encrypted,
             )
         } catch (_: GeneralSecurityException) {
-            throw WatchAuthenticationException("无法验证手表返回的配对数据")
+            throw WatchAuthenticationException("无法验证设备返回的配对数据")
         }
-        if (clear.isEmpty()) throw WatchProtocolException("手表没有提供配对确认数据")
+        if (clear.isEmpty()) throw WatchProtocolException("设备没有提供配对确认数据")
         return clear
     }
 
@@ -212,7 +212,7 @@ internal class WatchHiChainLite(
         val pinReply = exchange.call(
             0x2c,
             WatchFields().put(1),
-            "等待手表确认配对（如手表出现提示，请在表上确认）",
+            "等待设备确认配对（如设备出现提示，请在设备上确认）",
         )
         val pairingKey = WatchHiChainLiteCrypto.decryptPin(
             pinReply,
@@ -221,7 +221,7 @@ internal class WatchHiChainLite(
         )
         val createdBinding = savedBinding == null
         val sessionKey = savedBinding?.copyOf() ?: random(16).also {
-            if (it.size != 16) throw WatchProtocolException("无法生成本应用的手表绑定密钥")
+            if (it.size != 16) throw WatchProtocolException("无法生成本应用的设备绑定密钥")
         }
         val clientNonce = random(16).also {
             if (it.size != 16) throw WatchProtocolException("无法生成认证随机数")
@@ -252,7 +252,7 @@ internal class WatchHiChainLite(
             nonce,
         ).copyOfRange(0, 32)
         if (!WatchCrypto.same(expected, challengeReply.bytesOrEmpty(1))) {
-            throw WatchAuthenticationException("手表挑战应答校验失败")
+            throw WatchAuthenticationException("设备挑战应答校验失败")
         }
 
         val address = syntheticLegacyAddress(phoneIdentifier)
@@ -293,7 +293,7 @@ internal class WatchHiChainLite(
         )
         if (bondReply.has(127) && bondReply.resultCode() != 100000) {
             throw WatchAuthenticationException(
-                "手表未接受本应用的独立绑定（返回码 ${bondReply.resultCode()}）",
+                "设备未接受本应用的独立绑定（返回码 ${bondReply.resultCode()}）",
             )
         }
         return WatchHiChainLiteSession(

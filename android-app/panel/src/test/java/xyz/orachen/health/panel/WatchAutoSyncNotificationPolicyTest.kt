@@ -40,6 +40,47 @@ class WatchAutoSyncNotificationPolicyTest {
     }
 
     @Test
+    fun failedSyncChangesCollapsedTextAndShowsReasonWhenExpanded() {
+        assertEquals(
+            "保活服务运行中",
+            WatchAutoSyncNotificationPolicy.collapsedText(syncFailed = false),
+        )
+        assertEquals(
+            "同步失败",
+            WatchAutoSyncNotificationPolicy.collapsedText(syncFailed = true),
+        )
+        assertEquals(
+            "同步失败：设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。",
+            WatchAutoSyncNotificationPolicy.content(
+                "HUAWEI WATCH Sample-1A2B",
+                "12-20 23:10",
+                "  设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。  ",
+            ),
+        )
+    }
+
+    @Test
+    fun legacyVerboseFailureQuoteKeepsOnlyTheActualReason() {
+        val legacy = """
+            本应用与手表的独立连接已建立。
+            绑定：正在使用本应用保存在本机的绑定。
+            手表支持的能力：实况窗、真睡眠、心电图。
+            健康服务：步数、睡眠、心率与体征字典。
+            基础健康同步未完成：设备连接等待超时，请保持手机亮屏，并确认设备靠近手机后重试。
+            已保存到本应用：每日汇总 8 天、心率 164 条。
+        """.trimIndent()
+
+        assertEquals(
+            "同步失败：基础健康同步未完成：设备连接等待超时，请保持手机亮屏，并确认设备靠近手机后重试。",
+            WatchAutoSyncNotificationPolicy.content(
+                "HUAWEI WATCH Sample-1A2B",
+                "12-20 23:30",
+                legacy,
+            ),
+        )
+    }
+
+    @Test
     fun expandedLayoutStaysInlineUntilMeasuredContentExceedsAvailableWidth() {
         val availableWidthPx = WatchAutoSyncNotificationPolicy.availableContentWidthPx(
             screenWidthPx = 1440,

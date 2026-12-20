@@ -187,7 +187,7 @@ internal class WatchConnectionCheck(private val context: Context) {
         val percent = value?.singleOrNull()?.let { it.toInt() and 255 }?.takeIf {
             status == BluetoothGatt.GATT_SUCCESS && it in 0..100
         }
-        finish("$summary\n" + (percent?.let { "手表电量：$it%。" } ?: "未读取到有效电量。"))
+        finish("$summary\n" + (percent?.let { "设备电量：$it%。" } ?: "未读取到有效电量。"))
     }
 
     private fun finish(
@@ -197,6 +197,10 @@ internal class WatchConnectionCheck(private val context: Context) {
         requiresRebind: Boolean = false,
     ) {
         val result = deliver
+        if (ownsGate && !success && !retryable) {
+            WatchDevicePreferences.recordSync(app, message, success = false)
+            WatchDeviceSpacePublisher.publishDisconnected(app)
+        }
         cancel()
         result?.invoke(WatchConnectResult(message, success, retryable, requiresRebind))
     }
@@ -234,7 +238,7 @@ internal class WatchConnectionCheck(private val context: Context) {
         if (!WatchSyncGate.tryAcquire()) {
             result(
                 WatchConnectResult(
-                    message = "另一个手表同步任务正在进行，请稍后重试。",
+                    message = "另一个设备同步任务正在进行，请稍后重试。",
                     success = false,
                     retryable = true,
                 ),
@@ -267,9 +271,9 @@ internal class WatchConnectionCheck(private val context: Context) {
                 main.post {
                     if (socket === classicSocket) {
                         scheduleTimeout(sessionTimeoutMs) {
-                            finish("本应用与手表的连接等待超时。请确认手表已亮屏并保持靠近手机。")
+                            finish("设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。")
                         }
-                        progress("经典蓝牙已连接，正在完成本应用与手表的认证")
+                        progress("经典蓝牙已连接，正在完成本应用与设备的认证")
                     }
                 }
                 val outcome = WatchSyncRunner.run(
@@ -281,8 +285,8 @@ internal class WatchConnectionCheck(private val context: Context) {
                         android.util.Log.d("WatchSync", stage)
                         main.post {
                             if (socket === classicSocket) {
-                        scheduleTimeout(sessionTimeoutMs) {
-                                    finish("本应用与手表的连接等待超时。请确认手表已亮屏并保持靠近手机。")
+                                scheduleTimeout(sessionTimeoutMs) {
+                                    finish("设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。")
                                 }
                                 progress(stage)
                             }
@@ -300,9 +304,14 @@ internal class WatchConnectionCheck(private val context: Context) {
                         outcome.batteryCharging,
                     )
                 }
+                val displayMessage = if (outcome.healthCompleted) {
+                    outcome.message
+                } else {
+                    outcome.failureMessage
+                }
                 WatchDevicePreferences.recordSync(
                     app,
-                    outcome.message,
+                    displayMessage,
                     success = outcome.healthCompleted,
                     battery = outcome.batteryPercent,
                 )
@@ -320,50 +329,36 @@ internal class WatchConnectionCheck(private val context: Context) {
                 main.post {
                     if (socket === classicSocket) {
                         finish(
-                            outcome.message,
+                            displayMessage,
                             success = outcome.healthCompleted,
                         )
                     }
                 }
             } catch (error: WatchAuthenticationException) {
-                WatchDevicePreferences.recordSync(
-                    app,
-                    error.message ?: "手表拒绝了本应用保存的旧绑定。",
-                    success = false,
-                )
-                WatchDeviceSpacePublisher.publishDisconnected(app)
                 main.post {
                     if (socket === classicSocket) {
                         finish(
-                            error.message ?: "手表拒绝了本应用保存的旧绑定。",
+                            error.message ?: "设备拒绝了本应用保存的旧绑定。",
                             success = false,
                             requiresRebind = true,
                         )
                     }
                 }
             } catch (error: WatchProtocolException) {
-                WatchDevicePreferences.recordSync(
-                    app,
-                    error.message ?: "本应用的手表连接检查失败。",
-                    success = false,
-                )
-                WatchDeviceSpacePublisher.publishDisconnected(app)
                 main.post {
                     if (socket === classicSocket) {
                         finish(
-                            error.message ?: "本应用的手表连接检查失败。",
+                            error.message ?: "本应用的设备连接检查失败。",
                             success = false,
                         )
                     }
                 }
             } catch (_: IOException) {
                 val message = if (connected) {
-                    "本应用与手表的连接已中断：手表已断开或未完成认证。"
+                    "设备连接已中断：设备已断开或未完成认证。"
                 } else {
-                    "经典蓝牙 RFCOMM 未连接：通道可能正被华为运动健康占用，或手表已断开。"
+                    "经典蓝牙 RFCOMM 未连接：通道可能正被华为运动健康占用，或设备已断开。"
                 }
-                WatchDevicePreferences.recordSync(app, message, success = false)
-                WatchDeviceSpacePublisher.publishDisconnected(app)
                 main.post {
                     if (socket === classicSocket) {
                         finish(message, success = false)
@@ -379,7 +374,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                 main.post {
                     if (socket === classicSocket) {
                         finish(
-                            "本应用的手表连接初始化失败，请确认系统存储和蓝牙状态正常。",
+                            "本应用的设备连接初始化失败，请确认系统存储和蓝牙状态正常。",
                             success = false,
                         )
                     }

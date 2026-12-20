@@ -2,6 +2,7 @@ package xyz.orachen.health.panel.watch
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -70,6 +71,14 @@ class WatchPulseArrhythmiaTest {
         )
         assertTrue(capability.message.contains("207"))
         assertNotNull(json.getJSONArray("pulse_arrhythmia_records"))
+    }
+
+    @Test
+    fun largePulseWindowIsSplitBelowObservedFirmwareStallSize() {
+        assertTrue(
+            WatchPulseArrhythmiaProtocol.requiresWindowSplit(114 * 1024),
+        )
+        assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(53 * 1024))
     }
 
     private fun file(dictionary: Int = WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS): ByteArray {

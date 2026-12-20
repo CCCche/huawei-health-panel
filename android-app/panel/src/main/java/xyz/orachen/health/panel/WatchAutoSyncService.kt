@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit
 internal object WatchAutoSyncNotificationPolicy {
     const val COLLAPSED_TITLE = "Health Panel"
     const val COLLAPSED_TEXT = "保活服务运行中"
+    const val COLLAPSED_FAILURE_TEXT = "同步失败"
     const val CONTENT_HORIZONTAL_INSET_DP = 108f
 
     fun title(deviceName: String?): String {
@@ -41,13 +42,16 @@ internal object WatchAutoSyncNotificationPolicy {
             ?.trim()
             ?.take(48)
             .orEmpty()
-        return clean.ifEmpty { "Health Panel · 手表后台服务" }
+        return clean.ifEmpty { "Health Panel · 穿戴设备后台服务" }
     }
 
     fun content(
         deviceName: String?,
         lastSyncLabel: String?,
+        failureReason: String? = null,
     ): String {
+        val reason = conciseFailureReason(failureReason)
+        if (reason.isNotEmpty()) return "同步失败：$reason"
         if (deviceName.isNullOrBlank()) return "尚未绑定穿戴设备"
         val lastSync = lastSyncLabel
             ?.trim()
@@ -55,6 +59,33 @@ internal object WatchAutoSyncNotificationPolicy {
             ?.takeIf { it.isNotEmpty() }
             ?: "尚未同步"
         return "上次同步 $lastSync"
+    }
+
+    fun collapsedText(syncFailed: Boolean): String =
+        if (syncFailed) COLLAPSED_FAILURE_TEXT else COLLAPSED_TEXT
+
+    private fun conciseFailureReason(value: String?): String {
+        val lines = value
+            ?.lineSequence()
+            ?.map { it.replace(Regex("\\s+"), " ").trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toList()
+            .orEmpty()
+        if (lines.isEmpty()) return ""
+        val markers = listOf(
+            "未完成",
+            "失败",
+            "超时",
+            "中断",
+            "无法",
+            "不可用",
+            "未确认",
+            "未连接",
+            "拒绝",
+            "请保持手机亮屏",
+        )
+        return (lines.firstOrNull { line -> markers.any(line::contains) } ?: lines.first())
+            .take(180)
     }
 
     fun availableContentWidthPx(screenWidthPx: Int, density: Float): Float =
@@ -140,6 +171,9 @@ class WatchAutoSyncService : Service() {
             private set
 
         @Volatile
+        private var activeInstance: WatchAutoSyncService? = null
+
+        @Volatile
         private var sleepInterruptor: (() -> Unit)? = null
 
         fun start(context: Context) {
@@ -162,7 +196,7 @@ class WatchAutoSyncService : Service() {
                 return
             }
             if (WatchDevicePreferences.device(app) == null) {
-                statusText = "等待完成一次手动手表同步"
+                statusText = "等待完成一次手动设备同步"
                 WatchDiagnosticLog.warn(
                     app,
                     "sync",
@@ -192,6 +226,17 @@ class WatchAutoSyncService : Service() {
                     Intent(app, WatchAutoSyncService::class.java).setAction(ACTION_SYNC_NOW),
                 )
             }
+        }
+
+        fun refreshNotification(context: Context, message: String? = null) {
+            val service = activeInstance ?: return
+            val next = message
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(160)
+                ?.takeIf { it.isNotEmpty() }
+            if (next != null) statusText = next
+            service.updateStatus(statusText)
         }
 
         fun refreshHealthOnForeground(context: Context) {
@@ -330,6 +375,7 @@ class WatchAutoSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         running = true
         WatchDiagnosticsContext.attach(applicationContext)
         sleepInterruptor = { interruptSleepListener() }
@@ -397,7 +443,19 @@ class WatchAutoSyncService : Service() {
     private fun runLoop() {
         while (!stopped) {
             val succeeded = runCatching { syncOnce() }.getOrElse { error ->
-                updateStatus("后台同步异常：${error.javaClass.simpleName}")
+                val detail = error.message
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.take(160)
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: error.javaClass.simpleName
+                val message = "后台同步异常：$detail"
+                WatchDevicePreferences.recordSync(
+                    applicationContext,
+                    message,
+                    success = false,
+                )
+                updateStatus(message)
                 false
             }
             if (stopped) break
@@ -549,7 +607,7 @@ class WatchAutoSyncService : Service() {
         }
         val saved = WatchDevicePreferences.device(app)
         if (saved == null) {
-            updateStatus("等待完成一次手动手表同步")
+            updateStatus("等待完成一次手动设备同步")
             return false
         }
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
@@ -566,7 +624,7 @@ class WatchAutoSyncService : Service() {
         val device = try {
             adapter.getRemoteDevice(saved.address)
         } catch (error: IllegalArgumentException) {
-            failSync("已保存的手表地址无效", error)
+            failSync("已保存的设备地址无效", error)
             return false
         }
         if (device.bondState != BluetoothDevice.BOND_BONDED) {
@@ -581,7 +639,7 @@ class WatchAutoSyncService : Service() {
                 ((liveEnabled || gameFlashback) && WatchLiveWindowQueue.hasWork()) ||
                 (wifiEnabled && WatchWifiSyncQueue.hasWork())
         if (!WatchSyncGate.tryAcquire()) {
-            updateStatus("另一个手表同步正在进行，稍后重试")
+            updateStatus("另一个设备同步正在进行，稍后重试")
             return false
         }
         var opened: BluetoothSocket? = null
@@ -596,7 +654,7 @@ class WatchAutoSyncService : Service() {
             armWatchdog(opened, 60_000L)
             updateStatus(
                 when {
-                    hasReminderWork -> "已连接，正在发送手表提醒"
+                    hasReminderWork -> "已连接，正在发送设备提醒"
                     hasBatteryWork -> "已连接，正在发送电量提醒"
                     hasWifiWork -> "已连接，正在发送保存的 Wi-Fi 网络"
                     hasLiveWork -> "已连接，正在发送实况窗"
@@ -625,7 +683,7 @@ class WatchAutoSyncService : Service() {
                             handledInteractiveWork = true
                             notificationChannelReady = session.deliverWatchNotifications()
                             if (notificationChannelReady) {
-                                messages += "通知与撤回已发送到手表。"
+                                messages += "通知与撤回已发送到设备。"
                             }
                         }
                         if (batteryAlerts &&
@@ -635,7 +693,7 @@ class WatchAutoSyncService : Service() {
                             val ready = notificationChannelReady || session.enableNotifications()
                             if (ready) {
                                 val count = WatchBatteryAlertEngine.deliverPendingToWatch(session)
-                                if (count > 0) messages += "已发送 $count 条电量提醒到手表。"
+                                if (count > 0) messages += "已发送 $count 条电量提醒到设备。"
                             }
                         }
                         if (reminderBridge && WatchReminderQueue.hasWork()) {
@@ -710,9 +768,10 @@ class WatchAutoSyncService : Service() {
                 (!hasBatteryWork || outcome.notificationCompleted) &&
                 (!hasLiveWork || outcome.notificationCompleted) &&
                 (!hasWifiWork || outcome.notificationCompleted)
+            val storedMessage = if (workSucceeded) outcome.message else outcome.failureMessage
             WatchDevicePreferences.recordSync(
                 app,
-                outcome.message,
+                storedMessage,
                 success = workSucceeded,
                 battery = outcome.batteryPercent,
             )
@@ -759,25 +818,25 @@ class WatchAutoSyncService : Service() {
                 batteryOnlyRefresh -> "设备空间电量已刷新 ${saved.name} · $time"
                 !background && deviceSpace -> "设备空间已更新 ${saved.name} · $time"
                 background -> "已同步 ${saved.name} · $time · 电量 ${outcome.batteryPercent}%"
-                periodicBatterySampling -> "手表电量已检查 · ${outcome.batteryPercent}% · $time"
+                periodicBatterySampling -> "设备电量已检查 · ${outcome.batteryPercent}% · $time"
                 else -> "通知已镜像到 ${saved.name} · $time"
             }
-            updateStatus(label)
+            updateStatus(if (workSucceeded) label else outcome.failureMessage)
             workSucceeded
         } catch (error: WatchProtocolException) {
-            failSync("后台认证失败：${error.message ?: "手表未确认"}", error)
+            failSync("后台认证失败：${error.message ?: "设备未确认"}", error)
             false
         } catch (error: SecurityException) {
             failSync("附近设备权限不可用", error)
             false
         } catch (error: GeneralSecurityException) {
-            failSync("本应用保存的手表绑定无法解密", error)
+            failSync("本应用保存的设备绑定无法解密", error)
             false
         } catch (error: IOException) {
             if (stopped) {
                 false
             } else if (sleepListenerWakeRequested) {
-                updateStatus("正在切换手表会话")
+                updateStatus("正在切换设备会话")
                 false
             } else {
                 failSync("经典蓝牙通道暂不可用，稍后重试", error)
@@ -910,7 +969,7 @@ class WatchAutoSyncService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "手表后台同步",
+                "穿戴设备后台同步",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "显示穿戴设备名称、上次同步时间和后台服务状态，不包含电量、地址或健康数据"
@@ -929,6 +988,7 @@ class WatchAutoSyncService : Service() {
         )
         val device = WatchDevicePreferences.device(this)
         val lastSyncMs = WatchDevicePreferences.lastSyncMs(this)
+        val syncFailed = lastSyncMs > 0L && !WatchDevicePreferences.lastSyncSucceeded(this)
         val lastSyncLabel = if (lastSyncMs > 0L) {
             java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(lastSyncMs))
@@ -938,17 +998,21 @@ class WatchAutoSyncService : Service() {
         val content = WatchAutoSyncNotificationPolicy.content(
             device?.name,
             lastSyncLabel,
+            if (syncFailed) WatchDevicePreferences.lastSyncMessage(this) else null,
         )
+        val collapsedText = WatchAutoSyncNotificationPolicy.collapsedText(syncFailed)
         val expandedTitle = WatchAutoSyncNotificationPolicy.title(device?.name)
         val collapsedView = RemoteViews(
             packageName,
             R.layout.notification_watch_collapsed,
-        )
+        ).apply {
+            setTextViewText(R.id.watch_notification_status, collapsedText)
+        }
         val expandedView = buildExpandedNotificationView(expandedTitle, content)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_health)
             .setContentTitle(WatchAutoSyncNotificationPolicy.COLLAPSED_TITLE)
-            .setContentText(WatchAutoSyncNotificationPolicy.COLLAPSED_TEXT)
+            .setContentText(collapsedText)
             .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(collapsedView)
             .setCustomBigContentView(expandedView)
@@ -991,6 +1055,7 @@ class WatchAutoSyncService : Service() {
 
     override fun onDestroy() {
         stopped = true
+        if (activeInstance === this) activeInstance = null
         WatchDiagnosticLog.info(applicationContext, "sync", "service_destroyed")
         cancelWatchdog()
         batteryAlertMonitor.stop()

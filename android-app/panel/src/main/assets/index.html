@@ -52,7 +52,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=132">
+  <link rel="stylesheet" href="/static/style.css?v=135">
   <link rel="stylesheet" href="/static/ai-insight.css?v=17">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
@@ -122,6 +122,7 @@
       </div>
       <div class="mobile-header-right">
         <button id="mobile-sync-pill" class="sync-chip" type="button" aria-label="立即同步本应用数据"><span class="sync-dot" aria-hidden="true"></span><span id="mobile-sync-text">已同步</span></button>
+        <span id="mobile-watch-battery" class="liquid-pill icon-circle-btn watch-battery-indicator hidden" role="status" aria-live="polite" aria-label="尚未读取设备电量"><span id="mobile-watch-battery-value">--</span></span>
         <button id="layout-custom-btn" class="liquid-pill icon-circle-btn layout-custom-btn hidden" type="button" aria-pressed="false" aria-label="自定义显示与排序">
           <svg class="layout-custom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8"/><path d="M16 7h4"/><circle cx="14" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/></svg>
         </button>
@@ -247,6 +248,14 @@
             <button class="liquid-pill icon-circle-btn layout-custom-btn layout-custom-desktop" id="summary-custom-btn-desktop" type="button" data-custom-tab="summary" aria-pressed="false" aria-label="自定义摘要页显示与排序">
               <svg class="layout-custom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8"/><path d="M16 7h4"/><circle cx="14" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/></svg>
             </button>
+          </div>
+        </div>
+
+        <div id="summary-sync-failure" class="summary-sync-failure" role="alert" hidden>
+          <span class="summary-sync-failure-icon" aria-hidden="true">!</span>
+          <div class="summary-sync-failure-copy">
+            <div class="summary-sync-failure-title">同步失败</div>
+            <div id="summary-sync-failure-reason" class="summary-sync-failure-reason"></div>
           </div>
         </div>
 
@@ -759,13 +768,6 @@
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="true" aria-label="后台自动同步" data-watch-feature="background_sync"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
               </div>
-              <div class="ai-settings-row hidden" id="watch-pulse-arrhythmia-row">
-                <div>
-                  <div class="row-title">脉搏波心律失常</div>
-                  <div class="row-sub" id="watch-pulse-arrhythmia-row-status">正在读取设备能力…</div>
-                </div>
-                <button type="button" class="ios-btn-secondary" id="watch-pulse-arrhythmia-open">查看分析</button>
-              </div>
               <div class="watch-battery-divider"></div>
               <div class="ai-settings-row">
                 <div>
@@ -775,7 +777,6 @@
                 <button type="button" class="ios-btn-secondary" id="huawei-health-control-toggle" aria-label="切换华为运动健康启用状态" disabled>检查中</button>
               </div>
             </div>
-            <div class="ai-settings-note hidden" id="watch-pulse-arrhythmia-unavailable"></div>
             <div class="ai-settings-note">只切换当前用户的启用状态，不会卸载或清除账号、配对与健康数据；停用后会释放蓝牙连接，可随时恢复。</div>
             <div class="ai-settings-card watch-keep-alive-card">
               <div class="ai-settings-row">
@@ -937,23 +938,6 @@
           <div class="ai-modal-scroll">
             <div class="ai-settings-card" id="watch-compatibility-details"></div>
             <div class="ai-settings-note">这些信息只描述设备本次连接所声明的协议能力，不包含账号、绑定密钥或健康数据。</div>
-          </div>
-        </div>
-      </dialog>
-      <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
-
-      <dialog id="watch-pulse-arrhythmia-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-pulse-arrhythmia-title">
-        <div class="glass-modal-surface">
-          <div class="glass-modal-header">
-            <div>
-              <h2 id="watch-pulse-arrhythmia-title" class="glass-modal-title">脉搏波心律失常</h2>
-              <p class="glass-modal-sub">从当前穿戴设备直接读取的逐拍记录</p>
-            </div>
-            <button type="button" class="glass-modal-close-btn" id="watch-pulse-arrhythmia-close">完成</button>
-          </div>
-          <div class="ai-modal-scroll">
-            <div id="watch-pulse-arrhythmia-content"></div>
-            <div class="ai-settings-note">本软件根据设备返回的 RR 间期和 PPG 振幅计算分类与图表，相同记录也会出现在「心脏健康研究」的“本软件算法”数据源中。结果仅用于查看健康趋势；“疑似房颤”和“疑似早搏”不等同于医疗诊断，华为官方结论只有在设备明确返回时才会单独标注。</div>
           </div>
         </div>
       </dialog>
@@ -1660,7 +1644,7 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
   <script src="/static/body-anatomy.js?v=1"></script>
-  <script src="/static/app.js?v=154"></script>
+  <script src="/static/app.js?v=157"></script>
   <script src="/static/ai-insight.js?v=6"></script>
   <script src="/static/training-plan.js?v=2"></script>
   <script src="/static/health-connect.js?v=2"></script>

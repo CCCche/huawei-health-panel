@@ -84,7 +84,7 @@ class WatchConnectSyncControllerTest {
     fun stateTellsTheHpDialogWhenRebindIsAvailable() {
         val state = WatchConnectSyncState(
             phase = "error",
-            headline = "手表拒绝了本应用当前绑定",
+            headline = "设备拒绝了本应用当前绑定",
             detail = "会话认证失败",
             devices = emptyList(),
             canRebind = true,

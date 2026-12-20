@@ -40,11 +40,11 @@ internal class WatchHiChain(
         }
 
         val firstReply = step(1, start, last = false)
-            ?: throw WatchProtocolException("手表没有返回认证数据")
+            ?: throw WatchProtocolException("设备没有返回认证数据")
         val peerIdentity = WatchCrypto.decodeHex(firstReply.getString("peerAuthId"))
         val peerSalt = WatchCrypto.decodeHex(firstReply.getString("isoSalt"))
         if (peerSalt.size != 16) {
-            throw WatchProtocolException("手表返回的认证随机数长度异常")
+            throw WatchProtocolException("设备返回的认证随机数长度异常")
         }
         val pairingKey = WatchCrypto.hmacSha256(savedSecret, seed)
         val peerProof = WatchCrypto.hmacSha256(
@@ -59,7 +59,7 @@ internal class WatchHiChain(
                 WatchCrypto.decodeHex(firstReply.getString("token")),
             )
         ) {
-            throw WatchAuthenticationException("手表身份校验失败，请检查本应用保存的绑定")
+            throw WatchAuthenticationException("设备身份校验失败，请检查本应用保存的绑定")
         }
 
         val secondReply = step(
@@ -79,13 +79,13 @@ internal class WatchHiChain(
                     ),
                 ),
             last = false,
-        ) ?: throw WatchProtocolException("手表没有返回认证回执")
+        ) ?: throw WatchProtocolException("设备没有返回认证回执")
         if (!WatchCrypto.same(
                 WatchCrypto.hmacSha256(pairingKey, zero),
                 WatchCrypto.decodeHex(secondReply.getString("returnCodeMac")),
             )
         ) {
-            throw WatchAuthenticationException("手表配对回执校验失败")
+            throw WatchAuthenticationException("设备配对回执校验失败")
         }
 
         val salts = WatchCrypto.concat(localSalt, peerSalt)
@@ -112,7 +112,7 @@ internal class WatchHiChain(
                     .put("nonce", WatchCrypto.hex(iv))
                     .put("encData", WatchCrypto.hex(encryptedChallenge)),
                 last = false,
-            ) ?: throw WatchProtocolException("手表没有返回绑定数据")
+            ) ?: throw WatchProtocolException("设备没有返回绑定数据")
             result = WatchCrypto.aes(
                 encrypt = false,
                 gcm = true,
@@ -122,7 +122,7 @@ internal class WatchHiChain(
                 input = WatchCrypto.decodeHex(thirdReply.getString("encAuthToken")),
             )
             if (result.size != 32 && result.size != 16) {
-                throw WatchProtocolException("手表返回了不支持的绑定数据长度")
+                throw WatchProtocolException("设备返回了不支持的绑定数据长度")
             }
         } else {
             result = WatchCrypto.deriveKey(
@@ -193,31 +193,31 @@ internal class WatchHiChain(
         val response = exchange.call(
             0x28,
             request,
-            (if (creatingBinding) "首次配对，请在手表上确认 " else "会话认证 ") + number,
+            (if (creatingBinding) "首次配对，请在设备上确认 " else "会话认证 ") + number,
         )
         val responseType = response.unsigned(4, -1)
         if (last) {
             if (responseType <= 0) {
-                throw WatchProtocolException("手表没有确认认证完成（类型 $responseType）")
+                throw WatchProtocolException("设备没有确认认证完成（类型 $responseType）")
             }
             return null
         }
         if (responseType != 0) {
-            throw WatchProtocolException("手表认证应答类型异常：$responseType")
+            throw WatchProtocolException("设备认证应答类型异常：$responseType")
         }
         try {
             val root = JSONObject(String(response.requireBytes(1), StandardCharsets.UTF_8))
             val reply = root.optJSONObject("payload")
-                ?: throw WatchProtocolException("手表认证应答缺少 payload")
+                ?: throw WatchProtocolException("设备认证应答缺少 payload")
             val errorCode = reply.optInt("errorCode", 0)
             if (errorCode != 0) {
                 throw WatchAuthenticationException(
-                    "手表拒绝 $stageName，错误码 $errorCode",
+                    "设备拒绝 $stageName，错误码 $errorCode",
                 )
             }
             return reply
         } catch (error: JSONException) {
-            throw WatchProtocolException("手表认证应答不是有效 JSON")
+            throw WatchProtocolException("设备认证应答不是有效 JSON")
         }
     }
 }

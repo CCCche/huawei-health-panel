@@ -1327,6 +1327,26 @@
   let lastLocalEventSeq = -1;
   let lastLocalToastKey = "";
   let researchIssuesExpanded = false;
+  const LEGACY_SUMMARY_SYNC_FAILURE_KEY = "health_panel_summary_sync_failure_v1";
+
+  function saveLegacySummarySyncFailure(message) {
+    const reason = conciseSyncFailureMessage(message).slice(0, 600);
+    try {
+      if (reason) {
+        localStorage.setItem(LEGACY_SUMMARY_SYNC_FAILURE_KEY, reason);
+      } else {
+        localStorage.removeItem(LEGACY_SUMMARY_SYNC_FAILURE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function readLegacySummarySyncFailure() {
+    try {
+      return String(localStorage.getItem(LEGACY_SUMMARY_SYNC_FAILURE_KEY) || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
 
   const ONBOARDING_KEY = "hwh_onboarding_v1_done";
 
@@ -1519,6 +1539,24 @@
     let syncStartedAt = 0;
     let progressFloor = 0;
     let currentProgress = 0;
+    let progressStage = "";
+
+    function cleanProgressStage(value) {
+      return String(value || "")
+        .replace(/\b\d{10,}\s*(?:[-–~至]\s*\d{10,})?\b/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 72);
+    }
+
+    function formatProgressLabel(percent, stage) {
+      const rounded = Math.round(percent);
+      const content = cleanProgressStage(stage)
+        .replace(/\s*\d+\s*%\s*$/, "")
+        .trim();
+      if (!content) return `${rounded}%`;
+      return `${content} · ${rounded}%`;
+    }
 
     function clearTimers() {
       clearTimeout(settleTimer);
@@ -1540,27 +1578,63 @@
     }
 
     function resetIdle() {
+      const preserveFinishedState = phase === "done" || phase === "error";
       clearTimers();
       phase = "idle";
       ready = false;
-      indicator.classList.remove("is-dragging", "is-visible", "is-ready", "is-syncing", "is-done", "is-error");
+      if (preserveFinishedState) {
+        indicator.classList.add("is-dismissing");
+        mainContent.classList.add("ptr-spring-back");
+        mainContent.style.transform = "translate3d(0, 0px, 0)";
+        finishTimer = setTimeout(() => {
+          indicator.classList.remove(
+            "is-dragging",
+            "is-visible",
+            "is-ready",
+            "is-syncing",
+            "is-done",
+            "is-error",
+            "is-dismissing",
+          );
+          indicator.style.opacity = "";
+          indicator.style.transform = "";
+          setRingProgress(0);
+          currentProgress = 0;
+          progressFloor = 0;
+          progressStage = "";
+          label.textContent = "继续下拉增量刷新";
+          clearMainTransform();
+        }, 340);
+        return;
+      }
+      indicator.classList.remove(
+        "is-dragging",
+        "is-visible",
+        "is-ready",
+        "is-syncing",
+        "is-done",
+        "is-error",
+        "is-dismissing",
+      );
       indicator.style.opacity = "";
       indicator.style.transform = "";
       setRingProgress(0);
       currentProgress = 0;
       progressFloor = 0;
+      progressStage = "";
       label.textContent = "继续下拉增量刷新";
       mainContent.classList.add("ptr-spring-back");
       mainContent.style.transform = "translate3d(0, 0px, 0)";
       finishTimer = setTimeout(clearMainTransform, 340);
     }
 
-    function applyProgress(value) {
+    function applyProgress(value, stage) {
       if (phase !== "syncing") return;
       const percent = Math.max(0, Math.min(100, Number(value) || 0));
       currentProgress = percent;
+      if (stage !== undefined) progressStage = cleanProgressStage(stage);
       setRingProgress(percent / 100);
-      label.textContent = `${Math.round(percent)}%`;
+      label.textContent = formatProgressLabel(percent, progressStage);
     }
 
     function stateProgressHint(st) {
@@ -1595,7 +1669,7 @@
           if (ready) triggerNativeHaptic("tick");
         }
         indicator.classList.add("is-dragging", "is-visible");
-        indicator.classList.remove("is-done", "is-error", "is-syncing");
+        indicator.classList.remove("is-done", "is-error", "is-syncing", "is-dismissing");
         const opacity = Math.max(0, Math.min(1, effective / 44));
         const scale = 0.86 + 0.14 * progress;
         const shiftY = Math.max(-18, Math.min(18, (visualY - 46) * 0.35));
@@ -1617,14 +1691,15 @@
         ready = false;
         phase = "syncing";
         triggerNativeHaptic("confirm");
-        indicator.classList.remove("is-ready", "is-done", "is-error");
+        indicator.classList.remove("is-ready", "is-done", "is-error", "is-dismissing");
         indicator.classList.add("is-visible", "is-syncing");
         indicator.style.opacity = "";
         indicator.style.transform = "";
         syncStartedAt = performance.now();
         progressFloor = localSyncState.busy ? 12 : 8;
         currentProgress = 0;
-        applyProgress(progressFloor);
+        progressStage = "正在准备同步";
+        applyProgress(progressFloor, progressStage);
         progressTimer = setInterval(() => {
           if (phase !== "syncing") return;
           const elapsedMs = Math.max(0, performance.now() - syncStartedAt);
@@ -1642,15 +1717,16 @@
         if (phase !== "syncing") return;
         progressFloor = Math.max(progressFloor, stateProgressHint(st));
         const elapsedMs = Math.max(0, performance.now() - syncStartedAt);
+        const stage = st?.detail || st?.headline || st?.message || progressStage;
         applyProgress(Math.min(92, Math.max(
           progressFloor,
           10 + elapsedMs / 280,
-        )));
+        )), stage);
       },
-      setProgress(value) {
+      setProgress(value, stage) {
         if (phase !== "syncing") return;
         progressFloor = Math.max(progressFloor, Math.min(100, Number(value) || 0));
-        applyProgress(progressFloor);
+        applyProgress(progressFloor, stage === undefined ? progressStage : stage);
       },
       onSyncFinished(st) {
         if (phase !== "syncing") return;
@@ -1667,7 +1743,7 @@
           currentProgress = 100;
           label.textContent = st.short_label || "100%";
         }
-        settleTimer = setTimeout(resetIdle, st.error ? 1800 : 1200);
+        settleTimer = setTimeout(resetIdle, st.error ? 1800 : 1500);
       },
       // Called when navigating into a detail view: drop the pull offset immediately (the sync itself keeps running).
       cancelForNavigation() {
@@ -1676,11 +1752,13 @@
         phase = "idle";
         ready = false;
         indicator.classList.remove("is-dragging", "is-visible", "is-ready", "is-syncing", "is-done", "is-error");
+        indicator.classList.remove("is-dismissing");
         indicator.style.opacity = "";
         indicator.style.transform = "";
         setRingProgress(0);
         currentProgress = 0;
         progressFloor = 0;
+        progressStage = "";
         label.textContent = "继续下拉增量刷新";
         mainContent.classList.remove("ptr-spring-back");
         mainContent.style.transform = "";
@@ -1722,6 +1800,8 @@
     clearTimeout(silentWatchSyncTimer);
     silentWatchSyncTimer = 0;
     ptrController?.onSyncFinished(result);
+    renderTopSyncStatus();
+    renderSummarySyncFailure();
   }
 
   function startSilentWatchSync() {
@@ -1734,7 +1814,7 @@
     silentWatchSyncActive = true;
     clearTimeout(silentWatchSyncTimer);
     const startedAt = performance.now();
-    ptrController?.setProgress(8);
+    ptrController?.setProgress(8, "正在连接设备");
     window.__panelNative.beginWatchConnectSync();
     const poll = () => {
       if (token !== silentWatchSyncToken) return;
@@ -1745,18 +1825,22 @@
       }
       if (state.phase === "error") {
         finishSilentWatchSync({ error: true, short_label: "同步失败" });
-        showToast(state.detail || state.headline || "设备同步失败");
+        renderSummarySyncFailure();
         return;
       }
       if (state.phase === "choose") {
         window.__panelNative?.dismissWatchConnectSync?.();
         finishSilentWatchSync({ error: true, short_label: "请先绑定" });
-        showToast("检测到多个设备，请先在「华为穿戴设备互联」中连接并选择设备");
         return;
       }
       if (state.phase !== "idle") {
         ptrController?.setProgress(
           watchSyncPercent(state, startedAt, performance.now()),
+          deviceTerminology(
+            state.detail || state.headline || (
+              state.phase === "preparing" ? "正在准备连接" : "正在连接并同步"
+            ),
+          ),
         );
       }
       silentWatchSyncTimer = setTimeout(poll, 140);
@@ -1804,7 +1888,15 @@
       window.__onLocalSyncStatus(data);
     } catch (err) {
       ptrController?.onSyncFinished({ error: true, short_label: "同步失败" });
-      showToast(err?.message || "无法发起同步");
+      localSyncState = {
+        ...localSyncState,
+        busy: false,
+        error: true,
+        short_label: "同步失败",
+        message: err?.message || "无法发起同步",
+      };
+      saveLegacySummarySyncFailure(localSyncState.message);
+      renderLocalSyncUI();
     }
   }
 
@@ -2009,6 +2101,10 @@
         watchConnectSyncVersion = next.version;
         watchConnectSyncState = next;
         renderWatchConnectSyncState();
+        if (next.phase === "success" || next.phase === "error") {
+          renderTopSyncStatus();
+          renderSummarySyncFailure();
+        }
       }
       if (!["success", "error", "cancelled"].includes(next.phase)) {
         watchConnectSyncTimer = setTimeout(tick, 180);
@@ -2049,6 +2145,7 @@
     const shouldReload = watchConnectSyncReload;
     stopWatchConnectSyncPolling();
     window.__panelNative?.dismissWatchConnectSync?.();
+    renderSummarySyncFailure();
     watchConnectSyncReload = false;
     if (dialog?.open) await closeAnimatedDialog(dialog);
     if (shouldReload) window.location.reload();
@@ -2152,6 +2249,52 @@
       }
     } catch (_) {}
     return null;
+  }
+
+  function conciseSyncFailureMessage(value) {
+    const lines = String(value || "")
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    if (!lines.length) return "";
+    const markers = [
+      "未完成",
+      "失败",
+      "超时",
+      "中断",
+      "无法",
+      "不可用",
+      "未确认",
+      "未连接",
+      "拒绝",
+      "请保持手机亮屏",
+    ];
+    const selected = lines.find((line) => markers.some((marker) => line.includes(marker)))
+      || lines[0];
+    return selected.slice(0, 220);
+  }
+
+  function renderSummarySyncFailure() {
+    const banner = $("summary-sync-failure");
+    const reasonEl = $("summary-sync-failure-reason");
+    if (!banner || !reasonEl) return;
+    let reason = "";
+    if (localSyncState.independent) {
+      const background = readWatchBackgroundStatus();
+      const lastSyncMs = Number(background?.last_sync_ms || 0);
+      if (lastSyncMs > 0 && background?.last_success === false) {
+        reason = conciseSyncFailureMessage(background.last_message);
+        if (!reason) reason = "未能完成设备连接和健康数据同步。";
+      }
+    } else {
+      reason = localSyncState.error
+        ? conciseSyncFailureMessage(localSyncState.message)
+        : readLegacySummarySyncFailure();
+      if (localSyncState.error && !reason) reason = "未能完成健康数据同步。";
+    }
+    const visible = reason.length > 0;
+    banner.hidden = !visible;
+    reasonEl.textContent = visible ? reason : "";
   }
 
   const WATCH_COLOROS_FEATURE_CAPABILITIES = Object.freeze({
@@ -2797,7 +2940,6 @@
     renderWatchWifiSummary();
     renderWatchSleepLinkSummary();
     refreshWatchDeviceSpaceImage();
-    refreshWatchPulseArrhythmia(false);
     if (!localSyncState.independent) {
       status.textContent = "请先在「健康数据来源」中选择互联模式";
     } else if (localSyncState.busy) {
@@ -2811,274 +2953,8 @@
     } else {
       status.textContent = "使用现有系统配对，把健康记录保存到本应用";
     }
-  }
-
-  let watchPulseArrhythmiaSummary = {
-    capability: {
-      state: "unknown",
-      reason_code: "not_checked",
-      message: "连接并同步一次后，将检查当前设备是否提供脉搏波心律失常原始记录。",
-    },
-    record_count: 0,
-    recent: [],
-    latest: null,
-    source_label: "本软件算法",
-  };
-
-  function emptyWatchPulseArrhythmiaSummary() {
-    return {
-      capability: {
-        state: "error",
-        reason_code: "summary_unavailable",
-        message: "暂时无法读取脉搏波心律失常记录。",
-      },
-      record_count: 0,
-      recent: [],
-      latest: null,
-      source_label: "本软件算法",
-    };
-  }
-
-  function readWatchPulseArrhythmiaSummary() {
-    try {
-      if (typeof window.__panelNative?.watchPulseArrhythmiaSummary === "function") {
-        const parsed = JSON.parse(window.__panelNative.watchPulseArrhythmiaSummary());
-        if (parsed && typeof parsed === "object") {
-          const capability = parsed.capability && typeof parsed.capability === "object"
-            ? parsed.capability
-            : {};
-          return {
-            capability: {
-              state: ["supported", "unsupported", "error", "unknown"].includes(capability.state)
-                ? capability.state
-                : "error",
-              reason_code: String(capability.reason_code || ""),
-              message: String(capability.message || ""),
-              checked_at_ms: Number(capability.checked_at_ms) || 0,
-              last_error: capability.last_error && typeof capability.last_error === "object"
-                ? capability.last_error
-                : null,
-            },
-            record_count: Math.max(0, Number(parsed.record_count) || 0),
-            date_min: parsed.date_min || null,
-            date_max: parsed.date_max || null,
-            recent: Array.isArray(parsed.recent) ? parsed.recent : [],
-            latest: parsed.latest && typeof parsed.latest === "object" ? parsed.latest : null,
-            source_label: String(parsed.source_label || "本软件算法"),
-          };
-        }
-      }
-    } catch (_) {}
-    return emptyWatchPulseArrhythmiaSummary();
-  }
-
-  function watchPulseTime(ms) {
-    const value = Number(ms);
-    if (!Number.isFinite(value) || value <= 0) return "时间未知";
-    const date = new Date(value);
-    const pad = (part) => String(part).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  }
-
-  function watchPulseDotKind(code) {
-    if (code === 8) return "premature";
-    if (code === 6) return "interference";
-    if (code === 3 || code === 1) return "irregular";
-    return "normal";
-  }
-
-  function watchPulseChartSvg(record) {
-    const values = Array.isArray(record?.intervals) ? record.intervals.map(Number) : [];
-    const usable = values.filter((value) => Number.isFinite(value) && value > 0);
-    if (usable.length < 2) {
-      return '<div class="card-note">本记录没有足够的 RR 间期。</div>';
-    }
-    const classes = Array.isArray(record.classes) ? record.classes : [];
-    const low = Math.min(...usable);
-    const high = Math.max(...usable);
-    const span = Math.max(1, high - low);
-    const x = (index) => 4 + (index * 312) / Math.max(1, values.length - 1);
-    const y = (value) => 55 - ((value - low) / span) * 46;
-    const points = values.map((value, index) => `${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
-    const dots = values.map((value, index) => {
-      const kind = watchPulseDotKind(Number(classes[index] ?? 0));
-      return `<circle class="watch-pulse-dot-${kind}" cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="${kind === "normal" ? 2.1 : 2.8}"></circle>`;
-    }).join("");
-    return `<svg viewBox="0 0 320 62" role="img" aria-label="逐拍 RR 间期与心搏分类">
-      <line x1="4" y1="55" x2="316" y2="55" stroke="var(--chart-grid)" stroke-width="1"></line>
-      <polyline class="watch-pulse-line" points="${points}"></polyline>
-      ${dots}
-    </svg>`;
-  }
-
-  function watchPulsePpgSvg(record) {
-    const values = Array.isArray(record?.amplitudes)
-      ? record.amplitudes.map((value, index) => [index, value == null ? null : Number(value)])
-        .filter((entry) => Number.isFinite(entry[1]) && entry[1] >= 0)
-      : [];
-    if (values.length < 2) {
-      return '<div class="card-note">本记录没有可绘制的 PPG 振幅。</div>';
-    }
-    const amplitudes = values.map((entry) => entry[1]);
-    const low = Math.min(...amplitudes);
-    const high = Math.max(...amplitudes);
-    const span = Math.max(1, high - low);
-    const x = (index) => 4 + (index * 312) / Math.max(1, values.length - 1);
-    const y = (value) => 55 - ((value - low) / span) * 46;
-    const points = values.map((entry, index) => `${x(index).toFixed(1)},${y(entry[1]).toFixed(1)}`).join(" ");
-    return `<svg viewBox="0 0 320 62" role="img" aria-label="PPG 相对振幅">
-      <line x1="4" y1="55" x2="316" y2="55" stroke="var(--chart-grid)" stroke-width="1"></line>
-      <polyline class="watch-pulse-line" points="${points}"></polyline>
-    </svg>`;
-  }
-
-  function watchPulseRecordMarkup(record) {
-    const code = Number(record?.code);
-    const chipClass = code === 0
-      ? ""
-      : (code === 4 || code === 8 ? " is-alert" : (code === 6 ? " is-muted" : " is-warning"));
-    const hr = record?.hr == null ? NaN : Number(record.hr);
-    const detail = Number.isFinite(hr)
-      ? `平均心率 ${fmtNum(hr, 1)} 次/分`
-      : "有效间期不足，未计算平均心率";
-    const range = record?.min != null && record?.max != null
-      ? ` · 心率范围 ${fmtNum(record.min, 0)}–${fmtNum(record.max, 0)} 次/分`
-      : "";
-    const waves = Array.isArray(record?.intervals) ? record.intervals.length : 0;
-    const ppg = Array.isArray(record?.amplitudes)
-      ? record.amplitudes.filter((value) => value != null).length
-      : 0;
-    return `<div class="watch-pulse-record">
-      <div class="watch-pulse-record-head">
-        <div>
-          <div class="watch-pulse-record-time">${escapeHtml(watchPulseTime(record?.start_ms))}</div>
-          <div class="watch-pulse-record-meta">${escapeHtml(detail + range)}</div>
-        </div>
-        <span class="watch-pulse-chip${chipClass}">${escapeHtml(String(record?.label || "未分类"))}</span>
-      </div>
-      <div class="watch-pulse-charts">
-        <div class="watch-pulse-chart">
-          <div class="watch-pulse-chart-title"><span>RR 间期</span><span>${waves} 拍</span></div>
-          ${watchPulseChartSvg(record)}
-        </div>
-        <div class="watch-pulse-chart">
-          <div class="watch-pulse-chart-title"><span>PPG 振幅</span><span>${ppg} 点</span></div>
-          ${watchPulsePpgSvg(record)}
-        </div>
-      </div>
-      <div class="watch-pulse-legend">
-        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot"></span>普通</span>
-        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-irregular"></span>不规则</span>
-        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-interference"></span>干扰</span>
-        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-premature"></span>疑似早搏</span>
-      </div>
-    </div>`;
-  }
-
-  function renderWatchPulseArrhythmiaRow() {
-    const row = $("watch-pulse-arrhythmia-row");
-    const status = $("watch-pulse-arrhythmia-row-status");
-    const note = $("watch-pulse-arrhythmia-unavailable");
-    if (!row || !status || !note) return;
-    const summary = watchPulseArrhythmiaSummary;
-    const capability = summary.capability || {};
-    const supported = capability.state === "supported";
-    row.classList.toggle("hidden", !supported);
-    if (supported) {
-      const count = summary.record_count || 0;
-      status.textContent = count > 0
-        ? `已读取 ${count} 条逐拍记录 · 最近 ${watchPulseTime(summary.latest?.start_ms)} · ${summary.source_label}`
-        : "当前设备支持读取原始记录，等待新的测量数据";
-      note.classList.add("hidden");
-      note.textContent = "";
-    } else {
-      note.classList.toggle("hidden", !capability.message);
-      note.textContent = capability.message
-        ? `${capability.message} 其他健康同步和手机联动不受影响。`
-        : "";
-    }
-  }
-
-  function renderWatchPulseArrhythmiaDialog() {
-    const body = $("watch-pulse-arrhythmia-content");
-    if (!body) return;
-    const summary = watchPulseArrhythmiaSummary;
-    const capability = summary.capability || {};
-    if (capability.state !== "supported") {
-      body.innerHTML = `<div class="ai-settings-card"><div class="ai-settings-row"><div>
-        <div class="row-title">当前设备未提供该入口</div>
-        <div class="row-sub">${escapeHtml(capability.message || "当前设备不支持读取脉搏波心律失常原始记录。")}</div>
-      </div></div></div>`;
-      return;
-    }
-    const records = Array.isArray(summary.recent) ? summary.recent.slice(0, 6) : [];
-    const range = summary.date_min
-      ? (summary.date_min === summary.date_max
-        ? summary.date_min
-        : `${summary.date_min} 至 ${summary.date_max}`)
-      : "暂无";
-    const lastError = capability.last_error?.message
-      ? `<div class="ai-settings-note">上次同步未完成：${escapeHtml(String(capability.last_error.message))}。已保留此前可用状态和记录。</div>`
-      : "";
-    if (!records.length) {
-      body.innerHTML = `<div class="ai-settings-card"><div class="ai-settings-row"><div>
-        <div class="row-title">设备支持读取，暂无测量记录</div>
-        <div class="row-sub">在设备完成脉搏波心律失常测量后，下一次同步会把 RR 间期、逐拍分类和 PPG 振幅保存到本应用。</div>
-      </div></div></div>${lastError}`;
-      return;
-    }
-    body.innerHTML = `
-      <div class="watch-pulse-hero">
-        <div class="watch-pulse-stat">
-          <div class="watch-pulse-stat-label">测量记录</div>
-          <div class="watch-pulse-stat-value">${fmtNum(summary.record_count, 0)} 条</div>
-          <div class="watch-pulse-stat-note">来自当前设备</div>
-        </div>
-        <div class="watch-pulse-stat">
-          <div class="watch-pulse-stat-label">最近测量</div>
-          <div class="watch-pulse-stat-value">${escapeHtml(String(summary.latest?.label || "未分类"))}</div>
-          <div class="watch-pulse-stat-note">${escapeHtml(watchPulseTime(summary.latest?.start_ms))}</div>
-        </div>
-        <div class="watch-pulse-stat">
-          <div class="watch-pulse-stat-label">数据来源</div>
-          <div class="watch-pulse-stat-value">${escapeHtml(summary.source_label)}</div>
-          <div class="watch-pulse-stat-note">${escapeHtml(range)}</div>
-        </div>
-      </div>
-      ${lastError}
-      ${records.map(watchPulseRecordMarkup).join("")}
-      ${summary.record_count > records.length
-        ? `<div class="ai-settings-note">当前显示最近 ${records.length} 条；其余记录已保存在本机数据库。</div>`
-        : ""}
-    `;
-  }
-
-  function refreshWatchPulseArrhythmia() {
-    watchPulseArrhythmiaSummary = readWatchPulseArrhythmiaSummary();
-    renderWatchPulseArrhythmiaRow();
-    if ($("watch-pulse-arrhythmia-dialog")?.open) renderWatchPulseArrhythmiaDialog();
-  }
-
-  async function openWatchPulseArrhythmiaDialog() {
-    refreshWatchPulseArrhythmia();
-    if (watchPulseArrhythmiaSummary.capability.state !== "supported") {
-      showToast(watchPulseArrhythmiaSummary.capability.message || "当前设备未提供脉搏波心律失常原始记录");
-      return;
-    }
-    const settings = $("watch-feature-settings-dialog");
-    const dialog = $("watch-pulse-arrhythmia-dialog");
-    if (!dialog) return;
-    if (settings?.open) await closeAnimatedDialog(settings);
-    renderWatchPulseArrhythmiaDialog();
-    if (!dialog.open) dialog.showModal();
-    syncNativeBackState();
-  }
-
-  async function closeWatchPulseArrhythmiaDialog(returnToSettings = true) {
-    const dialog = $("watch-pulse-arrhythmia-dialog");
-    if (dialog?.open) await closeAnimatedDialog(dialog);
-    syncNativeBackState();
-    if (returnToSettings) openWatchFeatureSettings();
+    renderTopWatchBattery(Boolean(localSyncState.independent), background);
+    renderSummarySyncFailure();
   }
 
   async function closeWatchFeatureSettings() {
@@ -4367,8 +4243,35 @@
   let pendingSourceMode = null;
   let sourceModeSwitching = false;
 
+  function renderTopWatchBattery(independent, background = null) {
+    const indicator = $("mobile-watch-battery");
+    const value = $("mobile-watch-battery-value");
+    if (!indicator || !value) return;
+    indicator.classList.toggle("hidden", !independent);
+    indicator.classList.remove("is-high", "is-medium", "is-low");
+    if (!independent) {
+      indicator.setAttribute("aria-label", "尚未读取设备电量");
+      indicator.removeAttribute("title");
+      return;
+    }
+    const raw = Number(background?.last_battery);
+    const valid = Number.isFinite(raw) && raw >= 0 && raw <= 100;
+    const percent = valid ? Math.round(raw) : null;
+    value.textContent = valid ? String(percent) : "--";
+    if (valid) {
+      indicator.classList.add(
+        percent >= 60 ? "is-high" : (percent >= 21 ? "is-medium" : "is-low"),
+      );
+    }
+    const label = valid ? `设备电量 ${percent}%` : "尚未读取设备电量";
+    indicator.setAttribute("aria-label", label);
+    indicator.setAttribute("title", label);
+  }
+
   function renderTopSyncStatus() {
     const independent = Boolean(localSyncState.independent);
+    const background = independent ? readWatchBackgroundStatus() : null;
+    renderTopWatchBattery(independent, background);
     const syncIso = overviewCache?.sync_status?.sync_meta?.last_synced_iso || "";
     const shortSync = syncIso ? syncIso.slice(5, 16).replace("T", " ") : "本地";
     const syncing = Boolean(localSyncState.busy || sourceModeSwitching);
@@ -4395,6 +4298,7 @@
       const next = syncing ? (localSyncState.short_label || "同步中") : `${modeLabel}模式`;
       if (sidebarText.textContent !== next) sidebarText.textContent = next;
     }
+    renderSummarySyncFailure();
   }
 
   function sourceModeConfirmation(mode) {
@@ -4585,6 +4489,13 @@
     if (Number(st.revision || 0) < Number(localSyncState.revision || 0) ||
         Number(st.event_seq || 0) < Number(localSyncState.event_seq || 0)) return;
     localSyncState = { ...localSyncState, ...st };
+    if (!localSyncState.independent && !localSyncState.busy) {
+      if (localSyncState.error) {
+        saveLegacySummarySyncFailure(localSyncState.message);
+      } else if (["updated", "partial", "unchanged"].includes(localSyncState.sync_result)) {
+        saveLegacySummarySyncFailure("");
+      }
+    }
     const rev = Number(localSyncState.revision || 0);
     const eventSeq = Number(localSyncState.event_seq || 0);
     if (lastLocalRevision < 0) {
@@ -4612,14 +4523,12 @@
       const toastKey = `${eventSeq}|${rev}|${Boolean(localSyncState.error)}|${localSyncState.message}`;
       if (toastKey !== lastLocalToastKey) {
         lastLocalToastKey = toastKey;
-        if (!suppressPtrToast && !suppressAutoToast) showToast(localSyncState.message);
+        if (!localSyncState.error && !suppressPtrToast && !suppressAutoToast) {
+          showToast(localSyncState.message);
+        }
       }
     }
     renderLocalSyncUI();
-    if ($("watch-feature-settings-dialog")?.open ||
-        $("watch-pulse-arrhythmia-dialog")?.open) {
-      refreshWatchPulseArrhythmia();
-    }
     if (!localSyncState.busy) resumeSecondaryPreload();
   };
 
@@ -4703,23 +4612,6 @@
   });
   $("watch-feature-settings-open")?.addEventListener("click", openWatchFeatureSettings);
   $("watch-feature-settings-close")?.addEventListener("click", closeWatchFeatureSettings);
-  $("watch-pulse-arrhythmia-open")?.addEventListener(
-    "click",
-    openWatchPulseArrhythmiaDialog,
-  );
-  $("watch-pulse-arrhythmia-close")?.addEventListener(
-    "click",
-    () => closeWatchPulseArrhythmiaDialog(true),
-  );
-  $("watch-pulse-arrhythmia-dialog")?.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closeWatchPulseArrhythmiaDialog(true);
-  });
-  $("watch-pulse-arrhythmia-dialog")?.addEventListener("click", (event) => {
-    if (event.target === $("watch-pulse-arrhythmia-dialog")) {
-      closeWatchPulseArrhythmiaDialog(true);
-    }
-  });
   $("watch-notification-permission-later")?.addEventListener(
     "click",
     finishWatchNotificationPermissionPrompt,
@@ -5071,8 +4963,6 @@
     if ($("watch-feature-settings-dialog")?.open) refreshHuaweiHealthControl(false);
     if ($("watch-feature-settings-dialog")?.open) refreshWatchKeepAlive();
     if ($("watch-feature-settings-dialog")?.open) refreshWatchDiagnosticSummary();
-    if ($("watch-feature-settings-dialog")?.open ||
-        $("watch-pulse-arrhythmia-dialog")?.open) refreshWatchPulseArrhythmia();
     if ($("watch-sleep-link-dialog")?.open) {
       watchSleepLinkState = readWatchSleepLink();
       watchSleepVideoCatalog = readWatchSleepVideoCatalog();
@@ -15298,6 +15188,14 @@
     // Reorder DOM blocks: saved order in custom mode, default order otherwise.
     const order = on ? state.order : defaultLayoutOrder(tab);
     let anchor = container.querySelector(":scope > .page-head");
+    if (tab === "summary") {
+      const failureBanner = container.querySelector(":scope > .summary-sync-failure");
+      if (failureBanner) {
+        if (anchor) anchor.after(failureBanner);
+        else container.prepend(failureBanner);
+        anchor = failureBanner;
+      }
+    }
     if (anchor) {
       for (const id of order) {
         const el = blocks.get(id);

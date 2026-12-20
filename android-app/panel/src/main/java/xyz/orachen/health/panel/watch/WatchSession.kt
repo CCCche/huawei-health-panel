@@ -51,14 +51,14 @@ internal data class WatchSessionSummary(
     val healthCapabilities: WatchHealthCapabilities.Report?,
 ) {
     fun message(): String = buildString {
-        appendLine("本应用与手表的独立连接已建立。")
+        appendLine("本应用与设备的独立连接已建立。")
         append("绑定：")
-        if (createdBinding) appendLine("已在手表确认，并把本应用的绑定保存在本机安全存储中。")
+        if (createdBinding) appendLine("已在设备确认，并把本应用的绑定保存在本机安全存储中。")
         else appendLine("正在使用本应用保存在本机的绑定。")
-        appendLine("手表电量：${battery.percent}%（${if (battery.charging) "充电中" else "未充电"}）。")
+        appendLine("设备电量：${battery.percent}%（${if (battery.charging) "充电中" else "未充电"}）。")
         appendLine("连接方式：协议 $protocolVersion，认证 ${authenticationProtocol.label}。")
         append(
-            "手表支持的能力：" +
+            "设备支持的能力：" +
                 capabilities.supportedSummary() + "。",
         )
         healthCapabilities?.let {
@@ -108,13 +108,13 @@ internal class WatchSession(
         deviceType = link.unsigned(7, 0)
         val encryptionMethod = link.unsigned(12, 0)
         val nonce = link.requireBytes(5)
-        if (nonce.size < 2) throw WatchProtocolException("手表没有返回认证版本")
+        if (nonce.size < 2) throw WatchProtocolException("设备没有返回认证版本")
         val authenticationVersion = nonce[1].toInt() and 0xff
         val authAlgorithm = link.unsigned(8, 0)
         val serverNonce = if (nonce.size >= 18) nonce.copyOfRange(2, 18) else ByteArray(0)
         val protocolVersion = link.unsigned(1, 0)
         if (fragmentSize !in 16..65535) {
-            throw WatchProtocolException("手表协商了无效的分片长度：$fragmentSize")
+            throw WatchProtocolException("设备协商了无效的分片长度：$fragmentSize")
         }
         progress(
             "通信参数：协议 $protocolVersion，设备类型 $deviceType，" +
@@ -133,11 +133,11 @@ internal class WatchSession(
         val connectionStatus = call(
             0x16,
             WatchFields().number(1, 1),
-            "查询手表连接状态",
+            "查询设备连接状态",
         ).unsigned(1, 255)
         if (connectionStatus != 0 && connectionStatus != 1 && connectionStatus != 255) {
             throw WatchProtocolException(
-                "手表返回连接状态 $connectionStatus，请确认它未连接其他应用",
+                "设备返回连接状态 $connectionStatus，请确认它未连接其他应用",
             )
         }
 
@@ -179,7 +179,7 @@ internal class WatchSession(
                 val pin = call(
                     0x2c,
                     WatchFields().put(1),
-                    "等待手表确认配对（如手表出现提示，请在表上确认）",
+                    "等待设备确认配对（如设备出现提示，请在设备上确认）",
                 )
                 val pairingSecret = WatchCrypto.pairingSecret(
                     pin,
@@ -234,12 +234,12 @@ internal class WatchSession(
             }
         }
         authenticated = true
-        progress("本应用已完成手表认证（${authenticationProtocol.label}）")
+        progress("本应用已完成设备认证（${authenticationProtocol.label}）")
 
         val capabilityReply = request(
             0x37,
             WatchFields().put(1),
-            "查询手表扩展能力",
+            "查询设备扩展能力",
         )
         val capabilities = WatchCapabilities(capabilityReply.requireBytes(1))
         extendedCapabilities = capabilities
@@ -253,7 +253,7 @@ internal class WatchSession(
                 ),
             )
             if (healthCapabilities == null) {
-                progress("手表未确认健康服务能力，继续读取电量")
+                progress("设备未确认健康服务能力，继续读取电量")
             } else {
                 inspectedHealthCapabilities = healthCapabilities
             }
@@ -264,7 +264,7 @@ internal class WatchSession(
             call(
                 8,
                 encrypted(WatchFields().put(1)),
-                "读取手表电量",
+                "读取设备电量",
             ),
         )
         val battery = parseBattery(batteryReply)
@@ -320,7 +320,7 @@ internal class WatchSession(
                 )
             }
         } else {
-            progress("手表未声明步数/体征分页命令，已跳过")
+            progress("设备未声明步数/体征分页命令，已跳过")
         }
 
         val supportsSleep = capabilities == null ||
@@ -348,7 +348,7 @@ internal class WatchSession(
                 )
             }
         } else {
-            progress("手表未声明基础睡眠分页命令，已跳过")
+            progress("设备未声明基础睡眠分页命令，已跳过")
         }
 
         var totals: WatchDailyTotals? = null
@@ -375,7 +375,7 @@ internal class WatchSession(
                 emptyList()
             }
         } else {
-            progress("手表未声明运动记录命令，已跳过")
+            progress("设备未声明运动记录命令，已跳过")
             emptyList()
         }
         val stress = if (capabilities?.supports(0x20, 0x09) == true) {
@@ -386,7 +386,7 @@ internal class WatchSession(
                 emptyList()
             }
         } else {
-            progress("手表未声明自动压力文件命令，已跳过")
+            progress("设备未声明自动压力文件命令，已跳过")
             emptyList()
         }
         val trueSleep = if (
@@ -399,7 +399,7 @@ internal class WatchSession(
                 emptyList()
             }
         } else {
-            progress("手表未声明真睡眠文件命令，已保留基础睡眠")
+            progress("设备未声明真睡眠文件命令，已保留基础睡眠")
             emptyList()
         }
         val rawDaytimeHrv = if (
@@ -414,7 +414,7 @@ internal class WatchSession(
                 emptyList()
             }
         } else {
-            progress("手表未声明原始日间 HRV 文件命令，已跳过")
+            progress("设备未声明原始日间 HRV 文件命令，已跳过")
             emptyList()
         }
         val dictionary = if (
@@ -434,11 +434,11 @@ internal class WatchSession(
             try {
                 pullDictionaryData(supported)
             } catch (error: WatchProtocolException) {
-                progress("体征字典未完成：${error.message ?: "手表未返回有效数据"}")
+                progress("体征字典未完成：${error.message ?: "设备未返回有效数据"}")
                 emptyList()
             }
         } else {
-            progress("手表未声明体征字典命令，已跳过 HRV 与腕温")
+            progress("设备未声明体征字典命令，已跳过 HRV 与腕温")
             emptyList()
         }
         val combinedDictionary = LinkedHashMap<String, WatchDictionarySample>()
@@ -456,7 +456,7 @@ internal class WatchSession(
                 emptyList()
             }
         } else {
-            progress("手表未声明自动心电图文件能力，已跳过")
+            progress("设备未声明自动心电图文件能力，已跳过")
             emptyList()
         }
         val pulseArrhythmia = if (pulseArrhythmiaHint != null) {
@@ -508,14 +508,14 @@ internal class WatchSession(
                     WatchTemperatureProtocol.COMMAND,
                     WatchTemperatureProtocol.highTemperatureAlert(),
                 )
-                progress("已请求手表同步体温研究并开启连续监测")
+                progress("已请求设备同步体温研究并开启连续监测")
             } else {
                 write(
                     WatchTemperatureProtocol.SERVICE,
                     WatchTemperatureProtocol.COMMAND,
                     WatchTemperatureProtocol.enableCollection(),
                 )
-                progress("已请求手表开启连续腕温采集")
+                progress("已请求设备开启连续腕温采集")
             }
         } catch (error: WatchProtocolException) {
             progress("腕温采集开关未确认：${error.message ?: "指令不可用"}")
@@ -689,7 +689,7 @@ internal class WatchSession(
             1,
             3,
             commandsQuery(1, 8, 0x35, 0x2f),
-            "查询手表连接服务",
+            "查询设备连接服务",
         )
         val deviceFlags = commandFlagsOrNull(deviceReply, 1, 3, "设备指令能力")
         if (deviceFlags?.getOrNull(1) == true) {
@@ -699,13 +699,13 @@ internal class WatchSession(
             2,
             3,
             commandsQuery(2, 1, 4, 5, 6, 8),
-            "查询手表通知能力",
+            "查询设备通知能力",
         )
         val flags = commandFlagsOrNull(reply, 2, 5, "通知指令能力")
         if (flags == null) {
             // Some firmware acknowledges this query with result 100000 but no 0x81 command
             // table. Like the validated reference client, still try the notification lane.
-            progress("手表未返回通知能力标志，将直接尝试通知通道")
+            progress("设备未返回通知能力标志，将直接尝试通知通道")
         } else {
             if (!flags[0]) return false
             if (flags[1]) {
@@ -724,7 +724,7 @@ internal class WatchSession(
             if (flags[3]) {
                 write(2, 2, WatchFields().put(1))
             }
-            progress("手表通知通道已启用")
+            progress("设备通知通道已启用")
         }
         return true
     }
@@ -872,7 +872,7 @@ internal class WatchSession(
             return 0 to 0
         }
         if (!WatchWorkoutGps.supportsFileDownload(settings)) {
-            progress("手表未声明运动 GPS 文件下载能力，已保留运动摘要")
+            progress("设备未声明运动 GPS 文件下载能力，已保留运动摘要")
             return 0 to 0
         }
         val deadlineNanos =
@@ -881,7 +881,7 @@ internal class WatchSession(
         var points = 0
         for ((id, summary) in candidates.sortedByDescending { it.second.startMs }.take(3)) {
             if (System.nanoTime() >= deadlineNanos) break
-            progress("同步运动 GPS 轨迹 ${summary.startMs / 1000L}")
+            progress("同步运动 GPS 轨迹")
             try {
                 val file = downloadWorkoutGpsFile(id.number, "运动 GPS 轨迹")
                 if (file == null) continue
@@ -912,7 +912,7 @@ internal class WatchSession(
     ): List<WatchDictionarySample> {
         if (metrics.isEmpty()) return emptyList()
         var sequence = 1
-        progress("握手手表体征字典")
+        progress("握手设备体征字典")
         writePacket(
             WatchDictionaryWire.SERVICE,
             WatchDictionaryWire.COMMAND,
@@ -930,7 +930,7 @@ internal class WatchSession(
             }
         }
         if (!available) {
-            progress("手表没有确认本应用能否读取体征字典")
+            progress("设备没有确认本应用能否读取体征字典")
             return emptyList()
         }
 
@@ -953,7 +953,7 @@ internal class WatchSession(
                 )
                 val page = awaitDictionaryPage(sequence, metric, from, until)
                 if (page == null) {
-                    progress("${metric.label}：手表未返回新数据")
+                    progress("${metric.label}：设备未返回新数据")
                     break
                 }
                 result += page.samples
@@ -1021,7 +1021,7 @@ internal class WatchSession(
         )
         val clear = clear(WatchFields.parse(payload))
         if (clear.has(127) && clear.resultCode() != 100000) {
-            throw WatchProtocolException("手表未接受体征字典请求（${clear.resultCode()}）")
+            throw WatchProtocolException("设备未接受体征字典请求（${clear.resultCode()}）")
         }
         return WatchDictionaryWire.parse(clear)
     }
@@ -1155,7 +1155,7 @@ internal class WatchSession(
             when (failure) {
                 is WatchPulseFileRead.Rejected -> {
                     rejectedCode = failure.resultCode
-                    lastError = "手表返回码 ${failure.resultCode}"
+                    lastError = "设备返回码 ${failure.resultCode}"
                     continue
                 }
                 is WatchPulseFileRead.Failed -> {
@@ -1186,12 +1186,11 @@ internal class WatchSession(
             capability = WatchPulseArrhythmiaCapability.unsupported(
                 resultCode = rejectedCode,
                 message = if (rejectedCode != null) {
-                    "当前设备未向 Health Panel 提供脉搏波心律失常原始记录（手表返回码 " +
-                        "$rejectedCode），已隐藏该入口。"
+                    "当前设备未向 Health Panel 提供脉搏波心律失常原始记录（设备返回码 " +
+                        "$rejectedCode）。"
                 } else {
                     "当前设备未提供脉搏波心律失常原始记录" +
-                        (lastError?.let { "（$it）" } ?: "") +
-                        "，已隐藏该入口。"
+                        (lastError?.let { "（$it）" } ?: "") + "。"
                 },
             ),
         )
@@ -1262,7 +1261,7 @@ internal class WatchSession(
             checkPulseComplete(fileId, success = true, state)?.let { return it }
             return null
         }
-        if (fileSize > WatchPulseArrhythmiaProtocol.SAFE_WINDOW_BYTES) {
+        if (WatchPulseArrhythmiaProtocol.requiresWindowSplit(fileSize)) {
             checkPulseComplete(fileId, success = false, state)?.let { return it }
             if (startSeconds >= endSeconds) {
                 return WatchPulseFileRead.Failed(
@@ -1347,7 +1346,8 @@ internal class WatchSession(
         val noEncrypt = (encryptionFlag[0].toInt() and 0xff) == 1
         val file = ByteArray(fileSize)
         var offset = 0
-        progress("下载脉搏波心律失常 ${startSeconds}-${endSeconds} · ${fileSize / 1024} KB")
+        var reportedPercent = 0
+        progress("下载脉搏波心律失常")
         while (offset < fileSize) {
             val requestSize = minOf(maxBlock, fileSize - offset)
             val blockEnd = offset + requestSize
@@ -1373,8 +1373,14 @@ internal class WatchSession(
                 }
                 data.copyInto(file, offset)
                 offset += data.size
+                val percent = (offset.toLong() * 100L / fileSize).toInt()
+                if (percent >= reportedPercent + 5) {
+                    reportedPercent = percent
+                    progress("下载脉搏波心律失常 $percent%")
+                }
             }
         }
+        if (reportedPercent < 100) progress("下载脉搏波心律失常 100%")
         val complete = completePulseFile(fileId, success = true)
         if (complete.has(127) && complete.resultCode() != 100000) {
             throw WatchProtocolException("文件完成确认失败")
@@ -1490,7 +1496,7 @@ internal class WatchSession(
         )
         if (initial.has(127) && initial.resultCode() != 100000) {
             if (initial.resultCode() in allowEmptyResultCodes) {
-                progress("手表暂无可下载的${label}文件")
+                progress("设备暂无可下载的${label}文件")
                 return null
             }
             throw WatchProtocolException("${label}文件初始化未确认")
@@ -1518,7 +1524,7 @@ internal class WatchSession(
                     throw WatchProtocolException("${label}空文件完成确认失败")
                 }
             }
-            progress("手表暂无可下载的${label}文件")
+            progress("设备暂无可下载的${label}文件")
             return null
         }
         progress("${label}文件大小：$fileSize 字节")
@@ -1716,7 +1722,7 @@ internal class WatchSession(
                 return payload
             }
         }
-        throw WatchProtocolException("手表未返回预期指令 $command")
+        throw WatchProtocolException("设备未返回预期指令 $command")
     }
 
     private fun encrypted(fields: WatchFields): WatchFields {
@@ -1816,7 +1822,7 @@ internal class WatchSession(
             count: Int,
             label: String = "指令能力",
         ): BooleanArray = commandFlagsOrNull(response, serviceId, count, label)
-            ?: throw WatchProtocolException("手表未返回${label}标志")
+            ?: throw WatchProtocolException("设备未返回${label}标志")
 
         private fun commandFlagsOrNull(
             response: WatchFields,
@@ -1826,34 +1832,34 @@ internal class WatchSession(
         ): BooleanArray? {
             if (response.has(127) && response.resultCode() != 100000) {
                 throw WatchProtocolException(
-                    "手表未确认${label}（返回码 ${response.resultCode()}）",
+                    "设备未确认${label}（返回码 ${response.resultCode()}）",
                 )
             }
             val serviceBytes = response.bytesOrEmpty(0x81)
             if (serviceBytes.isEmpty()) {
                 if (response.has(127) && response.resultCode() == 100000) return null
-                throw WatchProtocolException("手表未返回${label}标志")
+                throw WatchProtocolException("设备未返回${label}标志")
             }
             val service = WatchFields.parse(serviceBytes)
             val flags = service.requireBytes(4)
             if (service.unsigned(2, 0) != serviceId || flags.size != count) {
-                throw WatchProtocolException("手表能力格式不匹配")
+                throw WatchProtocolException("设备能力格式不匹配")
             }
             return BooleanArray(count) { index ->
                 when (flags[index].toInt() and 0xff) {
                     0 -> false
                     1 -> true
-                    else -> throw WatchProtocolException("手表能力标志异常")
+                    else -> throw WatchProtocolException("设备能力标志异常")
                 }
             }
         }
 
         fun parseBattery(result: WatchFields): WatchBattery {
             if (result.has(127) && result.resultCode() != 100000) {
-                throw WatchProtocolException("手表未确认电量读取（返回码 ${result.resultCode()}）")
+                throw WatchProtocolException("设备未确认电量读取（返回码 ${result.resultCode()}）")
             }
             val level = result.unsigned(1, -1)
-            if (level !in 0..100) throw WatchProtocolException("手表未返回有效电量")
+            if (level !in 0..100) throw WatchProtocolException("设备未返回有效电量")
             val status = result.bytesOrEmpty(3)
             return WatchBattery(
                 percent = level,

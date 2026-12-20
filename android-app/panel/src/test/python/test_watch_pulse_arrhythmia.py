@@ -5,11 +5,7 @@ import tempfile
 import unittest
 
 from db import open_health_db
-from local_panel import (
-    latest_watch_pulse_arrhythmia_ms,
-    watch_pulse_arrhythmia_summary,
-    watch_pulse_arrhythmia_sync_hint,
-)
+from local_panel import watch_pulse_arrhythmia_sync_hint
 from research import get_research
 from watch_health import import_watch_health
 from watch_pulse_arrhythmia import classify_rr
@@ -62,18 +58,15 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
         self.assertEqual(1, result["pulse_arrhythmia_records"])
         self.assertEqual("supported", result["pulse_arrhythmia_capability"]["state"])
 
-        summary = json.loads(watch_pulse_arrhythmia_summary(self.database))
-        self.assertEqual("supported", summary["capability"]["state"])
-        self.assertEqual(1, summary["record_count"])
-        self.assertEqual("本软件算法", summary["source_label"])
-        latest = summary["latest"]
-        self.assertEqual(self.start_ms, latest["start_ms"])
-        self.assertEqual(intervals, latest["intervals"])
-        self.assertEqual(0, latest["code"])
-        self.assertEqual(10, len(latest["amplitudes"]))
-        self.assertEqual(self.start_ms, latest_watch_pulse_arrhythmia_ms(self.database))
-
         with closing(open_health_db(self.database, readonly=True)) as connection:
+            row = connection.execute(
+                "SELECT code, hr, detail_json FROM pulse_arrhythmia_local WHERE start_ms = ?",
+                (self.start_ms,),
+            ).fetchone()
+            detail = json.loads(row["detail_json"])
+            status = json.loads(connection.execute(
+                "SELECT value FROM sync_meta WHERE key = 'watch_pulse_arrhythmia_status_json'"
+            ).fetchone()["value"])
             self.assertEqual(
                 1,
                 connection.execute("SELECT COUNT(*) FROM pulse_arrhythmia_local").fetchone()[0],
@@ -82,6 +75,10 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
                 0,
                 connection.execute("SELECT COUNT(*) FROM pulse_arrhythmia").fetchone()[0],
             )
+        self.assertEqual("supported", status["state"])
+        self.assertEqual(0, row["code"])
+        self.assertEqual(intervals, detail["intervals"])
+        self.assertEqual(10, len(detail["amplitudes"]))
         research = get_research(self.database, "research_heart")
         self.assertEqual([], research["health_detections"])
         self.assertEqual(self.start_ms, research["local_detections"][0]["time"])
@@ -90,7 +87,7 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
             research["local_details"][str(self.start_ms)]["intervals"],
         )
 
-    def test_unsupported_device_hides_the_entry_without_inventing_records(self):
+    def test_unsupported_device_records_status_without_inventing_records(self):
         import_watch_health(
             self.database,
             self.payload(
@@ -103,12 +100,16 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
             ),
         )
 
-        summary = json.loads(watch_pulse_arrhythmia_summary(self.database))
-        self.assertEqual("unsupported", summary["capability"]["state"])
-        self.assertEqual("watch_result_207", summary["capability"]["reason_code"])
-        self.assertEqual(0, summary["record_count"])
-        self.assertIsNone(summary["latest"])
-        self.assertEqual(0, latest_watch_pulse_arrhythmia_ms(self.database))
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            status = json.loads(connection.execute(
+                "SELECT value FROM sync_meta WHERE key = 'watch_pulse_arrhythmia_status_json'"
+            ).fetchone()["value"])
+            count = connection.execute(
+                "SELECT COUNT(*) FROM pulse_arrhythmia_local"
+            ).fetchone()[0]
+        self.assertEqual("unsupported", status["state"])
+        self.assertEqual("watch_result_207", status["reason_code"])
+        self.assertEqual(0, count)
 
     def test_transient_error_does_not_remove_a_previously_supported_entry(self):
         supported = self.payload(
@@ -132,9 +133,12 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
             ),
         )
 
-        summary = json.loads(watch_pulse_arrhythmia_summary(self.database))
-        self.assertEqual("supported", summary["capability"]["state"])
-        self.assertEqual("蓝牙传输中断", summary["capability"]["last_error"]["message"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            status = json.loads(connection.execute(
+                "SELECT value FROM sync_meta WHERE key = 'watch_pulse_arrhythmia_status_json'"
+            ).fetchone()["value"])
+        self.assertEqual("supported", status["state"])
+        self.assertEqual("蓝牙传输中断", status["last_error"]["message"])
 
     def test_classifier_returns_insufficient_signal_for_short_records(self):
         code, heart_rate = classify_rr([600, 610, 620])

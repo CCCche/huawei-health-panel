@@ -151,10 +151,9 @@ internal class WatchConnectSyncController(
         pendingTargets.clear()
         pendingRebind = forceRebind
         if (!PanelSyncManager.currentState(app).independent) {
-            publish(
-                PHASE_ERROR,
-                "无法开始独立连接",
-                "请先在「健康数据来源」中切换到独立模式。",
+            fail(
+                "无法开始互联连接",
+                "请先在「健康数据来源」中切换到互联模式。",
             )
             return
         }
@@ -175,8 +174,7 @@ internal class WatchConnectSyncController(
     fun onPermissionResult(granted: Boolean) {
         if (current.phase != PHASE_PERMISSION) return
         if (!granted) {
-            publish(
-                PHASE_ERROR,
+            fail(
                 "未能访问附近设备",
                 "请先在系统应用权限中允许 Health Panel 使用附近设备，然后重试。",
             )
@@ -232,10 +230,9 @@ internal class WatchConnectSyncController(
     private fun resolveAndStart() {
         val adapter = app.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter?.isEnabled != true) {
-            publish(
-                PHASE_ERROR,
+            fail(
                 "手机蓝牙尚未开启",
-                "打开手机蓝牙后点击“重试”，本应用会自动连接手表并同步健康数据。",
+                "打开手机蓝牙后点击“重试”，本应用会自动连接设备并同步健康数据。",
             )
             return
         }
@@ -243,8 +240,7 @@ internal class WatchConnectSyncController(
         val bonded = try {
             adapter.bondedDevices.toList()
         } catch (_: SecurityException) {
-            publish(
-                PHASE_ERROR,
+            fail(
                 "无法读取系统蓝牙配对",
                 "请确认附近设备权限仍然可用，然后重试。",
             )
@@ -269,7 +265,7 @@ internal class WatchConnectSyncController(
         when {
             resolution.start != null -> {
                 val target = targets[resolution.start.address] ?: run {
-                    publish(PHASE_ERROR, "找不到已配对手表", "请在系统蓝牙设置中重新配对手表。")
+                    fail("找不到已配对设备", "请在系统蓝牙设置中重新配对设备。")
                     return
                 }
                 startTarget(target, pendingRebind)
@@ -281,13 +277,12 @@ internal class WatchConnectSyncController(
                 }
                 publish(
                     PHASE_CHOOSE,
-                    "选择要连接的手表",
+                    "选择要连接的设备",
                     "选择后会立即连接并自动同步健康数据。",
                     resolution.choices,
                 )
             }
-            else -> publish(
-                PHASE_ERROR,
+            else -> fail(
                 "没有发现已配对的华为穿戴设备",
                 "请先完成首次扫码配对，再回到本应用使用一键连接与同步。",
             )
@@ -308,7 +303,7 @@ internal class WatchConnectSyncController(
             PHASE_PREPARING,
             if (createNewBinding) "正在准备重新绑定…" else "正在准备连接…",
             if (createNewBinding) {
-                "将清除本应用在本机保存的旧绑定，并在手表上请求确认；不会重置手表或账号。"
+                "将清除本应用在本机保存的旧绑定，并在设备上请求确认；不会重置设备或账号。"
             } else {
                 "正在为 ${target.candidate.name} 释放后台蓝牙通道。"
             },
@@ -344,8 +339,8 @@ internal class WatchConnectSyncController(
             if (createNewBinding) "正在重新绑定并同步" else "正在连接并同步",
             when {
                 retryCount > 0 -> "正在等待后台同步结束…"
-                createNewBinding -> "正在连接手表，请准备在手表上确认新的配对请求…"
-                else -> "正在建立与本应用的手表连接…"
+                createNewBinding -> "正在连接设备，请准备在设备上确认新的配对请求…"
+                else -> "正在建立与本应用的设备连接…"
             },
         )
         connection.startClassic(
@@ -401,7 +396,7 @@ internal class WatchConnectSyncController(
                 publish(
                     PHASE_ERROR,
                     if (result.requiresRebind) {
-                        "手表拒绝了本应用当前绑定"
+                        "设备拒绝了本应用当前绑定"
                     } else {
                         "未能完成连接和同步"
                     },
@@ -416,6 +411,12 @@ internal class WatchConnectSyncController(
         if (!backgroundWasPaused) return
         backgroundWasPaused = false
         WatchAutoSyncService.start(app)
+    }
+
+    private fun fail(headline: String, detail: String) {
+        WatchDevicePreferences.recordSync(app, detail, success = false)
+        WatchAutoSyncService.refreshNotification(app, detail)
+        publish(PHASE_ERROR, headline, detail)
     }
 
     private fun publish(

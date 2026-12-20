@@ -67,7 +67,7 @@ class WatchSessionTest {
         assertArrayEquals(issuedBinding, identity.saved)
         assertEquals(75, result.battery.percent)
         assertTrue(result.capabilities.supports(56))
-        assertTrue(result.message().contains("已在手表确认"))
+        assertTrue(result.message().contains("已在设备确认"))
     }
 
     @Test

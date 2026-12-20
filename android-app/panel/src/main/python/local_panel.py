@@ -19,11 +19,7 @@ from dashboard_api import (
 from db import ECG_COLS, open_health_db, upsert_batch
 from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
 from watch_health import import_watch_health as _import_watch_health
-from watch_pulse_arrhythmia import (
-    latest_watch_pulse_arrhythmia_ms as _latest_watch_pulse_arrhythmia_ms,
-    watch_pulse_arrhythmia_sync_hint as _watch_pulse_arrhythmia_sync_hint,
-    watch_pulse_arrhythmia_summary as _watch_pulse_arrhythmia_summary,
-)
+from watch_pulse_arrhythmia import watch_pulse_arrhythmia_sync_hint as _watch_pulse_arrhythmia_sync_hint
 from research import (
     extract_sleep_apnea,
     get_research,
@@ -321,22 +317,6 @@ def latest_watch_ecg_end_ms(database_path):
             """
         ).fetchone()
         return int(row[0] or 0)
-
-
-def latest_watch_pulse_arrhythmia_ms(database_path):
-    """Return the newest directly imported pulse-wave measurement, or zero for a full sync."""
-    path = Path(database_path)
-    if not path.is_file():
-        return 0
-    try:
-        return int(_latest_watch_pulse_arrhythmia_ms(str(path)))
-    except (sqlite3.DatabaseError, ValueError, TypeError):
-        return 0
-
-
-def watch_pulse_arrhythmia_summary(database_path):
-    """Return the device capability and recent watch-only rhythm records."""
-    return _watch_pulse_arrhythmia_summary(str(database_path))
 
 
 def watch_pulse_arrhythmia_sync_hint(database_path, now_ms=0):

@@ -24,13 +24,6 @@ MAX_INTERVALS = 512
 MIN_VALID_MS = 946_684_800_000
 MAX_FUTURE_SKEW_MS = 86_400_000
 WAVE_CLASS_CODES = {1: 0, 2: 3, 6: 6, 8: 8}
-CLASS_LABELS = {
-    0: "未见明显异常",
-    1: "不规则心律",
-    4: "疑似房颤",
-    6: "信号不足",
-    8: "疑似早搏",
-}
 
 
 def _quantile(sorted_values: list[float], quantile: float) -> float:
@@ -319,99 +312,6 @@ def store_watch_pulse_arrhythmia(
         "records": len(stored_starts),
         "capability": capability,
     }
-
-
-def _clean_record(row: sqlite3.Row) -> dict | None:
-    try:
-        detail = json.loads(row["detail_json"] or "{}")
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(detail, dict) or detail.get("source") != SOURCE:
-        return None
-    code = int(row["code"])
-    return {
-        "start_ms": int(row["start_ms"]),
-        "code": code,
-        "label": CLASS_LABELS.get(code, "未分类"),
-        "hr": row["hr"],
-        "min": detail.get("min"),
-        "max": detail.get("max"),
-        "intervals": detail.get("intervals") or [],
-        "classes": detail.get("classes") or [],
-        "amplitudes": detail.get("amplitudes") or [],
-        "first_valley": detail.get("first_valley"),
-        "source": SOURCE,
-    }
-
-
-def watch_pulse_arrhythmia_summary(database_path: str) -> str:
-    """Return capability and recent watch-only rhythm records for the settings dialog."""
-    path = Path(database_path)
-    capability = {
-        "state": "unknown",
-        "reason_code": "not_checked",
-        "message": "连接并同步一次后，将检查当前设备是否提供脉搏波心律失常原始记录。",
-        "checked_at_ms": 0,
-    }
-    records: list[dict] = []
-    if path.is_file():
-        with closing(open_health_db(path, readonly=True)) as connection:
-            meta = _meta(connection)
-            try:
-                parsed = json.loads(meta.get(STATUS_META_KEY) or "{}")
-                if isinstance(parsed, dict):
-                    capability = parsed
-            except (TypeError, ValueError):
-                pass
-            table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pulse_arrhythmia_local'"
-            ).fetchone()
-            if table:
-                for row in connection.execute(
-                    """
-                    SELECT start_ms, code, hr, detail_json
-                    FROM pulse_arrhythmia_local
-                    ORDER BY start_ms DESC
-                    """
-                ):
-                    cleaned = _clean_record(row)
-                    if cleaned is not None:
-                        records.append(cleaned)
-    dates = []
-    if records:
-        zone = dt.datetime.now().astimezone().tzinfo
-        dates = [
-            dt.datetime.fromtimestamp(record["start_ms"] / 1000, zone).strftime("%Y-%m-%d")
-            for record in records
-        ]
-    result = {
-        "capability": capability,
-        "record_count": len(records),
-        "date_min": min(dates) if dates else None,
-        "date_max": max(dates) if dates else None,
-        "recent": records[:12],
-        "latest": records[0] if records else None,
-        "source_label": "本软件算法",
-    }
-    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-
-
-def latest_watch_pulse_arrhythmia_ms(database_path: str) -> int:
-    path = Path(database_path)
-    if not path.is_file():
-        return 0
-    with closing(open_health_db(path, readonly=True)) as connection:
-        meta = _meta(connection)
-        try:
-            capability = json.loads(meta.get(STATUS_META_KEY) or "{}")
-        except (TypeError, ValueError):
-            capability = {}
-        if capability.get("state") != "supported":
-            return 0
-        try:
-            return max(0, int(meta.get(LATEST_META_KEY) or 0))
-        except (TypeError, ValueError):
-            return 0
 
 
 def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str:

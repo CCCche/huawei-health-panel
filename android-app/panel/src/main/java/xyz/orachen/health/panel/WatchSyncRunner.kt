@@ -31,6 +31,7 @@ internal data class WatchSyncOutcome(
     val healthFollowUp: Boolean,
     val deliveredNotifications: Boolean,
     val notificationCompleted: Boolean,
+    val failureMessage: String,
 )
 
 internal object WatchSyncRunner {
@@ -48,11 +49,11 @@ internal object WatchSyncRunner {
     ): WatchSyncOutcome {
         val identity = WatchBindingStore(context.applicationContext, address)
         if (createNewBinding) {
-            progress("正在清除本应用保存的旧绑定，随后请在手表上确认新的配对请求")
+            progress("正在清除本应用保存的旧绑定，随后请在设备上确认新的配对请求")
             identity.clearForRebind()
         } else if (!allowNewBinding && identity.binding() == null) {
             throw WatchProtocolException(
-                "本应用还没有保存的手表绑定，或旧绑定已被清除。请在本应用中点击“重新绑定并同步”",
+                "本应用还没有保存的设备绑定，或旧绑定已被清除。请在本应用中点击“重新绑定并同步”",
             )
         }
         val session = WatchSession(
@@ -76,7 +77,7 @@ internal object WatchSyncRunner {
                 result
             } catch (error: WatchProtocolException) {
                 Log.w("WatchNotify", "watch interaction failed", error)
-                "手表交互未完成：${error.message ?: "手表未确认指令能力"}"
+                "设备交互未完成：${error.message ?: "设备未确认指令能力"}"
             }
         } else {
             ""
@@ -107,7 +108,7 @@ internal object WatchSyncRunner {
                 healthCompleted = true
                 message
             } catch (error: WatchProtocolException) {
-                "基础健康同步未完成：${error.message ?: "手表返回了无法识别的数据"}"
+                "基础健康同步未完成：${error.message ?: "设备返回了无法识别的数据"}"
             } catch (error: Exception) {
                 Log.w("WatchHealthImport", "watch health import failed", error)
                 "基础健康同步未完成：无法保存到本应用本地数据库。"
@@ -130,6 +131,15 @@ internal object WatchSyncRunner {
             healthMessage,
             afterHealthMessage,
         ).filter { it.isNotBlank() }
+        val interactionFailure = notificationMessage.takeIf { !notificationCompleted }.orEmpty()
+        val healthFailure = healthMessage.takeIf { !healthCompleted }.orEmpty()
+        val failureMessage = listOfNotNull(
+            interactionFailure.takeIf { it.isNotBlank() },
+            healthFailure.takeIf { it.isNotBlank() },
+        ).map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("；")
+            .ifBlank { "设备同步未完成，请保持手机亮屏并确认设备靠近手机后重试。" }
         return WatchSyncOutcome(
             message = summary.message() + if (details.isEmpty()) "" else "\n\n" + details.joinToString("\n"),
             batteryPercent = summary.battery.percent,
@@ -139,6 +149,7 @@ internal object WatchSyncRunner {
             healthFollowUp = healthFollowUp,
             deliveredNotifications = notificationMessage.startsWith("通知与撤回"),
             notificationCompleted = notificationCompleted,
+            failureMessage = failureMessage,
         )
     }
 }

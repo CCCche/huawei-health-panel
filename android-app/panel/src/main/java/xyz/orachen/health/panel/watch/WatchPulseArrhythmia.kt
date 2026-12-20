@@ -63,9 +63,9 @@ internal data class WatchPulseArrhythmiaCapability(
             state = UNSUPPORTED,
             reasonCode = if (resultCode == null) "file_not_offered" else "watch_result_$resultCode",
             message = message ?: if (resultCode == null) {
-                "当前设备未开放脉搏波心律失常原始记录，已隐藏该入口。"
+                "当前设备未向 Health Panel 提供脉搏波心律失常原始记录。"
             } else {
-                "当前设备未向 Health Panel 提供脉搏波心律失常原始记录（手表返回码 $resultCode），已隐藏该入口。"
+                "当前设备未向 Health Panel 提供脉搏波心律失常原始记录（手表返回码 $resultCode）。"
             },
         )
 
@@ -136,9 +136,13 @@ internal object WatchPulseArrhythmiaProtocol {
     const val FILE_TYPE = 0x16
     const val MAX_FILE_BYTES = 16 * 1024 * 1024
     const val MAX_RECORDS = 512
-    const val SAFE_WINDOW_BYTES = 128 * 1024
+    // A ~114 KB range can go silent on current WATCH Air firmware, while ~53 KB ranges complete.
+    // 60 KB keeps the established half-window split below that failure point without over-fragmenting.
+    const val SAFE_WINDOW_BYTES = 60 * 1024
     const val MAX_WINDOW_SPLIT_DEPTH = 32
     val FILE_NAMES = listOf("sequence_data", "SampleSequence")
+
+    fun requiresWindowSplit(fileSize: Int): Boolean = fileSize > SAFE_WINDOW_BYTES
 
     private const val FILE_HEADER_BYTES = 32
     private const val ENTRY_HEADER_BYTES = 32

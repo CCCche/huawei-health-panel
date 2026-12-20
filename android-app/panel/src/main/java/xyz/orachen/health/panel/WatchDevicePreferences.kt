@@ -97,6 +97,12 @@ internal object WatchDevicePreferences {
     fun lastSyncMs(context: Context): Long =
         preferences(context).getLong(KEY_LAST_SYNC, 0L)
 
+    fun lastSyncSucceeded(context: Context): Boolean =
+        preferences(context).getBoolean(KEY_LAST_SUCCESS, false)
+
+    fun lastSyncMessage(context: Context): String? =
+        preferences(context).getString(KEY_LAST_MESSAGE, null)
+
     private fun preferences(context: Context) = context.applicationContext.getSharedPreferences(
         PREFERENCES,
         Context.MODE_PRIVATE,
