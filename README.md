@@ -1,11 +1,11 @@
 <div align="center">
   <img src="docs/assets/icon.png" alt="Health Panel Icon" width="112" />
   <h1>Health Panel</h1>
-  <p>离线隐私优先的华为运动健康 Android 本地面板（Apple Health / ColorOS 风格容器动效与 Liquid Glass UI）+ 内置本机只读 MCP Server。</p>
+  <p>离线隐私优先的华为运动健康 Android 本地面板（Liquid Glass UI &amp; 容器变换动效）+ 内置本机只读 MCP Server。</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <a href="#环境要求"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
-    <a href="#环境要求"><img src="https://img.shields.io/badge/Root-Required-red.svg" alt="Root Required" /></a>
+    <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
+    <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Required-red.svg" alt="Root Required" /></a>
     <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.6.15-orange.svg" alt="Version v1.6.15" /></a>
   </p>
 </div>
@@ -15,145 +15,50 @@
 </p>
 
 > [!IMPORTANT]
-> **使用前提：需要 Root 权限。** 本应用自动读取本机「华为运动健康」数据库（`hihealth_003.db`）并恢复 SQLCipher 密钥需要 Android 设备已获取 **Root 权限**（如 Magisk / KernelSU / APatch）；未 Root 设备无法直接同步本机数据，仅支持手动导入已准备好的本地数据库文件。
+> **使用前提：需要 Root 权限。** 自动读取本机「华为运动健康」数据库（`hihealth_003.db`）并恢复 SQLCipher 密钥需要设备已获取 **Root 权限**（Magisk / KernelSU / APatch）；未 Root 设备仅支持手动导入已准备好的本地数据库或全量解密 ZIP。
+
+> [!NOTE]
+> **UI 现状说明：** 随着功能的日益完善以及多个分支 / PR 的持续合入，目前部分页面的 UI 界面会稍显混乱，存在视觉与交互不统一的情况。在接下来的 **1～2 个月内**，我们将着重优化并统一整体 UI 表现。
 
 ---
 
 ## 核心特性
 
 ### 1. 全本地离线健康面板（`:panel`）
-- **无需云端、无需上传健康数据**：直接在手机本地读取华为运动健康数据库（`hihealth_003.db`），结合 Chaquopy 内嵌 Python 3.12 分析引擎与本地 SQLite（`panel.sqlite`）完成汇总、指标计算与图表渲染。
-- **Root 自动恢复密钥 + 纯本地 SQLCipher 4 解密**：支持从本机运行中的华为健康守护进程内存恢复 SQLCipher 4 原始密钥（或使用手动导入的加密/明文数据库备份），通过 OpenSSL / Java `javax.crypto` 完成页级 HMAC-SHA512 校验与 AES-256-CBC 解密。
-- **多维度健康看板与 Pro Insights**：
-  - **摘要（Summary）**：今日活动三环、训练准备度（Readiness）、昨夜睡眠、静息心率、HRV、血氧、呼吸频率、皮肤温度与重点趋势卡片。
-  - **身体测量数据（华为体脂秤）**：在「摘要」或「浏览 → 身体测量」查看体重，以及 BMI、体脂率、骨骼肌量等 15 项核心体征。人体成分环图展示水分、蛋白质、脂肪与骨盐量；有分段数据的 8 电极体脂秤记录可在开源矢量肌群图上查看躯干和四肢的脂肪及骨骼肌分布。
-  - **称重历史与趋势**：可切换历史称重记录，查看体重、体脂率和骨骼肌量的交互趋势，并与按年龄、性别及身高估算的同龄参考值对比。旧版本本地库首次增量同步时会自动补采源库中已有的称重记录。
-  - **训练（Workouts）**：按运动类型/时间检索记录、训练分段（Splits）、心率区间分布、跑姿指标与地图轨迹查看（支持高德 / Esri 瓦片白名单策略）。
-  - **科学睡眠与小睡 / 心电图（ECG）**：夜间睡眠分期结构、小睡汇总、ECG 心电记录与波形查看（支持拖动隐藏游标、点按显示读数），以及本地单导联波形节律识别算法（窦性心律/心动过缓/心动过速/心律不齐/疑似房早室早/疑似房颤与信号质量评估）。
-  - **深度洞察（Pro Insights）**：急性/慢性训练负荷比（ACWR）、睡眠与生理指标相关性分析、有氧效率趋势等。
-  - **JSON 导出**：支持将当前本地汇总数据导出查看或备份。
-  - **摘要页「AI 解读」卡片（可选，默认关闭）**：位于「准备度」下方，收起时显示图标、标题、解读总结与右侧状态提示徽标；点按进入全屏对话面板，可就健康数据继续提问（见下文）。
-  - **浏览页自定义显示**：浏览页顶栏夜间模式按钮旁（桌面端在页头右侧）的「自定义」开关，可勾选隐藏或显示准备度与洞察、健康类别各项、身体测量、华为创新研究、单日全景快照，选择保存在本机；关闭开关恢复显示全部。
-- **Liquid Glass 视觉与 ColorOS 风格容器变换动效**：
-  - 首页卡片点击展开 / 收起采用基于几何测量的容器变换过渡（Container Transform），平滑对齐源卡片与详情浮层。
-  - 支持底栏胶囊拖拽切换与点按直达（`v1.0.0` 已修复紧凑态底栏首次点击位移及卡片收起尾段吞事件导致的“连点两下才切页”问题）。
+- **纯本地解析**：通过 Root 自动恢复 SQLCipher 4 原始密钥并在本机解密 `hihealth_003.db`，结合 Chaquopy 内嵌 Python 3.12 与本地 SQLite 完成数据汇总与图表渲染，无需云端上传。
+- **全面健康看板**：
+  - **摘要与深度洞察**：活动三环、训练准备度（Readiness）、睡眠、静息心率、HRV、血氧、呼吸频率、皮肤温度，以及 ACWR 训练负荷、睡眠关联与有氧效率分析。
+  - **心脏健康研究 & 心率 / 心电图**：解析华为心脏健康研究真实记录、华为运动健康「脉搏波心律失常分析」以及本软件独立 RR 间期心律分类算法；支持 ECG 波形与本地单导联节律识别、自定义预警阈值与板块开关。
+  - **身体测量（华为体脂秤）**：15 项核心体征、人体成分环图、8 电极分段矢量肌群图及同龄参考对比。
+  - **体能训练**：多运动类型检索、分段（Splits）、心率区间、跑姿指标与高德地图轨迹；支持 JSON 导出。
+  - **交互体验**：支持页面板块自定义显示与排序、主流图表长按拖动游标读数、日夜主题切换动画。
 
 ### 2. 内置本机只读 MCP Server（`PanelMcpService`）
-- `:panel` 内置轻量级 HTTP JSON-RPC 2.0 MCP 服务（默认监听 **`127.0.0.1:18765/mcp`**，可在应用内切换开关、端口、Bearer Token 或局域网绑定）。
-- **纵深安全边界**：
-  - 默认仅绑定回环地址 `127.0.0.1`，强制校验随机生成的 256-bit `Bearer Token`、严格校验 `Host` 头与 `Content-Length`（1B ~ 64KB）、拒绝携带 `Origin` 头的浏览器跨域请求。
-  - 全部工具标注 `readOnlyHint: true`、`openWorldHint: false`，底层 SQLite 以只读模式打开，不暴露写入、Shell 执行或导出敏感文件能力。
-  - 支持 MCP 协议版本：`2025-11-25`、`2025-06-18`、`2025-03-26`。
-- **内置 MCP 资源与工具（9 个只读工具 + 1 个摘要资源）**：
-  - Resource：`health://overview`（`application/json`）
-  - `get_health_overview`：近期健康指标、昨夜体征与训练准备度
-  - `get_daily_summary`：按日期区间与字段筛选每日健康摘要
-  - `get_day_detail`：单日睡眠、体征及训练详情
-  - `get_metric_detail`：各指标的日 / 周 / 月 / 半年 / 年（`D`/`W`/`M`/`6M`/`Y`）统计
-  - `list_workouts`：按运动类型、日期范围与数量上限筛选训练记录
-  - `get_workout_detail`：单次训练分段、心率区间及跑姿（GPS 等轨迹序列默认折叠，可通过 `include_series: true` 显式获取）
-  - `get_sleep_sessions`：科学睡眠分期与小睡记录
-  - `get_ecg_records`：心电图记录状态及可选波形数据
-  - `get_pro_insights`：训练负荷、睡眠关联与有氧效率分析
+- 轻量级 HTTP JSON-RPC 2.0 服务，默认监听 `127.0.0.1:18765/mcp`（支持 MCP `2025-11-25` / `2025-06-18` / `2025-03-26`）。
+- 默认仅绑定回环地址，强制校验 256-bit `Bearer Token`、`Host` 与请求体大小并拒绝浏览器跨域；所有工具均为只读（`readOnlyHint: true`），底层 SQLite 以只读模式打开。
+- 提供 1 个摘要资源（`health://overview`）与 9 个只读工具：`get_health_overview`、`get_daily_summary`、`get_day_detail`、`get_metric_detail`、`list_workouts`、`get_workout_detail`、`get_sleep_sessions`、`get_ecg_records`、`get_pro_insights`。
 
-### 3. 可选 AI 解读（默认关闭，数据只发送给你配置的服务商）
-- **摘要页「AI 解读」卡片**：位于「摘要 → 准备度」卡片下方，与其他卡片保持一致的间距与 Liquid Glass 材质。收起时显示图标 + 「AI 解读」标题、AI 解读总结，以及右侧根据解读内容生成的状态提示徽标（睡眠、恢复、训练负荷、静息心率等，分级为良好 / 留意 / 异常 / 中性）。点按展开全屏对话面板，风格与应用其他详情页一致（玻璃导航栏、玻璃卡片、液态玻璃输入栏）。
-- **原生视图栈详情页**：点开「AI 解读」卡片会以与应用其他详情页相同的容器变换动画打开全屏页面；「AI 解读」标题下方用一行小字显示当前服务商 · 模型 · 思考模式（点按可切换模型），底部输入框为悬浮液态玻璃胶囊，内置「思考模式」开关。
-- **像接入 MCP 服务一样与 AI 对话**：应用内 AI 与 `PanelMcpService` 共用同一套只读健康工具（`PanelMcpProtocol` 的 9 个工具），由 Kotlin 原生层执行 OpenAI 兼容的 `tools` 多轮调用回路——模型按需查询健康概览、每日摘要、单日详情、指标详情、训练、睡眠、心电图与专业洞察后再作答。生成今日解读时会预取近 30 天概览与专业洞察作为上下文，并输出结构化 JSON（总结 + 状态分级 + Markdown 详情）。对话支持流式输出、工具调用徽标、Markdown 表格与停止生成；`get_metric_detail` 在工具定义中带合法指标枚举，避免模型臆造指标名导致调用失败。
-- **可自定义 AI 服务商与云端模型列表**：在「更多 → AI 解读」中管理。内置 OpenAI 兼容服务商预设：DeepSeek、通义千问、智谱 GLM、Moonshot Kimi、豆包、硅基流动、OpenAI、Google Gemini、Ollama 本地（仅 `127.0.0.1` / `localhost` 放行明文 HTTP）以及任意自定义 OpenAI 兼容接口；支持添加多个服务商、切换当前、测试连接、编辑与删除。**应用不内置任何模型名称**：模型列表通过服务商 `GET /models` 从云端实时获取，并显示在应用同款液态玻璃选择面板中（服务商类型选择同样使用玻璃面板，不使用系统原生下拉框）；获取失败时可手动输入模型名称。
-- **思考模式**：每个服务商可单独开启/关闭，AI 解读页输入框处也可随时切换；按服务商附加对应参数（DeepSeek / 智谱 / Kimi / 豆包 `thinking.type`，通义 / 硅基流动 `enable_thinking`，OpenAI / Gemini / Ollama `reasoning_effort`），思考过程（`reasoning_content`）以可折叠区块展示。
-- **按天分组的对话（每日自动新对话）**：对话按本地日期保存为会话。每一天第一次打开 AI 解读页时自动开启新对话，避免上下文过长；「问问 AI」右侧的「新对话」按钮可随时手动开启新对话。向下滑动可看到「历史对话」列表并点按查看之前某天的对话；查看历史对话时，标题下方会出现日期选择胶囊（点按可在液态玻璃面板中选择某一天的对话），底部输入框变为「回到今天」栏（历史对话只读）。旧的单条对话记录会自动迁移为当天的会话。
-- **长回答滚动定位**：回复较长时自动滚动会让最新一条回答的底边停在悬浮输入框上方约五个字的位置，不会被历史对话列表撑出大片空白。
-- **隐私边界**：功能默认关闭，不开启时不会发起任何外部网络请求。首次生成或提问时会弹出授权说明，明确告知将把哪些健康数据发送给哪个服务商；只有在你同意并主动点击生成或提问时才会联网；可随时在设置中撤回授权。API Key 使用独立的 AndroidKeyStore 密钥（AES-256-GCM）加密保存在应用私有目录，网页层只能看到「是否已保存」；对话与解读结果同样只保存在本机，可在设置中清除。可选的「数据更新后自动生成解读」默认关闭（最长每 30 分钟一次）。
-- AI 生成内容仅供参考，不构成医疗建议。
+### 3. 可选 AI 解读与训练计划（默认关闭）
+- **AI 解读**：在摘要页生成今日健康总结与分级状态徽标，支持多轮对话、思考模式与按天分组历史会话；与 MCP 共用同一套 9 个只读健康工具。
+- **AI 训练计划**：在体能训练页结合个人信息、设备条件与近期恢复/负荷数据生成并动态调整 7 天计划，支持手动编辑与完成度自动评估。
+- **自定义服务商与隐私**：内置 DeepSeek、通义千问、智谱 GLM、Kimi、豆包、硅基流动、OpenAI、Gemini、本地 Ollama 及任意 OpenAI 兼容接口，模型列表从 `/models` 实时拉取；API Key 经 AndroidKeyStore（AES-256-GCM）加密存储，关闭时不发起任何外网请求。*AI 内容仅供参考，不构成医疗建议。*
 
-### 4. Health Connect 写入（可选）
-- 在「更多 → Health Connect」中授权并管理：支持把本机健康数据写入 Android Health Connect（步数、距离、活动热量、基础代谢、心率、静息心率、HRV、血氧、呼吸频率、睡眠、运动、身体成分、体温共 13 类），每类可单独开关。
-- 写入时机：同步到新数据后自动增量写入（按记录 ID + 版本号幂等更新，不产生重复记录）以及手动「立即写入」「重新写入全部」；所有记录以本应用名义写入，仅本机流转。
-- 需要系统安装 Health Connect（或在 Android 14+ 系统设置中启用），并提供权限说明页（`ACTION_SHOW_PERMISSIONS_RATIONALE`）。
+### 4. Health Connect 写入与本地网页服务（均为可选）
+- **Health Connect 写入**：支持将步数、心率、HRV、血氧、睡眠、运动、身体成分、体温等 13 类数据按类开关并幂等写入 Android Health Connect。
+- **本地网页服务**：默认监听 `127.0.0.1:18766`，可通过 `adb forward tcp:18766 tcp:18766` 或可选局域网模式，在电脑浏览器以桌面布局只读访问健康面板。
 
-### 5. 本地网页服务（电脑浏览器打开网页版 / 桌面版视图）
-- 在「更多 → 本地网页服务」中一键开启：应用内运行只读 HTTP 服务（默认端口 `18766`，前台服务常驻通知），把面板自身的网页界面、只读仪表盘 API 与同步状态提供给电脑浏览器。电脑端会以桌面布局（侧边栏）打开同一套仪表盘。
-- 访问方式：默认仅绑定 `127.0.0.1`，可在手机浏览器打开，或通过 USB 端口转发（`adb forward tcp:18766 tcp:18766`）后在电脑打开 `http://127.0.0.1:18766/`；也可开启「允许局域网访问」后在同一 Wi-Fi 下打开手机局域网地址。界面会显示当前可用地址并支持一键复制。
-- 只读与安全边界：仅提供只读面板接口（同步、导出、AI 解读、Health Connect 等仍需在手机上操作）；校验 `Host` 与 `Origin` 头防止 DNS 重绑定与跨站请求；网页模式注入最小原生桥，在桌面端点击手机专属功能会提示「请在手机上的 Health Panel 内操作」。
-
-### 6. 训练计划（可选，可在「更多 → 训练计划 → 管理」中关闭）
-- **体能训练页「训练计划」卡片**：位于体能训练页「全部 / 跑步 / …」筛选条下方、训练记录列表上方。展示 AI 根据你的个人信息、设备条件以及近期睡眠、恢复（HRV、静息心率、准备度）与训练负荷制定的 7 天计划：日期、类型（跑步 / 力量 / 交叉 / 步行 / 休息）、安排说明、目标（时长 / 距离）与每天的状态（已完成 / 部分完成 / 未完成 / 待进行）、实际完成情况与简短点评。
-- **管理弹窗（更多 → 训练计划 → 管理）**：
-  - **功能开关**：开启 / 关闭训练计划（关闭后体能训练页不显示卡片，也不再自动评估）。
-  - **个人信息**：性别、年龄、身高、体重、训练水平（新手 / 规律训练 / 进阶）、训练目标、伤病或限制；可一键「从本机健康数据读取身高体重」自动填入体脂秤记录里的性别、年龄、身高、体重。
-  - **设备与训练条件**：可手动勾选拥有的设备与场地（运动手表/手环、跑鞋、跑步机、健身房器械、哑铃/壶铃、弹力带、瑜伽垫、自行车/骑行台、游泳池、跳绳、户外跑步场地、山地/徒步路线）；也可以直接用文字描述自己的设备与条件，点「让 AI 根据描述自动勾选」由 AI 结合描述与本机训练记录自动勾选，再手动调整。两种方式可同时使用。AI 制定计划时会严格参考所选设备与条件（例如只有手环和跑鞋时不会安排器械力量训练或游泳）。
-- **AI 制定与调整**：卡片里的输入框可以直接告诉 AI 你的目标或要求（附快捷示例），点「AI 制定计划」让 AI 读取本机数据并生成计划；已有计划时再点「让 AI 调整计划」会在当前计划基础上按要求调整。AI 与 AI 解读共用同一套只读 MCP 工具与服务商设置，需要先同意 AI 授权。
-- **手动调整计划**：每天安排右侧的「编辑」可手动修改类型、标题、说明、目标时长 / 距离、完成状态、实际完成情况与备注；卡片右上角「编辑计划」可修改计划标题、目标与说明。
-- **完成情况评估**：点「AI 评估完成情况」让 AI 调用工具读取实际训练与健康数据，逐日判断计划是否完成并给出总体进度（按计划进行 / 进度落后 / 超前完成）与建议；同步到新数据后也会自动评估（最长每 2 小时一次）。
-
-### 7. 配套独立解密工具与工程模块
-- [`decrypt_db.py`](decrypt_db.py)：独立 Python CLI 工具，支持通过 OpenSSL `libcrypto`（`ctypes`）离线解密华为运动健康 `hihealth_003.db`（SQLCipher 4：`PBKDF2-HMAC-SHA512`、`page_size=4096`、`reserve=80`），并可选 `--recover-key` 与 `--verify-all-hmac`。
-- [`android-app/panel`](android-app/panel)：核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP Server + AI 解读），`v1.6.15`（`versionCode = 89`）。
-- [`android-app/offline`](android-app/offline)：轻量原生离线壳模块（Jetpack Compose + COUI-Kit + C 原生密钥恢复助推器）。
-- [`android-app/app`](android-app/app)：早期示例容器模块（已脱敏，域名与路径均为示例占位）。
-
----
-
-## 仓库结构
-
-```text
-.
-├── README.md
-├── LICENSE                          # MIT License
-├── .gitignore
-├── decrypt_db.py                    # 独立 SQLCipher 4.9.0 离线解密与密钥恢复脚本
-├── docs/
-│   ├── assets/
-│   │   ├── icon.png                 # 应用图标
-│   │   └── preview.webp             # README 功能概览介绍图
-│   └── PROJECT_UPDATE_PLAN.md       # 功能迭代与架构演进记录
-└── android-app/
-    ├── README.md                    # Android 工程说明与测试命令
-    ├── settings.gradle.kts
-    ├── build.gradle / gradle*
-    ├── panel/                       # 核心离线健康面板 + 本地 MCP 服务 (:panel)
-    │   ├── build.gradle.kts
-    │   └── src/
-    │       ├── main/
-    │       │   ├── assets/          # Web UI (index.html, app.js, ai-insight.js, style.css, ai-insight.css, Liquid Glass, Leaflet)
-    │       │   ├── java/xyz/orachen/health/panel/
-    │       │   └── python/          # dashboard_api.py, db.py, ecg.py, health_import.py, local_panel.py, mcp_tools.py
-    │       └── test/                # Kotlin 单元测试 & Python 合成数据单元测试
-    ├── offline/                     # Compose + COUI-Kit 原生离线实验模块 (:offline)
-    └── app/                         # 示例壳工程 (:app，已脱敏占位)
-```
-
----
-
-## 环境要求
-
-- **安装使用 APK**：
-  - Android 12+（`minSdk = 31`，仅打包 `arm64-v8a`）
-  - 如需直接从手机本机自动读取/解密华为运动健康数据库，需要已获取 **Root 权限**；无 Root 时也可在界面中手动导入已导出的明文或加密数据库文件。
-- **从源码编译 / 运行测试**：
-  - Android SDK（`compileSdk 37` / `targetSdk 36`）、Android NDK（`:panel` 的密钥恢复助手与 `:offline` 原生模块都要用到，推荐 NDK r28c `28.2.13676358`）与 JDK 17+
-  - Python 3.12+（用于运行面板 Python 单元测试或 `decrypt_db.py`）
-  - Node.js（可选，用于 `app.js` / `ai-insight.js` 语法检查）
-  - NDK 查找顺序：环境变量 `ANDROID_NDK_HOME` → SDK 目录下的 `ndk/`（优先 `28.2.13676358`，否则取最新版本）。Gradle 构建脚本已支持 Linux / macOS / Windows 主机（Windows 下自动调用 `clang.exe --target=aarch64-linux-android31`）。
+### 5. 独立离线解密 CLI（[`decrypt_db.py`](decrypt_db.py)）
+- 基于 OpenSSL `libcrypto` 离线解密 `hihealth_003.db`（SQLCipher 4）与华为创新研究数据库快照，支持 `--recover-key` 密钥恢复与 `--verify-all-hmac` 逐页校验。
 
 ---
 
 ## 快速开始
 
-### 方式一：直接安装 Release APK（推荐）
-> 说明：本仓库当前版本为 `v1.6.15`（`versionCode = 89`，含心脏健康研究 / 心率页增强、本软件心律算法与图表长按拖动读数等，以及此前 AI 解读按天对话、训练计划、本地网页服务、Health Connect 写入、主题切换动画等）。自行构建的调试包位于 `android-app/panel/build/outputs/apk/debug/panel-debug.apk`；调试签名与官方发行版不同，若设备上已安装旧版需先卸载（或使用相同签名的发行构建）再安装。
+### 1. 安装应用
+1. 下载 [Release APK](https://github.com/CCCche/huawei-health-panel/releases) 或自行编译调试包（`android-app/panel/build/outputs/apk/debug/panel-debug.apk`；调试包与发行版签名不同，切换安装需先卸载旧版）。
+2. 打开 **Health Panel**：已 Root 设备可直接点击同步自动解密导入，也可在「更多」中手动导入本地数据库或已解密的全量 ZIP。
 
-1. 下载 [Health Panel v1.1.1 预发行 APK](https://github.com/CCCche/huawei-health-panel/releases/download/v1.1.1/health-panel-v1.1.1-vc63.apk)。
-2. 在手机安装后打开 **Health Panel**：
-   - 若设备已 Root 且安装有华为运动健康，点击同步即可自动定位/恢复密钥并解密导入 `hihealth_003.db`；
-   - 或在「更多」中手动导入本地数据库副本或已解密的全量导出 ZIP。
-3. 如需接入 AI 客户端，可在面板内开启 **MCP Server**：
-   - Endpoint：`http://127.0.0.1:18765/mcp`
-   - Header：`Authorization: Bearer <面板生成的Token>`
-   - 支持所有兼容 Streamable HTTP JSON-RPC 2.0 的只读 MCP 客户端（例如本机 Termux / Linux chroot 中的 CLI Agent）。
-
-示例 `curl` 握手测试：
+### 2. 测试内置 MCP Server
 ```bash
 curl -sS -X POST http://127.0.0.1:18765/mcp \
   -H 'Content-Type: application/json' \
@@ -161,50 +66,43 @@ curl -sS -X POST http://127.0.0.1:18765/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-### 方式二：离线使用 `decrypt_db.py` 解密数据库备份
+### 3. 离线解密数据库（可选）
 ```bash
-python3 decrypt_db.py \
-  --src /path/to/hihealth_003.db \
-  --dst /path/to/hihealth_plain.sqlite \
-  --key-hex <64-char-hex-key> \
-  --verify-all-hmac
+# 解密 hihealth_003.db（指定密钥或 --recover-key 自动恢复）
+python3 decrypt_db.py --src /path/to/hihealth_003.db --dst /path/to/hihealth_plain.sqlite --key-hex <64-char-hex-key> --verify-all-hmac
+
+# 华为创新研究全量解密
+python3 decrypt_db.py --research-dir /path/to/research-snapshot/databases --research-apk /path/to/research-snapshot/base.apk --dst /path/to/new-research-export
 ```
-若需在本机 Root 环境下从守护进程恢复密钥：
-```bash
-python3 decrypt_db.py \
-  --src /path/to/hihealth_003.db \
-  --dst /path/to/hihealth_plain.sqlite \
-  --recover-key
-```
-
-### 华为创新研究全量解密
-
-在已启动华为创新研究及相关插件的 Android Root 环境中，准备同一安装的 `base.apk` 和应用私有 `databases` 目录快照，保留目录中的所有文件及其原始文件名。然后运行：
-
-```bash
-python3 decrypt_db.py \
-  --research-dir /path/to/research-snapshot/databases \
-  --research-apk /path/to/research-snapshot/base.apk \
-  --dst /path/to/new-research-export
-```
-
-输出目录包含快照中的全部数据库，保留原始文件名和所有表。脚本从主进程或插件进程逐库验证密钥，对加密库进行逐页 HMAC 校验，并对所有输出执行 SQLite 完整性检查。若库未打开、快照有未合并的加密日志或完整性检查失败，脚本会列出该库并返回非零状态。
 
 ---
 
-## 构建与测试
+## 仓库结构
 
-在仓库根目录执行：
+```text
+.
+├── decrypt_db.py              # 独立 SQLCipher 4 离线解密与密钥恢复 CLI
+├── docs/                      # 应用图标、预览图与迭代记录
+└── android-app/
+    ├── panel/                 # 核心主面板 APK（Kotlin + Chaquopy Python 3.12 + WebView + MCP + AI）
+    ├── offline/               # Compose + COUI-Kit 原生离线实验模块
+    └── app/                   # 早期示例壳工程（已脱敏）
+```
+
+---
+
+## 环境要求与构建
+
+- **运行环境**：Android 12+（`minSdk = 31`，`arm64-v8a`）；自动同步本机数据需 Root 权限。
+- **构建环境**：JDK 17+、Android SDK（`compileSdk 37` / `targetSdk 36`）、Android NDK（推荐 `28.2.13676358`，支持 Linux / macOS / Windows，可通过 `ANDROID_NDK_HOME` 指定）、Python 3.12+、Node.js（可选）。
 
 ```bash
 # 1. 前端脚本语法检查
-node --check android-app/panel/src/main/assets/static/app.js
-node --check android-app/panel/src/main/assets/static/ai-insight.js
-node --check android-app/panel/src/main/assets/static/health-connect.js
-node --check android-app/panel/src/main/assets/static/web-server.js
-node --check android-app/panel/src/main/assets/static/body-anatomy.js
+for f in app ai-insight health-connect web-server body-anatomy; do
+  node --check "android-app/panel/src/main/assets/static/${f}.js"
+done
 
-# 2. Python 分析、睡眠/ECG 导入与只读 MCP 适配器单元测试
+# 2. Python 单元测试
 PYTHONPATH=android-app/panel/src/main/python \
   python3 -m unittest discover -s android-app/panel/src/test/python -v
 
@@ -212,185 +110,49 @@ PYTHONPATH=android-app/panel/src/main/python \
 cd android-app
 ./gradlew :panel:testDebugUnitTest :offline:testDebugUnitTest :panel:assembleDebug
 ```
-构建产物位于 `android-app/panel/build/outputs/apk/debug/panel-debug.apk`。
-
-面板的 Kotlin 单元测试（`:panel:testDebugUnitTest`）包含 AI 解读原生层的用例：SSE 流式解析、工具调用回路、解读 JSON 解析、服务商预设与 URL 归一化、OpenAI 工具定义，以及训练计划 JSON 解析（生成计划 / 完成情况评估 / 设备自动勾选）。Windows 上构建前可先设置 `ANDROID_NDK_HOME` 指向 NDK 目录；若 Maven 访问缓慢，可用 `--init-script` 传入镜像仓库配置（无需改动仓库内构建文件）：
-
-```bash
-export ANDROID_NDK_HOME=/path/to/android-ndk-r28c
-./gradlew --init-script /path/to/init-mirrors.gradle :panel:testDebugUnitTest :panel:assembleDebug
-```
 
 ---
 
 ## 隐私与安全声明
 
-- 本仓库**不包含**任何个人健康数据库、同步凭据、SQLCipher 密钥、真实个人域名或私人环境脚本（`.gitignore` 默认排除 `config.json`、`.state/`、`.staging/`、`*.db`、`*.sqlite`、`*.apk` 等）。
-- 数据全程在用户本地设备或离线环境解析；地图轨迹视图默认仅对显式放行的公开瓦片域名（高德 `autonavi.com`）开放请求。
-- 使用 Root 自动提权恢复本机数据库密钥时，请仅在个人可控设备上运行并妥善保管导出的明文 SQLite 与 MCP Bearer Token。
-- **AI 解读为可选功能**：默认关闭；只有在你同意并主动使用后，才由 Kotlin 原生层通过 HTTPS 将健康摘要发送给你配置的 AI 服务商（明文 HTTP 仅放行 `127.0.0.1` / `localhost`，用于本机 Ollama）。API Key 由 AndroidKeyStore 加密保存在本机，不暴露给网页层；对话记录与解读结果只保存在应用私有目录，可在设置中清除。不开启该功能时应用保持 100% 本地离线。
+- 仓库不包含任何个人健康数据库、凭据、密钥或真实个人域名。
+- 数据默认 100% 本地离线解析；地图轨迹仅放行高德公开瓦片域名（`autonavi.com`）。
+- Root 提权仅用于恢复本机数据库密钥，请仅在个人可控设备运行并妥善保管导出的明文 SQLite 与 MCP Token。
+- AI 解读与训练计划默认关闭，开启并授权后仅向你配置的服务商发送健康摘要（明文 HTTP 仅放行 `127.0.0.1` / `localhost`）。
 
 ---
 
-## 致谢与开源引用（Credits & References）
-
-本项目在实现过程中参考并使用了以下开源项目、库、协议规范与设计灵感（具体许可请以对应文件与上游仓库为准）：
+## 致谢与开源引用
 
 | 项目 / 库 / 规范 | 用途说明 | 协议 / 来源 |
 | :--- | :--- | :--- |
-| **Liquid Glass UI** | 仪表盘玻璃拟态卡片、触控高光与底栏视觉基础样式（`dashboard-glass.js` / `.css`） | MIT License（见 `android-app/panel/src/main/assets/static/dashboard-glass-LICENSE.txt`） |
-| **React & React DOM (19.2.0)** | 内嵌于 `dashboard-glass.js` 的 UI 渲染运行时 | MIT License |
-| **Leaflet (1.9.4)** | 运动记录路线地图与轨迹图层渲染（`vendor/leaflet.*`） | BSD-2-Clause License（[leafletjs.com](https://leafletjs.com/)，`vendor/Leaflet-LICENSE.txt`） |
-| **react-native-body-highlighter** | 8 电极体脂秤分段脂肪与骨骼肌图的矢量肌群路径（`body-anatomy.js`） | MIT License（[上游仓库](https://github.com/HichamELBSI/react-native-body-highlighter)，`body-anatomy-LICENSE.txt`） |
-| **Chaquopy (17.2.0)** | Android APK 内嵌 Python 3.12 运行时（`:panel`） | Chaquopy License（`com.chaquo.python`） |
-| **COUI-Kit (`0.0.1-alpha17`)** | ColorOS 风格 Compose 组件库（用于 `:offline` 与 `:app`） | MPL-2.0（[ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)） |
-| **AndroidX Activity / Jetpack Compose Material 3** | Android 导航、边到边适配与原生 UI 容器 | Apache-2.0 |
-| **Model Context Protocol (MCP)** | 本地只读 JSON-RPC 2.0 Tool / Resource 协议适配（`2025-11-25` / `2025-06-18` / `2025-03-26`） | MCP Specification |
-| **SQLCipher 4 & OpenSSL (`libcrypto`)** | `PBKDF2-HMAC-SHA512` / `AES-256-CBC` / `HMAC-SHA512` 离线页级校验与解密规范 | BSD-style / Apache-2.0 |
-| **AutoNavi（高德地图）** | 运动轨迹公开 HTTPS 地图瓦片服务（经域白名单严格限制） | 第三方公开瓦片服务条款 |
-| **Huawei HMS Health Kit / Apple Health / ColorOS** | 部分数据点常量规范参考（如体温点 `2104` / ECG 字段），以及健康卡片排版与物理容器变换（Container Transform）动效设计灵感 | 文档 / 视觉与交互设计参考 |
+| **Liquid Glass UI** | 仪表盘玻璃拟态卡片、触控高光与底栏基础样式 | MIT（`dashboard-glass-LICENSE.txt`） |
+| **React & React DOM (19.2.0)** | 内嵌于 `dashboard-glass.js` 的 UI 渲染运行时 | MIT |
+| **Leaflet (1.9.4)** | 运动路线地图与轨迹图层渲染 | BSD-2-Clause（`vendor/Leaflet-LICENSE.txt`） |
+| **react-native-body-highlighter** | 8 电极体脂秤分段矢量肌群路径 | MIT（`body-anatomy-LICENSE.txt`） |
+| **Chaquopy (17.2.0)** | Android APK 内嵌 Python 3.12 运行时 | Chaquopy License |
+| **COUI-Kit** | ColorOS 风格 Compose 组件库（`:offline` / `:app`） | MPL-2.0（[ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)） |
+| **AndroidX / Jetpack Compose** | Android 导航、边到边适配与原生 UI 容器 | Apache-2.0 |
+| **Model Context Protocol (MCP)** | 本地只读 JSON-RPC 2.0 Tool / Resource 协议适配 | MCP Specification |
+| **SQLCipher 4 & OpenSSL** | 页级 HMAC-SHA512 校验与 AES-256-CBC 离线解密规范 | BSD-style / Apache-2.0 |
+| **AutoNavi（高德地图）** | 运动轨迹公开 HTTPS 地图瓦片服务 | 第三方公开瓦片条款 |
+| **Huawei HMS Health Kit / Apple Health / ColorOS** | 数据点常量规范与卡片排版 / 容器变换动效设计参考 | 文档与视觉设计参考 |
 
 ---
 
 ## 更新日志
 
-### `v1.6.15`（`versionCode = 89`）
+### `v1.6.1 – v1.6.15`（`versionCode = 89`）
+- **心脏健康研究与心率页增强**：解析 `Plugin_heartstudy_heart.db` 真实测量记录与报告；导入华为运动健康「脉搏波心律失常分析」；新增本软件独立 RR 间期心律分类算法（`IMPORT_SCHEMA = 10`）。
+- **详情页与交互升级**：重构心脏健康研究页与心率页自定义板块；新增脉搏波日期范围弹窗、分级异常占比提示与长按自定义预警阈值；测量统计、脉搏波、睡眠呼吸暂停、活动逐时图等支持长按游标拖动读数。
 
-- **心率 脉搏波心律失常分析 · 长按调整预警范围**：长按「异常记录」卡片中的异常占比提示文字，打开 Liquid Glass「预警范围设置」弹窗，可分别调整「偶发上限」（默认 5%）与「关注上限」（默认 20%），带 ± 步进按钮、三色预览条与动态规则说明；自动限制在 1%–99% 并修正上下限顺序，保存到本机（`hwh_ppg_thresholds`）后即时重绘卡片。
-- **图表长按拖动顺滑度修复**：为测量统计与脉搏波心律失常分析等图表补全触控 / 防文字选中样式，移除 SVG `<title>` 悬浮提示，且仅在吸附刻度变化时重绘游标、高亮与读数；长按后拖动可顺滑显示对应位置数据，松手复位，不阻挡页面滚动。
+### `v1.2.0 – v1.6.0`（`versionCode = 64 – 74`）
+- **可选 AI 解读与训练计划**：摘要页新增 AI 解读卡片与全屏原生对话页（复用 9 个只读 MCP 工具、多服务商云端拉取模型、思考模式、按天历史会话）；体能训练页新增 7 天 AI 训练计划、设备条件配置与完成度评估。
+- **生态与体验扩展**：新增 Health Connect 13 类数据写入、本地网页服务（桌面版只读视图）、摘要/浏览页板块自定义排序，以及可自定义的日夜主题切换动画。
 
-### `v1.6.13`（`versionCode = 87`）
+### `v1.1.0 – v1.1.1`（`versionCode = 62 – 63`）
+- 新增华为体脂秤「身体测量数据」（15 项体征、人体成分环图、8 电极分段肌群图与同龄参考）。
+- 新增华为创新研究分类（心脏、血管、呼吸、睡眠呼吸暂停、高原血氧、血压）与全量解密 ZIP 导入。
 
-- **更多图表支持长按拖动读数**：心脏健康研究测量统计（折线 / 柱状）、心率 脉搏波心律失常分析、睡眠呼吸暂停近 7 天趋势、活动详情逐时图、通用研究折线图（高原 / 血压等趋势）均可长按出现竖线游标并拖动显示该时间点数据，松手恢复默认显示。
-- **心率 脉搏波心律失常分析 · 异常占比状态与设备信息**：异常记录圆角卡片右侧始终显示按所选区间异常占比分级的提示——未见异常（绿）、<5% 偶发，常见范围（绿）、5%–<20% 建议关注（橙）、≥20% 建议咨询医生（红）、检出疑似房颤即提示建议咨询医生（红）；仅高风险档默认展开。设备名称改从已保存的设备表读取（手环 / 手表 / 穿戴设备）；日期范围默认定位到最新一个有数据的单日，并记住上次选择（`hwh_ppg_range`）。
-
-### `v1.6.11`（`versionCode = 85`）
-
-- **心率 脉搏波心律失常分析 · 状态提示与区间记忆**：异常记录卡片改为始终显示异常占比状态提示并分级配色，日期范围默认最新单日并记住上次选择（设备标签与长按拖动读数在 v1.6.13 补全）。
-
-### `v1.6.10`（`versionCode = 84`）
-
-- **心脏健康研究 折线 / 柱状切换统一为 Liquid Glass**：分段开关滑块与应用内所有分段控件保持一致（液态玻璃材质，不再使用特殊高光或独立配色）；切换时新选中的文字短暂亮一下。
-- **心率 脉搏波心律失常分析 · 异常占比提示**：按所选区间异常次数 ÷ 总次数的比例给出关注提醒（该规则在 v1.6.13 细化为三档状态）。
-
-### `v1.6.9`（`versionCode = 83`）
-
-- **心率 脉搏波心律失常分析 · Liquid Glass 日期范围弹窗**：快捷范围 今天 / 近 7 天 / 近 30 天 / 全部 + 开始 / 结束日期，实时显示范围内测量次数。
-- **本软件算法心律分类校准**：按医学参考范围重新校准 RR 间期分类阈值（RR 240–2400 ms；疑似房颤 / 疑似早搏 / 不规则心律判定更贴近临床），升级后自动重新导入一次（`IMPORT_SCHEMA = 10`）。
-- **折线 / 柱状切换**改为紧凑的两段式拨动开关。
-
-### `v1.6.7`（`versionCode = 81`）
-
-- **心脏健康研究详情页定稿**：数据来源（华为健康研究 / 华为运动健康 / 本软件算法）放入「自定义」面板；保留全部板块，所有板块标题可点击折叠 / 展开（默认展开测量统计与心脏风险预测，使用 SVG 箭头并带动画）；检测记录筛选改为标题右侧弹窗并跟随所选日期范围。
-- **本软件算法数据源**：基于 RR 间期独立计算心律分类并写入 `pulse_arrhythmia_local` 表，与两个华为 App 的数据来源并列可选。
-- **心率页 脉搏波心律失常分析**：标题右侧可选日期范围，统计与异常记录随范围联动。
-
-### `v1.6.5`（`versionCode = 79`）
-
-- **心率页 · 最近异常记录卡片可折叠**：圆角卡片标题栏带折叠箭头；异常较多时默认展开并显示状态提示，无异常时箭头置灰不可展开。
-
-### `v1.6.4`（`versionCode = 78`）
-
-- **心率页板块自定义**：心电图与脉搏波心律失常分析为两个独立可选板块，页面右上角新增「自定义」按钮（默认隐藏心电图，仅显示脉搏波心律失常分析）；新增华为运动健康 脉搏波心律失常分析数据导入与最近异常记录（可点击查看逐拍详情）。
-
-### `v1.6.3`（`versionCode = 77`）
-
-- **心脏健康研究详情页重构**：测量统计合并为单一板块（日 / 周 / 月 / 6 个月 / 年切换、数据来源切换、折线图 / 柱状图切换）；检测记录新增分类筛选；房颤风险预测 / 预测统计 / 预测历史可读化展示；研究数据不可读来源会列出具体原因（如加密插件库暂不可读）。
-- **心脏健康研究数据解析**：新增从 `Plugin_heartstudy_heart.db` 的 `CYCLE_CHECK_RRBEAN` 等表读取真实自动测量记录、筛查报告、逐拍数据与心律分类统计。
-
-### `v1.6.0`（`versionCode = 74`）
-
-- **长按夜间模式图标设置切换动画**：长按任意画面上的太阳 / 月亮主题图标（顶栏、详情导航栏、侧栏）会打开液态玻璃「主题切换动画」面板（长按不会误触发主题切换；移动手指可取消长按）。
-  - **动画时长**：无动画 / 0.5 秒 / 0.8 秒 / 1 秒（默认）/ 1.5 秒 / 2 秒。
-  - **动画方式**：圆形扩散（从按下的按钮位置向外扩散，按视口自动计算覆盖全屏的半径）、柔和淡入（新旧外观整页交叉淡化）、自上而下（新外观从顶部向下擦除展开）、缩放淡入（新外观轻微放大并淡入）。
-  - 选择即时保存在本机（`hwh_theme_motion`）；面板内「切换并预览」会关闭面板并立即用当前设置切换主题预览效果；「无动画」时直接切换；页面容器变换期间自动跳过过渡以避免冲突。
-
-### `v1.5.4`（`versionCode = 73`）
-
-- **主题切换动画适配不同屏幕尺寸**：改用接近匀速的对称缓动 `cubic-bezier(0.45, 0.05, 0.55, 0.95)`（此前缓出曲线前快后慢，大屏上约一半时间就铺满，看起来像提前结束），并按当前视口计算可达最远屏幕角的揭示半径（对角线距离 ×1.02 + 16px 余量），使任何屏幕尺寸（手机竖屏、桌面宽屏等）下动画都持续完整的 1 秒并在结束时恰好覆盖整个屏幕。预览验证：在 412×915 手机与 1366×860 桌面视口下，500ms 时新旧主题约各占一半，920ms 时接近铺满，1 秒结束。
-
-### `v1.5.3`（`versionCode = 72`）
-
-- **主题切换动画时长**：圆形揭示动画时长调整为 **1 秒**（`1000ms`，缓动曲线保持 `cubic-bezier(0.22, 0.61, 0.36, 1)`），并同步调整防连点与兜底清理计时。
-
-### `v1.5.2`（`versionCode = 71`）
-
-- **主题切换动画节奏**：将圆形揭示动画从 500ms 放慢到 780ms，并改用更平缓的缓出曲线 `cubic-bezier(0.22, 0.61, 0.36, 1)`，揭示过程更从容且不至于拖沓；同步调整防连点与兜底清理计时。
-
-### `v1.5.1`（`versionCode = 70`）
-
-- **夜间模式切换动画**：切换浅色 / 深色外观时使用 View Transitions API 做一次从所点主题按钮处向外扩散的柔和圆形揭示动画（约 500ms，缓出曲线），整个页面（玻璃表面、卡片、图表、背景）作为一个整体协调过渡，不再逐块突变；切换期间临时关闭零散的颜色过渡以避免错帧；新主题快照即时生成（切换的瞬间已经完成配色与图表重绘）。支持减少动态效果或无 View Transitions 的环境自动回退为直接切换；重复点击当前主题不会触发动画。
-
-### `v1.5.0`（`versionCode = 69`）
-
-- **训练计划改为「更多 → 训练计划 → 管理」**：玻璃管理弹窗内包含功能开关、个人信息（性别 / 年龄 / 身高 / 体重 / 训练水平 / 目标 / 伤病限制，可从本机体脂秤数据一键读取身高体重等）与设备条件（12 项可勾选设备/场地 + 文字描述让 AI 自动勾选，两者可同时使用）；AI 制定计划时会把个人信息与设备条件纳入提示（没有相应器械或场地不安排对应训练）。
-- **训练计划支持手动调整**：每天安排可编辑类型、标题、说明、目标时长 / 距离、完成状态、实际完成情况与备注；计划标题、目标与说明也可编辑。
-- **修复下拉刷新时打开摘要板块显示异常**：进入详情视图（指标详情 / AI 解读 / 专业洞察 / 训练详情等）时会立即取消下拉刷新的主内容位移动画，并在详情视图与容器变换动画期间禁止该位移，详情页不再被位移 / 裁剪。
-- **测试**：新增设备自动勾选解析测试（共 40 个 Kotlin 单元测试通过）。
-
-### `v1.4.0`（`versionCode = 68`）
-
-- **AI 解读按天分组对话**：每一天第一次打开 AI 解读页自动开启新对话；「新对话」按钮可随时手动开启新对话；向下滑动查看「历史对话」列表并点按之前的对话；查看历史对话时顶部出现日期选择胶囊（液态玻璃面板选择某一天的对话），输入框变为「回到今天」栏；旧对话自动迁移为当天会话。
-- **长回答滚动定位**：发送消息 / 流式回复时，自动滚动使最新回答底边停在悬浮输入框上方约五个字处，不再被下方历史对话列表或留白撑出大片空白。
-- **训练计划（体能训练页）**：在筛选条与训练记录之间新增「训练计划」卡片；AI 可读取每日数据自动制定 7 天计划，也可在输入框中命令 AI 制定或调整计划；AI 可评估每天是否完成（已完成 / 部分完成 / 未完成 / 待进行）并给出总体进度与建议；同步新数据后自动评估；功能开关位于「更多 → 训练计划」。
-- **测试**：新增训练计划解析单元测试（共 39 个 Kotlin 单元测试通过）。
-
-### `v1.3.0`（`versionCode = 67`）
-
-- **摘要 / 浏览「自定义」**：顶栏夜间模式按钮旁的圆形液态玻璃图标按钮（自绘滑块图标，开启/关闭外观一致，无额外颜色标识），支持对摘要页与浏览页的每个板块 / 项目单独开关显示与上移 / 下移排序；关闭自定义恢复默认顺序与全部显示，设置仅保存在本机。
-- **AI 解读界面与模型**：AI 解读页改为应用原生视图栈页面（容器变换动画、玻璃导航栏、玻璃卡片、悬浮液态玻璃输入框）；顶部标题下方仅用一行小字显示「服务商 · 模型 · 思考模式」，点击打开同款玻璃模型选择面板；思考模式开关移入输入框内。移除全部预设模型名称，模型列表改为通过服务商 `/models` 接口从云端实时获取；服务商类型选择也改为应用玻璃选择面板（无系统原生下拉框）；各弹窗统一为应用液态玻璃样式。
-- **AI 解读工具调用修复**：`get_metric_detail` 工具定义增加合法指标枚举并在系统提示中说明有效指标与日期参数，修复模型臆造指标名导致的「每日摘要 / 指标详情 · 失败」徽标。
-- **Health Connect 写入**：在「更多 → Health Connect」中授权并管理，支持 13 类健康数据写入，自动（同步后增量）+ 手动「立即写入 / 重新写入全部」。
-- **本地网页服务**：在「更多 → 本地网页服务」中开启后，可在电脑浏览器打开面板的网页版 / 桌面版视图；默认仅本机 `127.0.0.1:18766`，支持 USB `adb forward` 与可选的局域网访问，界面显示地址并可复制。
-- **细节修复**：统一新弹窗的间距与卡片样式；弹窗背景直接以模糊状态出现（无透明→模糊过渡），弹窗本体保留打开 / 关闭动画（仅位移与缩放，玻璃材质从第一帧即完整显示）；弹窗打开期间隐藏悬浮同步状态胶囊，同步时主内容位移动画不再影响弹窗遮罩，详情页顶栏不再被同步胶囊遮挡。
-
-### `v1.2.0`（`versionCode = 64`）
-
-- **摘要页新增「AI 解读」卡片**：位于「准备度」卡片下方，与其保持统一间距；收起时显示图标、标题、解读总结与右侧状态提示徽标（睡眠 / 恢复 / 训练负荷 / 静息心率等分级）。点按展开全屏对话面板，复用应用的玻璃导航栏、玻璃卡片与液态玻璃输入栏，风格与详情页一致。
-- **对话可调用应用内只读 MCP 工具**：AI 与 `PanelMcpService` 共用同一套 9 个只读健康工具，支持多轮工具调用、流式输出、工具调用徽标与停止生成；生成今日解读时预取近 30 天概览与专业洞察，输出结构化总结、状态分级与 Markdown 详情。
-- **自定义 AI 服务商**：内置 DeepSeek、通义千问、智谱 GLM、Moonshot Kimi、豆包、硅基流动、OpenAI、Google Gemini、Ollama 本地等 OpenAI 兼容预设及自定义接口；支持多服务商切换、测试连接、编辑与删除。API Key 使用独立的 AndroidKeyStore 密钥（AES-256-GCM）加密保存在本机。
-- **隐私授权**：默认关闭；首次生成或提问时弹出授权说明，可随时在「更多 → AI 解读」中撤回；可选的「数据更新后自动生成解读」默认关闭。
-- **浏览页「自定义」开关**：位于浏览页顶栏夜间模式按钮旁（桌面端在页头右侧），可按项目隐藏或显示准备度与洞察、健康类别各项、身体测量、华为创新研究、单日全景快照，选择持久化保存；关闭开关恢复显示全部。
-- **构建**：`resolveNdkClang` 增加 Windows 主机支持（`windows-x86_64`，调用 `clang.exe --target=…`）；新增 AI 原生层 Kotlin 单元测试。
-
-### `v1.1.1`（`versionCode = 63`，预发行）
-
-- 新增华为体脂秤「身体测量数据」，展示 15 项核心体征及水分、蛋白质、脂肪与骨盐量的人体成分环图。
-- 为含分段数据的 8 电极体脂秤记录加入开源矢量肌群图，分别展示躯干及四肢的脂肪和骨骼肌分布。
-- 支持同龄参考值对比、历史称重记录切换，以及体重、体脂率和骨骼肌量的交互趋势。
-- 旧版本本地库首次增量同步时自动补采源库中已有的称重记录。
-
-### `v1.1.0`（`versionCode = 62`，预发行）
-
-- 新增华为创新研究分类，支持查看心脏、血管、呼吸、睡眠呼吸暂停、高原血氧和血压相关数据。
-- 重构血管和呼吸研究面板，共用周期切换、日期导航和玻璃详情弹窗。血管页新增同龄 PWV 参考曲线，呼吸页展示已确认的肺功能结论和夜间测量。
-- 支持导入已解密全量 ZIP。睡眠呼吸暂停优先使用有效的创新研究记录，必要时回退到华为运动健康记录。
-- 修复心电图序列读取、前台同步和已打开详情的刷新，增加部分研究库暂不可读的提示。
-
-### `v1.0.9`（`versionCode = 31`）
-
-- 页面原生滚动期间，卡片触摸光感使用 Android 提供的最新手指坐标，减少光点跟随手指时的停顿。
-
-### `v1.0.8`（`versionCode = 30`）
-
-- 优化 WebView 卡片预加载、页面复用和原生滚动时的触摸光感。
-- 修复卡片转场期间导航栏模糊消失，以及从摘要进入训练详情后返回时底栏选中项回弹的问题。
-
-### `v1.0.3`（`versionCode = 25`）
-- **骑行速度曲线与非跑步有氧效率优化**：骑行详情页的曲线、概览（平均速度 / 最佳速度）、分段与列表统一改为速度（`km/h`，支持高速骑行轨迹）；骑行与游泳的有氧效率卡片去掉“跑姿”文案并隐藏非相关跑姿漂移项。
-- **游泳百米配速（`/百米`）**：泳池游泳与开放水域游泳的概览、配速曲线（含横屏叠加图）、分段、列表与有氧效率分析统一改为 `/百米`，放宽开放水域游泳 GPS 慢速游配速过滤并适配 50 m / 100 m 分段。
-- **准备度趋势图长按垂直选线**：在「准备度与洞察」的近 14 天准备度趋势图中支持长按/拖动垂直选择线与原生触感反馈，实时查看往日准备度分数与状态分级。
-- **二级与三级页面空闲预加载 & 静默自动同步**：引入串行空闲队列、请求去重与隐藏 DOM 预热，预加载核心二级指标、准备度洞察、训练列表/详情与心电图波形，显著缓解首次点击卡片时的卡顿掉帧；自动同步成功完成不再弹出底部悬浮提示。
-- **界面与地图底图精简**：移除「更多」页已关联设备卡片及首页冗余“更新至…”副标题；全面移除 ArcGIS 地图瓦片配置及 WebView 域白名单（仅保留高德矢量 / 暗黑 / 卫星底图）。
-
-### `v1.0.2`（`versionCode = 24`）
-- **应用品牌与图标焕新**：桌面应用名称统一改为 **`Health Panel`**，启用全新渐变圆角矩形自适应图标（`@mipmap/ic_launcher` / `@mipmap/ic_launcher_round`）及对应内嵌应用图标 `icon.png`。
-- **心电图本地波形节律识别算法**：在 ECG 详情页新增独立「波形算法识别」卡片（Python 后端 + JS 示例波形分析），支持识别窦性心律、窦性心动过缓、窦性心动过速、窦性心律不齐、疑似房性/室性早搏、疑似心房颤动及信号质量评估。
-- **心电图交互逻辑重构**：横向拖动/缩放波形时自动隐藏选中竖线并实时展示可见时间窗，单击波形时精确显示选中竖线与 `s · mV` 读数；解除心电图区域的横向双滚动冲突。
-- **卡片开合动效全链路帧率优化**：容器变换改由 Web Animations API（合成器线程）驱动、记忆化 React 玻璃卡片挂载并延迟非过渡期 SVG 位移贴图重建、移除全局通配 CSS 选择器并将 WebView 底色调整为不透明主题色，显著减少掉帧。
-
-### `v1.0.0`（`versionCode = 22`）
-- 首次公开发布 `:panel` 稳定版 `v1.0.0`。
-- 修复底部导航栏在紧凑态按下触发位移及卡片收起动画尾段吞事件导致偶发需要“点两下才切页”的问题，实现单击直达与横向拖拽平滑跟手。
-- 修复列表滚动期间的手势监听作用域回归，稳定 ColorOS 风格卡片打开/关闭容器变换动画，消除元素闪烁与快速位移问题。
-- 完成敏感配置隔离与仓库示例路径/域名脱敏。
+### `v1.0.0 – v1.0.9`（`versionCode = 22 – 31`）
+- 发布 `:panel` 首个稳定版；陆续加入心电图本地波形节律识别、骑行速度与游泳百米配速、准备度趋势长按选线、空闲预加载与容器变换动效优化。
