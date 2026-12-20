@@ -700,7 +700,7 @@ class WatchAutoSyncService : Service() {
                 )
             }
             val pendingInteractiveWork = hasPendingInteractiveWork()
-            if (pendingInteractiveWork) immediateRetry = true
+            if (pendingInteractiveWork || outcome.healthFollowUp) immediateRetry = true
             val workSucceeded =
                 !pendingInteractiveWork &&
                 (!handledInteractiveWork || outcome.notificationCompleted) &&

@@ -36,6 +36,9 @@ internal data class WatchFitnessData(
     val dictionarySamples: List<WatchDictionarySample> = emptyList(),
     val workouts: List<WatchWorkoutSummary> = emptyList(),
     val ecgRecords: List<WatchEcgRecord> = emptyList(),
+    val pulseArrhythmiaRecords: List<WatchPulseArrhythmiaRecord> = emptyList(),
+    val pulseArrhythmiaCapability: WatchPulseArrhythmiaCapability? = null,
+    val pulseArrhythmiaProgress: WatchPulseArrhythmiaProgress? = null,
 ) {
     val isEmpty: Boolean
         get() = samples.isEmpty() &&
@@ -45,7 +48,10 @@ internal data class WatchFitnessData(
             stressSamples.isEmpty() &&
             dictionarySamples.isEmpty() &&
             workouts.isEmpty() &&
-            ecgRecords.isEmpty()
+            ecgRecords.isEmpty() &&
+            pulseArrhythmiaRecords.isEmpty() &&
+            pulseArrhythmiaCapability == null &&
+            pulseArrhythmiaProgress == null
 
     fun toPayloadJson(capturedAtMs: Long = System.currentTimeMillis()): String {
         val root = JSONObject()
@@ -210,6 +216,18 @@ internal data class WatchFitnessData(
                             ),
                     )
                 }
+            },
+        )
+        pulseArrhythmiaCapability?.let {
+            root.put("pulse_arrhythmia_capability", it.toJson())
+        }
+        pulseArrhythmiaProgress?.let {
+            root.put("pulse_arrhythmia_progress", it.toJson())
+        }
+        root.put(
+            "pulse_arrhythmia_records",
+            JSONArray().also { records ->
+                for (record in pulseArrhythmiaRecords) records.put(record.toJson())
             },
         )
         return root.toString()

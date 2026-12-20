@@ -282,7 +282,10 @@ internal class WatchSession(
         )
     }
 
-    fun pullFitnessData(ecgStartSeconds: Int? = null): WatchFitnessData {
+    fun pullFitnessData(
+        ecgStartSeconds: Int? = null,
+        pulseArrhythmiaHint: WatchPulseArrhythmiaSyncHint? = null,
+    ): WatchFitnessData {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
         requestTemperatureCollection()
         val capabilities = inspectedHealthCapabilities
@@ -456,6 +459,23 @@ internal class WatchSession(
             progress("手表未声明自动心电图文件能力，已跳过")
             emptyList()
         }
+        val pulseArrhythmia = if (pulseArrhythmiaHint != null) {
+            try {
+                pullPulseArrhythmiaFile(pulseArrhythmiaHint)
+            } catch (error: Exception) {
+                progress("脉搏波心律失常未完成：${error.message ?: "无法读取设备文件"}")
+                WatchPulseArrhythmiaPull(
+                    records = emptyList(),
+                    capability = WatchPulseArrhythmiaCapability.failed(
+                        reasonCode = "read_failed",
+                        message = "未能检查当前设备是否提供脉搏波心律失常原始记录（" +
+                            "${error.message ?: error.javaClass.simpleName}）。",
+                    ),
+                )
+            }
+        } else {
+            WatchPulseArrhythmiaPull(emptyList(), null)
+        }
         return WatchFitnessData(
             samples = samples,
             sleepSegments = sleep,
@@ -465,6 +485,9 @@ internal class WatchSession(
             dictionarySamples = combinedDictionary.values.toList(),
             workouts = workouts,
             ecgRecords = ecg,
+            pulseArrhythmiaRecords = pulseArrhythmia.records,
+            pulseArrhythmiaCapability = pulseArrhythmia.capability,
+            pulseArrhythmiaProgress = pulseArrhythmia.progress,
         )
     }
 
@@ -1074,6 +1097,333 @@ internal class WatchSession(
         return result.records
     }
 
+    private fun pullPulseArrhythmiaFile(
+        hint: WatchPulseArrhythmiaSyncHint,
+    ): WatchPulseArrhythmiaPull {
+        val start = hint.startSeconds
+        val nowSeconds = hint.endSeconds.coerceAtLeast(start)
+        var rejectedCode: Int? = null
+        var lastError: String? = null
+        for (fileName in WatchPulseArrhythmiaProtocol.FILE_NAMES) {
+            progress(
+                if (hint.mode == WatchPulseArrhythmiaSyncHint.HISTORY) {
+                    "分段读取脉搏波心律失常历史（$fileName）"
+                } else {
+                    "读取新的脉搏波心律失常记录（$fileName）"
+                },
+            )
+            val state = PulseRangeState(start)
+            val recordsByStart = LinkedHashMap<Long, WatchPulseArrhythmiaRecord>()
+            val failure = collectPulseTimeRange(
+                fileName,
+                start,
+                nowSeconds,
+                state,
+                recordsByStart,
+                0,
+            )
+            if (failure == null) {
+                val records = recordsByStart.values.sortedBy { it.startMs }
+                val partial = state.pausedEndSeconds != null
+                val transferProgress = WatchPulseArrhythmiaProgress(
+                    mode = hint.mode,
+                    floorMs = hint.floorMs,
+                    resumeEndMs = state.pausedEndSeconds?.let { it.toLong() * 1000L }
+                        ?: if (hint.mode == WatchPulseArrhythmiaSyncHint.HISTORY) {
+                            hint.startMs
+                        } else {
+                            hint.endMs
+                        },
+                    historyComplete = !partial,
+                )
+                progress("已解析 ${records.size} 条脉搏波心律失常记录")
+                return WatchPulseArrhythmiaPull(
+                    records = records,
+                    capability = WatchPulseArrhythmiaCapability.supported(
+                        reasonCode = if (partial) "partial" else if (records.isEmpty()) "no_records" else "ok",
+                        message = if (partial) {
+                            "已读取 ${records.size} 条记录，较早的历史会在后续同步中继续补齐。"
+                        } else if (records.isEmpty()) {
+                            "当前设备支持读取脉搏波心律失常原始记录，本次没有新的测量。"
+                        } else {
+                            "已从当前设备读取 ${records.size} 条脉搏波心律失常原始记录。"
+                        },
+                    ),
+                    progress = transferProgress,
+                )
+            }
+            when (failure) {
+                is WatchPulseFileRead.Rejected -> {
+                    rejectedCode = failure.resultCode
+                    lastError = "手表返回码 ${failure.resultCode}"
+                    continue
+                }
+                is WatchPulseFileRead.Failed -> {
+                    if (failure.deviceSupported) {
+                        return WatchPulseArrhythmiaPull(
+                            records = emptyList(),
+                            capability = WatchPulseArrhythmiaCapability.supported(
+                                reasonCode = "format_incompatible",
+                                message = "当前设备提供脉搏波心律失常文件，但数据暂不可用：" +
+                                    "${failure.message}。",
+                            ),
+                        )
+                    }
+                    return WatchPulseArrhythmiaPull(
+                        records = emptyList(),
+                        capability = WatchPulseArrhythmiaCapability.failed(
+                            reasonCode = "file_read_failed",
+                            message = "未能检查当前设备是否提供脉搏波心律失常原始记录（" +
+                                "${failure.message}）。",
+                        ),
+                    )
+                }
+                is WatchPulseFileRead.Success -> error("unreachable")
+            }
+        }
+        return WatchPulseArrhythmiaPull(
+            records = emptyList(),
+            capability = WatchPulseArrhythmiaCapability.unsupported(
+                resultCode = rejectedCode,
+                message = if (rejectedCode != null) {
+                    "当前设备未向 Health Panel 提供脉搏波心律失常原始记录（手表返回码 " +
+                        "$rejectedCode），已隐藏该入口。"
+                } else {
+                    "当前设备未提供脉搏波心律失常原始记录" +
+                        (lastError?.let { "（$it）" } ?: "") +
+                        "，已隐藏该入口。"
+                },
+            ),
+        )
+    }
+
+    private class PulseRangeState(val originStartSeconds: Int) {
+        var confirmedSupport: Boolean = false
+        var pausedEndSeconds: Int? = null
+    }
+
+    private fun collectPulseTimeRange(
+        fileName: String,
+        startSeconds: Int,
+        endSeconds: Int,
+        state: PulseRangeState,
+        output: LinkedHashMap<Long, WatchPulseArrhythmiaRecord>,
+        depth: Int,
+    ): WatchPulseFileRead? {
+        if (depth > WatchPulseArrhythmiaProtocol.MAX_WINDOW_SPLIT_DEPTH) {
+            return WatchPulseFileRead.Failed(
+                "时间窗口拆分超过安全深度",
+                deviceSupported = state.confirmedSupport,
+            )
+        }
+        val offer = try {
+            requestService(
+                FILE_SERVICE,
+                FILE_INIT,
+                WatchFields()
+                    .put(1, fileName.toByteArray(Charsets.UTF_8))
+                    .number(2, WatchPulseArrhythmiaProtocol.FILE_TYPE)
+                    .integer(5, startSeconds)
+                    .integer(6, endSeconds)
+                    .integer(12, WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS),
+                "初始化脉搏波心律失常文件",
+            )
+        } catch (error: WatchProtocolException) {
+            return WatchPulseFileRead.Failed(
+                error.message ?: "文件初始化失败",
+                deviceSupported = state.confirmedSupport,
+            )
+        }
+        if (offer.has(127) && offer.resultCode() != 100000) {
+            val code = offer.resultCode()
+            if (state.confirmedSupport && code in EMPTY_PULSE_RESULTS) return null
+            return WatchPulseFileRead.Rejected(code)
+        }
+        state.confirmedSupport = true
+        if (!pulseFileOfferMatches(offer)) {
+            abandonPulseFileOffer(offer)
+            return WatchPulseFileRead.Failed(
+                "设备返回的文件名称或类型不匹配",
+                deviceSupported = true,
+            )
+        }
+        val fileId = offer.unsigned(3, -1)
+        val fileSize = offer.intValue(4, -1)
+        if (fileId < 0 || fileSize < 0 ||
+            fileSize > WatchPulseArrhythmiaProtocol.MAX_FILE_BYTES
+        ) {
+            abandonPulseFileOffer(offer)
+            return WatchPulseFileRead.Failed(
+                "文件编号无效或超过安全上限",
+                deviceSupported = true,
+            )
+        }
+        if (fileSize == 0) {
+            checkPulseComplete(fileId, success = true, state)?.let { return it }
+            return null
+        }
+        if (fileSize > WatchPulseArrhythmiaProtocol.SAFE_WINDOW_BYTES) {
+            checkPulseComplete(fileId, success = false, state)?.let { return it }
+            if (startSeconds >= endSeconds) {
+                return WatchPulseFileRead.Failed(
+                    "单条脉搏波记录超过单次传输安全上限",
+                    deviceSupported = true,
+                )
+            }
+            val middle = ((startSeconds.toLong() + endSeconds.toLong()) / 2L).toInt()
+            collectPulseTimeRange(
+                fileName,
+                middle,
+                endSeconds,
+                state,
+                output,
+                depth + 1,
+            )?.let { return it }
+            if (state.pausedEndSeconds != null) return null
+            if (middle <= startSeconds) return null
+            return collectPulseTimeRange(
+                fileName,
+                startSeconds,
+                middle - 1,
+                state,
+                output,
+                depth + 1,
+            )
+        }
+        val bytes = try {
+            downloadPulseWindow(fileId, fileSize, startSeconds, endSeconds)
+        } catch (error: WatchProtocolException) {
+            return WatchPulseFileRead.Failed(
+                error.message ?: "文件下载失败",
+                deviceSupported = true,
+            )
+        }
+        val records = try {
+            WatchPulseArrhythmiaProtocol.parse(bytes)
+        } catch (error: WatchProtocolException) {
+            return WatchPulseFileRead.Failed(
+                error.message ?: "文件格式无法识别",
+                deviceSupported = true,
+            )
+        }
+        for (record in records) output[record.startMs] = record
+        if (startSeconds > state.originStartSeconds) {
+            state.pausedEndSeconds = startSeconds - 1
+        }
+        return null
+    }
+
+    private fun downloadPulseWindow(
+        fileId: Int,
+        fileSize: Int,
+        startSeconds: Int,
+        endSeconds: Int,
+    ): ByteArray {
+        val info = requestService(
+            FILE_SERVICE,
+            FILE_INFO,
+            WatchFields()
+                .put(1, byteArrayOf(fileId.toByte()))
+                .put(2)
+                .put(3)
+                .put(4)
+                .put(5),
+            "读取脉搏波心律失常文件参数",
+        )
+        if (info.has(127) && info.resultCode() != 100000 ||
+            info.unsigned(1, -1) != fileId
+        ) {
+            throw WatchProtocolException("文件参数未确认")
+        }
+        val timeout = info.unsigned(2, -1)
+        val maxBlock = info.intValue(4, -1)
+        val encryptionFlag = info.bytesOrEmpty(5)
+        if (timeout !in 1..120 ||
+            maxBlock !in 1..(1024 * 1024) ||
+            encryptionFlag.size != 1
+        ) {
+            throw WatchProtocolException("文件分块参数无效")
+        }
+        val noEncrypt = (encryptionFlag[0].toInt() and 0xff) == 1
+        val file = ByteArray(fileSize)
+        var offset = 0
+        progress("下载脉搏波心律失常 ${startSeconds}-${endSeconds} · ${fileSize / 1024} KB")
+        while (offset < fileSize) {
+            val requestSize = minOf(maxBlock, fileSize - offset)
+            val blockEnd = offset + requestSize
+            val request = WatchFields()
+                .put(1, byteArrayOf(fileId.toByte()))
+                .integer(2, offset)
+                .integer(3, requestSize)
+                .integer(4, WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS)
+            writePacket(
+                FILE_SERVICE,
+                FILE_BLOCK,
+                if (noEncrypt) request else encrypted(request),
+            )
+            while (offset < blockEnd) {
+                val payload = receiveResponseBytes(FILE_SERVICE, FILE_BLOCK_RESPONSE)
+                val block = decodeFileBlock(payload)
+                val data = block.bytesOrEmpty(4)
+                if (block.unsigned(1, -1) != fileId ||
+                    block.intValue(2, -1) != offset ||
+                    data.isEmpty() || offset + data.size > blockEnd
+                ) {
+                    throw WatchProtocolException("文件分片不连续")
+                }
+                data.copyInto(file, offset)
+                offset += data.size
+            }
+        }
+        val complete = completePulseFile(fileId, success = true)
+        if (complete.has(127) && complete.resultCode() != 100000) {
+            throw WatchProtocolException("文件完成确认失败")
+        }
+        return file
+    }
+
+    private fun checkPulseComplete(
+        fileId: Int,
+        success: Boolean,
+        state: PulseRangeState,
+    ): WatchPulseFileRead.Failed? {
+        val result = completePulseFile(fileId, success)
+        return if (result.has(127) && result.resultCode() != 100000) {
+            WatchPulseFileRead.Failed(
+                if (success) "文件完成确认失败" else "时间窗口释放确认失败",
+                deviceSupported = state.confirmedSupport,
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun completePulseFile(fileId: Int, success: Boolean): WatchFields =
+        requestService(
+            FILE_SERVICE,
+            FILE_COMPLETE,
+            WatchFields()
+                .put(1, byteArrayOf(fileId.toByte()))
+                .number(2, if (success) 1 else 2),
+            if (success) "确认脉搏波心律失常文件完成" else "释放脉搏波心律失常分段",
+        )
+
+    private fun pulseFileOfferMatches(offer: WatchFields): Boolean {
+        if (offer.has(127) && offer.resultCode() != 100000) return false
+        val name = runCatching {
+            String(offer.requireBytes(1), Charsets.UTF_8)
+        }.getOrDefault("")
+        return name in WatchPulseArrhythmiaProtocol.FILE_NAMES &&
+            offer.unsigned(2, -1) == WatchPulseArrhythmiaProtocol.FILE_TYPE
+    }
+
+    private fun abandonPulseFileOffer(offer: WatchFields) {
+        if (offer.has(127) && offer.resultCode() != 100000) return
+        val fileId = offer.unsigned(3, -1)
+        if (fileId < 0) return
+        runCatching { completePulseFile(fileId, success = false) }
+    }
+
     private fun downloadHealthFile(
         name: String,
         fileType: Int,
@@ -1449,6 +1799,7 @@ internal class WatchSession(
         private const val MAX_WORKOUT_DETAIL_DURATION_MS = 12_000L
         private const val MAX_WORKOUT_GPS_DURATION_MS = 7_000L
         private const val MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES = 16_384
+        private val EMPTY_PULSE_RESULTS = setOf(144001, 207)
 
         fun commandsQuery(service: Int, vararg commands: Int): WatchFields =
             WatchFields().put(

@@ -14,6 +14,7 @@ import re
 
 from db import open_health_db, upsert_batch
 from ecg import decode_waveform
+from watch_pulse_arrhythmia import store_watch_pulse_arrhythmia
 
 MAX_SAMPLES = 5000
 MAX_SLEEP_SEGMENTS = 20000
@@ -885,6 +886,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     }
     with closing(open_health_db(database_path)) as connection:
         counts = upsert_batch(connection, payload_to_upsert)
+        pulse_result = store_watch_pulse_arrhythmia(connection, payload, now_ms)
 
     dates = sorted({row["date"] for row in daily_rows})
     result = {
@@ -903,6 +905,8 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "workout_heart_rate_samples": workout_heart_rate_count,
         "workout_gps_points": workout_gps_point_count,
         "ecg_records": len(ecg_rows),
+        "pulse_arrhythmia_records": pulse_result["records"],
+        "pulse_arrhythmia_capability": pulse_result["capability"],
         "date_min": dates[0] if dates else None,
         "date_max": dates[-1] if dates else None,
     }

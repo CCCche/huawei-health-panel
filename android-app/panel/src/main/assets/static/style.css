@@ -7768,3 +7768,182 @@ html[data-theme-reveal="zoom"]::view-transition-new(root) {
 .ppg-threshold-input-wrap input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .ppg-threshold-input-wrap span { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .ppg-threshold-fixed { font-size: 12px; font-weight: 600; color: var(--text-2); flex: none; }
+
+.watch-pulse-hero {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.watch-pulse-stat {
+  min-width: 0;
+  padding: 11px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.watch-pulse-stat-label {
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.watch-pulse-stat-value {
+  margin-top: 3px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.watch-pulse-stat-note {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-pulse-record {
+  margin-bottom: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-solid) 74%, transparent);
+}
+
+.watch-pulse-record-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.watch-pulse-record-time {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 620;
+  line-height: 1.35;
+}
+
+.watch-pulse-record-meta {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.watch-pulse-chip {
+  flex: 0 0 auto;
+  max-width: 52%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--apple-green);
+  background: color-mix(in srgb, var(--apple-green) 14%, transparent);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.watch-pulse-chip.is-warning {
+  color: var(--apple-orange);
+  background: color-mix(in srgb, var(--apple-orange) 15%, transparent);
+}
+
+.watch-pulse-chip.is-alert {
+  color: var(--apple-red);
+  background: color-mix(in srgb, var(--apple-red) 14%, transparent);
+}
+
+.watch-pulse-chip.is-muted {
+  color: var(--text-3);
+  background: color-mix(in srgb, var(--text-3) 14%, transparent);
+}
+
+.watch-pulse-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.watch-pulse-chart {
+  min-width: 0;
+  padding: 8px 7px 6px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.watch-pulse-chart-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.watch-pulse-chart svg {
+  display: block;
+  width: 100%;
+  height: 62px;
+  overflow: visible;
+}
+
+.watch-pulse-line {
+  fill: none;
+  stroke: var(--apple-blue);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.watch-pulse-dot-normal { fill: var(--apple-teal); }
+.watch-pulse-dot-irregular { fill: var(--apple-orange); }
+.watch-pulse-dot-interference { fill: var(--text-3); }
+.watch-pulse-dot-premature { fill: var(--apple-red); }
+
+.watch-pulse-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.watch-pulse-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.watch-pulse-legend-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--apple-teal);
+}
+
+.watch-pulse-legend-dot.is-irregular { background: var(--apple-orange); }
+.watch-pulse-legend-dot.is-interference { background: var(--text-3); }
+.watch-pulse-legend-dot.is-premature { background: var(--apple-red); }
+
+@media (max-width: 350px) {
+  .watch-pulse-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .watch-pulse-charts {
+    grid-template-columns: 1fr;
+  }
+}

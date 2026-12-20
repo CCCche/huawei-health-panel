@@ -2,6 +2,7 @@ package xyz.orachen.health.panel
 
 import org.json.JSONObject
 import xyz.orachen.health.panel.watch.WatchFitnessData
+import xyz.orachen.health.panel.watch.WatchPulseArrhythmiaSyncHint
 import java.io.File
 
 internal object WatchHealthImport {
@@ -12,6 +13,44 @@ internal object WatchHealthImport {
             "latest_watch_ecg_end_ms",
             database.path,
         ).toLong()
+    }
+
+    fun pulseArrhythmiaSyncHint(
+        context: android.content.Context,
+    ): WatchPulseArrhythmiaSyncHint {
+        val nowMs = System.currentTimeMillis()
+        val database = File(context.noBackupFilesDir, "panel.sqlite")
+        val fallbackFloor = (nowMs - 30L * 86_400_000L).coerceAtLeast(946_684_800_000L)
+        if (!database.isFile) {
+            return WatchPulseArrhythmiaSyncHint(
+                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
+                floorMs = fallbackFloor,
+                startMs = fallbackFloor,
+                endMs = nowMs,
+            )
+        }
+        return runCatching {
+            val json = JSONObject(
+                panelPython(context).callAttr(
+                    "watch_pulse_arrhythmia_sync_hint",
+                    database.path,
+                    nowMs,
+                ).toString(),
+            )
+            WatchPulseArrhythmiaSyncHint(
+                mode = json.optString("mode", WatchPulseArrhythmiaSyncHint.HISTORY),
+                floorMs = json.optLong("floor_ms", fallbackFloor),
+                startMs = json.optLong("start_ms", fallbackFloor),
+                endMs = json.optLong("end_ms", nowMs),
+            )
+        }.getOrElse {
+            WatchPulseArrhythmiaSyncHint(
+                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
+                floorMs = fallbackFloor,
+                startMs = fallbackFloor,
+                endMs = nowMs,
+            )
+        }
     }
 
     fun intoPanel(context: android.content.Context, data: WatchFitnessData): String {
@@ -64,6 +103,12 @@ internal object WatchHealthImport {
         if (result.optInt("ecg_records", 0) > 0) {
             parts += "心电图 ${result.optInt("ecg_records")} 条"
         }
+        if (result.optInt("pulse_arrhythmia_records", 0) > 0) {
+            parts += "脉搏波心律失常 ${result.optInt("pulse_arrhythmia_records")} 条"
+        }
+        val pulseCapability = result.optJSONObject("pulse_arrhythmia_capability")
+        val pulseUnavailable = pulseCapability?.optString("state") in
+            setOf("unsupported", "error")
         val range = when {
             result.isNull("date_min") || result.isNull("date_max") -> ""
             result.optString("date_min") == result.optString("date_max") ->
@@ -71,9 +116,19 @@ internal object WatchHealthImport {
             else -> "（${result.optString("date_min")} 至 ${result.optString("date_max")}）"
         }
         return if (parts.isEmpty()) {
-            "手表记录已检查，未发现可保存到本应用的基础健康记录。"
+            if (pulseUnavailable) {
+                pulseCapability?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: "当前设备未提供可保存的脉搏波心律失常原始记录。"
+            } else {
+                "手表记录已检查，未发现可保存到本应用的基础健康记录。"
+            }
         } else {
-            "已保存到本应用：${parts.joinToString("、")}$range。"
+            "已保存到本应用：${parts.joinToString("、")}$range。" +
+                if (pulseUnavailable) {
+                    "\n" + (pulseCapability?.optString("message") ?: "")
+                } else {
+                    ""
+                }
         }
     }
 }

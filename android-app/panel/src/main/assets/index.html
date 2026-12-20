@@ -759,6 +759,13 @@
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="true" aria-label="后台自动同步" data-watch-feature="background_sync"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
               </div>
+              <div class="ai-settings-row hidden" id="watch-pulse-arrhythmia-row">
+                <div>
+                  <div class="row-title">脉搏波心律失常</div>
+                  <div class="row-sub" id="watch-pulse-arrhythmia-row-status">正在读取设备能力…</div>
+                </div>
+                <button type="button" class="ios-btn-secondary" id="watch-pulse-arrhythmia-open">查看分析</button>
+              </div>
               <div class="watch-battery-divider"></div>
               <div class="ai-settings-row">
                 <div>
@@ -768,6 +775,7 @@
                 <button type="button" class="ios-btn-secondary" id="huawei-health-control-toggle" aria-label="切换华为运动健康启用状态" disabled>检查中</button>
               </div>
             </div>
+            <div class="ai-settings-note hidden" id="watch-pulse-arrhythmia-unavailable"></div>
             <div class="ai-settings-note">只切换当前用户的启用状态，不会卸载或清除账号、配对与健康数据；停用后会释放蓝牙连接，可随时恢复。</div>
             <div class="ai-settings-card watch-keep-alive-card">
               <div class="ai-settings-row">
@@ -929,6 +937,23 @@
           <div class="ai-modal-scroll">
             <div class="ai-settings-card" id="watch-compatibility-details"></div>
             <div class="ai-settings-note">这些信息只描述设备本次连接所声明的协议能力，不包含账号、绑定密钥或健康数据。</div>
+          </div>
+        </div>
+      </dialog>
+      <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
+
+      <dialog id="watch-pulse-arrhythmia-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-pulse-arrhythmia-title">
+        <div class="glass-modal-surface">
+          <div class="glass-modal-header">
+            <div>
+              <h2 id="watch-pulse-arrhythmia-title" class="glass-modal-title">脉搏波心律失常</h2>
+              <p class="glass-modal-sub">从当前穿戴设备直接读取的逐拍记录</p>
+            </div>
+            <button type="button" class="glass-modal-close-btn" id="watch-pulse-arrhythmia-close">完成</button>
+          </div>
+          <div class="ai-modal-scroll">
+            <div id="watch-pulse-arrhythmia-content"></div>
+            <div class="ai-settings-note">本软件根据设备返回的 RR 间期和 PPG 振幅计算分类与图表，仅用于查看健康趋势；“疑似房颤”和“疑似早搏”不等同于医疗诊断。华为官方结论只有在设备明确返回时才会单独标注。</div>
           </div>
         </div>
       </dialog>

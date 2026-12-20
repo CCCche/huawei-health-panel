@@ -2797,6 +2797,7 @@
     renderWatchWifiSummary();
     renderWatchSleepLinkSummary();
     refreshWatchDeviceSpaceImage();
+    refreshWatchPulseArrhythmia(false);
     if (!localSyncState.independent) {
       status.textContent = "请先在「健康数据来源」中选择互联模式";
     } else if (localSyncState.busy) {
@@ -2810,6 +2811,274 @@
     } else {
       status.textContent = "使用现有系统配对，把健康记录保存到本应用";
     }
+  }
+
+  let watchPulseArrhythmiaSummary = {
+    capability: {
+      state: "unknown",
+      reason_code: "not_checked",
+      message: "连接并同步一次后，将检查当前设备是否提供脉搏波心律失常原始记录。",
+    },
+    record_count: 0,
+    recent: [],
+    latest: null,
+    source_label: "本软件算法",
+  };
+
+  function emptyWatchPulseArrhythmiaSummary() {
+    return {
+      capability: {
+        state: "error",
+        reason_code: "summary_unavailable",
+        message: "暂时无法读取脉搏波心律失常记录。",
+      },
+      record_count: 0,
+      recent: [],
+      latest: null,
+      source_label: "本软件算法",
+    };
+  }
+
+  function readWatchPulseArrhythmiaSummary() {
+    try {
+      if (typeof window.__panelNative?.watchPulseArrhythmiaSummary === "function") {
+        const parsed = JSON.parse(window.__panelNative.watchPulseArrhythmiaSummary());
+        if (parsed && typeof parsed === "object") {
+          const capability = parsed.capability && typeof parsed.capability === "object"
+            ? parsed.capability
+            : {};
+          return {
+            capability: {
+              state: ["supported", "unsupported", "error", "unknown"].includes(capability.state)
+                ? capability.state
+                : "error",
+              reason_code: String(capability.reason_code || ""),
+              message: String(capability.message || ""),
+              checked_at_ms: Number(capability.checked_at_ms) || 0,
+              last_error: capability.last_error && typeof capability.last_error === "object"
+                ? capability.last_error
+                : null,
+            },
+            record_count: Math.max(0, Number(parsed.record_count) || 0),
+            date_min: parsed.date_min || null,
+            date_max: parsed.date_max || null,
+            recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+            latest: parsed.latest && typeof parsed.latest === "object" ? parsed.latest : null,
+            source_label: String(parsed.source_label || "本软件算法"),
+          };
+        }
+      }
+    } catch (_) {}
+    return emptyWatchPulseArrhythmiaSummary();
+  }
+
+  function watchPulseTime(ms) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return "时间未知";
+    const date = new Date(value);
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function watchPulseDotKind(code) {
+    if (code === 8) return "premature";
+    if (code === 6) return "interference";
+    if (code === 3 || code === 1) return "irregular";
+    return "normal";
+  }
+
+  function watchPulseChartSvg(record) {
+    const values = Array.isArray(record?.intervals) ? record.intervals.map(Number) : [];
+    const usable = values.filter((value) => Number.isFinite(value) && value > 0);
+    if (usable.length < 2) {
+      return '<div class="card-note">本记录没有足够的 RR 间期。</div>';
+    }
+    const classes = Array.isArray(record.classes) ? record.classes : [];
+    const low = Math.min(...usable);
+    const high = Math.max(...usable);
+    const span = Math.max(1, high - low);
+    const x = (index) => 4 + (index * 312) / Math.max(1, values.length - 1);
+    const y = (value) => 55 - ((value - low) / span) * 46;
+    const points = values.map((value, index) => `${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
+    const dots = values.map((value, index) => {
+      const kind = watchPulseDotKind(Number(classes[index] ?? 0));
+      return `<circle class="watch-pulse-dot-${kind}" cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="${kind === "normal" ? 2.1 : 2.8}"></circle>`;
+    }).join("");
+    return `<svg viewBox="0 0 320 62" role="img" aria-label="逐拍 RR 间期与心搏分类">
+      <line x1="4" y1="55" x2="316" y2="55" stroke="var(--chart-grid)" stroke-width="1"></line>
+      <polyline class="watch-pulse-line" points="${points}"></polyline>
+      ${dots}
+    </svg>`;
+  }
+
+  function watchPulsePpgSvg(record) {
+    const values = Array.isArray(record?.amplitudes)
+      ? record.amplitudes.map((value, index) => [index, value == null ? null : Number(value)])
+        .filter((entry) => Number.isFinite(entry[1]) && entry[1] >= 0)
+      : [];
+    if (values.length < 2) {
+      return '<div class="card-note">本记录没有可绘制的 PPG 振幅。</div>';
+    }
+    const amplitudes = values.map((entry) => entry[1]);
+    const low = Math.min(...amplitudes);
+    const high = Math.max(...amplitudes);
+    const span = Math.max(1, high - low);
+    const x = (index) => 4 + (index * 312) / Math.max(1, values.length - 1);
+    const y = (value) => 55 - ((value - low) / span) * 46;
+    const points = values.map((entry, index) => `${x(index).toFixed(1)},${y(entry[1]).toFixed(1)}`).join(" ");
+    return `<svg viewBox="0 0 320 62" role="img" aria-label="PPG 相对振幅">
+      <line x1="4" y1="55" x2="316" y2="55" stroke="var(--chart-grid)" stroke-width="1"></line>
+      <polyline class="watch-pulse-line" points="${points}"></polyline>
+    </svg>`;
+  }
+
+  function watchPulseRecordMarkup(record) {
+    const code = Number(record?.code);
+    const chipClass = code === 0
+      ? ""
+      : (code === 4 || code === 8 ? " is-alert" : (code === 6 ? " is-muted" : " is-warning"));
+    const hr = record?.hr == null ? NaN : Number(record.hr);
+    const detail = Number.isFinite(hr)
+      ? `平均心率 ${fmtNum(hr, 1)} 次/分`
+      : "有效间期不足，未计算平均心率";
+    const range = record?.min != null && record?.max != null
+      ? ` · 心率范围 ${fmtNum(record.min, 0)}–${fmtNum(record.max, 0)} 次/分`
+      : "";
+    const waves = Array.isArray(record?.intervals) ? record.intervals.length : 0;
+    const ppg = Array.isArray(record?.amplitudes)
+      ? record.amplitudes.filter((value) => value != null).length
+      : 0;
+    return `<div class="watch-pulse-record">
+      <div class="watch-pulse-record-head">
+        <div>
+          <div class="watch-pulse-record-time">${escapeHtml(watchPulseTime(record?.start_ms))}</div>
+          <div class="watch-pulse-record-meta">${escapeHtml(detail + range)}</div>
+        </div>
+        <span class="watch-pulse-chip${chipClass}">${escapeHtml(String(record?.label || "未分类"))}</span>
+      </div>
+      <div class="watch-pulse-charts">
+        <div class="watch-pulse-chart">
+          <div class="watch-pulse-chart-title"><span>RR 间期</span><span>${waves} 拍</span></div>
+          ${watchPulseChartSvg(record)}
+        </div>
+        <div class="watch-pulse-chart">
+          <div class="watch-pulse-chart-title"><span>PPG 振幅</span><span>${ppg} 点</span></div>
+          ${watchPulsePpgSvg(record)}
+        </div>
+      </div>
+      <div class="watch-pulse-legend">
+        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot"></span>普通</span>
+        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-irregular"></span>不规则</span>
+        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-interference"></span>干扰</span>
+        <span class="watch-pulse-legend-item"><span class="watch-pulse-legend-dot is-premature"></span>疑似早搏</span>
+      </div>
+    </div>`;
+  }
+
+  function renderWatchPulseArrhythmiaRow() {
+    const row = $("watch-pulse-arrhythmia-row");
+    const status = $("watch-pulse-arrhythmia-row-status");
+    const note = $("watch-pulse-arrhythmia-unavailable");
+    if (!row || !status || !note) return;
+    const summary = watchPulseArrhythmiaSummary;
+    const capability = summary.capability || {};
+    const supported = capability.state === "supported";
+    row.classList.toggle("hidden", !supported);
+    if (supported) {
+      const count = summary.record_count || 0;
+      status.textContent = count > 0
+        ? `已读取 ${count} 条逐拍记录 · 最近 ${watchPulseTime(summary.latest?.start_ms)} · ${summary.source_label}`
+        : "当前设备支持读取原始记录，等待新的测量数据";
+      note.classList.add("hidden");
+      note.textContent = "";
+    } else {
+      note.classList.toggle("hidden", !capability.message);
+      note.textContent = capability.message
+        ? `${capability.message} 其他健康同步和手机联动不受影响。`
+        : "";
+    }
+  }
+
+  function renderWatchPulseArrhythmiaDialog() {
+    const body = $("watch-pulse-arrhythmia-content");
+    if (!body) return;
+    const summary = watchPulseArrhythmiaSummary;
+    const capability = summary.capability || {};
+    if (capability.state !== "supported") {
+      body.innerHTML = `<div class="ai-settings-card"><div class="ai-settings-row"><div>
+        <div class="row-title">当前设备未提供该入口</div>
+        <div class="row-sub">${escapeHtml(capability.message || "当前设备不支持读取脉搏波心律失常原始记录。")}</div>
+      </div></div></div>`;
+      return;
+    }
+    const records = Array.isArray(summary.recent) ? summary.recent.slice(0, 6) : [];
+    const range = summary.date_min
+      ? (summary.date_min === summary.date_max
+        ? summary.date_min
+        : `${summary.date_min} 至 ${summary.date_max}`)
+      : "暂无";
+    const lastError = capability.last_error?.message
+      ? `<div class="ai-settings-note">上次同步未完成：${escapeHtml(String(capability.last_error.message))}。已保留此前可用状态和记录。</div>`
+      : "";
+    if (!records.length) {
+      body.innerHTML = `<div class="ai-settings-card"><div class="ai-settings-row"><div>
+        <div class="row-title">设备支持读取，暂无测量记录</div>
+        <div class="row-sub">在设备完成脉搏波心律失常测量后，下一次同步会把 RR 间期、逐拍分类和 PPG 振幅保存到本应用。</div>
+      </div></div></div>${lastError}`;
+      return;
+    }
+    body.innerHTML = `
+      <div class="watch-pulse-hero">
+        <div class="watch-pulse-stat">
+          <div class="watch-pulse-stat-label">测量记录</div>
+          <div class="watch-pulse-stat-value">${fmtNum(summary.record_count, 0)} 条</div>
+          <div class="watch-pulse-stat-note">来自当前设备</div>
+        </div>
+        <div class="watch-pulse-stat">
+          <div class="watch-pulse-stat-label">最近测量</div>
+          <div class="watch-pulse-stat-value">${escapeHtml(String(summary.latest?.label || "未分类"))}</div>
+          <div class="watch-pulse-stat-note">${escapeHtml(watchPulseTime(summary.latest?.start_ms))}</div>
+        </div>
+        <div class="watch-pulse-stat">
+          <div class="watch-pulse-stat-label">数据来源</div>
+          <div class="watch-pulse-stat-value">${escapeHtml(summary.source_label)}</div>
+          <div class="watch-pulse-stat-note">${escapeHtml(range)}</div>
+        </div>
+      </div>
+      ${lastError}
+      ${records.map(watchPulseRecordMarkup).join("")}
+      ${summary.record_count > records.length
+        ? `<div class="ai-settings-note">当前显示最近 ${records.length} 条；其余记录已保存在本机数据库。</div>`
+        : ""}
+    `;
+  }
+
+  function refreshWatchPulseArrhythmia() {
+    watchPulseArrhythmiaSummary = readWatchPulseArrhythmiaSummary();
+    renderWatchPulseArrhythmiaRow();
+    if ($("watch-pulse-arrhythmia-dialog")?.open) renderWatchPulseArrhythmiaDialog();
+  }
+
+  async function openWatchPulseArrhythmiaDialog() {
+    refreshWatchPulseArrhythmia();
+    if (watchPulseArrhythmiaSummary.capability.state !== "supported") {
+      showToast(watchPulseArrhythmiaSummary.capability.message || "当前设备未提供脉搏波心律失常原始记录");
+      return;
+    }
+    const settings = $("watch-feature-settings-dialog");
+    const dialog = $("watch-pulse-arrhythmia-dialog");
+    if (!dialog) return;
+    if (settings?.open) await closeAnimatedDialog(settings);
+    renderWatchPulseArrhythmiaDialog();
+    if (!dialog.open) dialog.showModal();
+    syncNativeBackState();
+  }
+
+  async function closeWatchPulseArrhythmiaDialog(returnToSettings = true) {
+    const dialog = $("watch-pulse-arrhythmia-dialog");
+    if (dialog?.open) await closeAnimatedDialog(dialog);
+    syncNativeBackState();
+    if (returnToSettings) openWatchFeatureSettings();
   }
 
   async function closeWatchFeatureSettings() {
@@ -4347,6 +4616,10 @@
       }
     }
     renderLocalSyncUI();
+    if ($("watch-feature-settings-dialog")?.open ||
+        $("watch-pulse-arrhythmia-dialog")?.open) {
+      refreshWatchPulseArrhythmia();
+    }
     if (!localSyncState.busy) resumeSecondaryPreload();
   };
 
@@ -4430,6 +4703,23 @@
   });
   $("watch-feature-settings-open")?.addEventListener("click", openWatchFeatureSettings);
   $("watch-feature-settings-close")?.addEventListener("click", closeWatchFeatureSettings);
+  $("watch-pulse-arrhythmia-open")?.addEventListener(
+    "click",
+    openWatchPulseArrhythmiaDialog,
+  );
+  $("watch-pulse-arrhythmia-close")?.addEventListener(
+    "click",
+    () => closeWatchPulseArrhythmiaDialog(true),
+  );
+  $("watch-pulse-arrhythmia-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeWatchPulseArrhythmiaDialog(true);
+  });
+  $("watch-pulse-arrhythmia-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("watch-pulse-arrhythmia-dialog")) {
+      closeWatchPulseArrhythmiaDialog(true);
+    }
+  });
   $("watch-notification-permission-later")?.addEventListener(
     "click",
     finishWatchNotificationPermissionPrompt,
@@ -4781,6 +5071,8 @@
     if ($("watch-feature-settings-dialog")?.open) refreshHuaweiHealthControl(false);
     if ($("watch-feature-settings-dialog")?.open) refreshWatchKeepAlive();
     if ($("watch-feature-settings-dialog")?.open) refreshWatchDiagnosticSummary();
+    if ($("watch-feature-settings-dialog")?.open ||
+        $("watch-pulse-arrhythmia-dialog")?.open) refreshWatchPulseArrhythmia();
     if ($("watch-sleep-link-dialog")?.open) {
       watchSleepLinkState = readWatchSleepLink();
       watchSleepVideoCatalog = readWatchSleepVideoCatalog();

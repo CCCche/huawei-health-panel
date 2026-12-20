@@ -232,6 +232,20 @@ CREATE TABLE IF NOT EXISTS ecg_records (
 );
 CREATE INDEX IF NOT EXISTS idx_ecg_date ON ecg_records(date);
 
+CREATE TABLE IF NOT EXISTS pulse_arrhythmia (
+    start_ms INTEGER PRIMARY KEY,
+    code INTEGER NOT NULL,
+    hr REAL,
+    detail_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pulse_arrhythmia_local (
+    start_ms INTEGER PRIMARY KEY,
+    code INTEGER NOT NULL,
+    hr REAL,
+    detail_json TEXT
+);
+
 CREATE TABLE IF NOT EXISTS sync_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

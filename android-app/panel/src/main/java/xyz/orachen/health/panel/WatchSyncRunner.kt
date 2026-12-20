@@ -28,6 +28,7 @@ internal data class WatchSyncOutcome(
     val batteryCharging: Boolean,
     val wroteHealthData: Boolean,
     val healthCompleted: Boolean,
+    val healthFollowUp: Boolean,
     val deliveredNotifications: Boolean,
     val notificationCompleted: Boolean,
 )
@@ -81,6 +82,7 @@ internal object WatchSyncRunner {
             ""
         }
         var healthCompleted = !pullHealth
+        var healthFollowUp = false
         val healthMessage = if (pullHealth) {
             try {
                 val latestEcgEndMs = runCatching {
@@ -93,7 +95,14 @@ internal object WatchSyncRunner {
                             .coerceAtMost(Int.MAX_VALUE.toLong())
                             .toInt()
                     }
-                val data = session.pullFitnessData(ecgStartSeconds = ecgStartSeconds)
+                val pulseArrhythmiaHint = runCatching {
+                    WatchHealthImport.pulseArrhythmiaSyncHint(context.applicationContext)
+                }.getOrNull()
+                val data = session.pullFitnessData(
+                    ecgStartSeconds = ecgStartSeconds,
+                    pulseArrhythmiaHint = pulseArrhythmiaHint,
+                )
+                healthFollowUp = data.pulseArrhythmiaProgress?.historyComplete == false
                 val message = WatchHealthImport.intoPanel(context.applicationContext, data)
                 healthCompleted = true
                 message
@@ -127,6 +136,7 @@ internal object WatchSyncRunner {
             batteryCharging = summary.battery.charging,
             wroteHealthData = healthMessage.startsWith("已保存到本应用"),
             healthCompleted = healthCompleted,
+            healthFollowUp = healthFollowUp,
             deliveredNotifications = notificationMessage.startsWith("通知与撤回"),
             notificationCompleted = notificationCompleted,
         )
