@@ -6,6 +6,7 @@ import android.util.Log
 import xyz.orachen.health.panel.watch.WatchBindingStore
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import xyz.orachen.health.panel.watch.WatchSession
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +47,7 @@ internal object WatchSyncRunner {
         afterHealth: ((WatchSession) -> String)? = null,
         allowNewBinding: Boolean = true,
         createNewBinding: Boolean = false,
+        pulseResumeOnly: Boolean = false,
     ): WatchSyncOutcome {
         val identity = WatchBindingStore(context.applicationContext, address)
         if (createNewBinding) {
@@ -102,6 +104,7 @@ internal object WatchSyncRunner {
                 val data = session.pullFitnessData(
                     ecgStartSeconds = ecgStartSeconds,
                     pulseArrhythmiaHint = pulseArrhythmiaHint,
+                    pulseOnly = pulseResumeOnly,
                 )
                 healthFollowUp = data.pulseArrhythmiaProgress?.historyComplete == false
                 val message = WatchHealthImport.intoPanel(context.applicationContext, data)
@@ -109,6 +112,9 @@ internal object WatchSyncRunner {
                 message
             } catch (error: WatchProtocolException) {
                 "基础健康同步未完成：${error.message ?: "设备返回了无法识别的数据"}"
+            } catch (error: IOException) {
+                Log.w("WatchHealthImport", "watch health connection interrupted", error)
+                "基础健康同步未完成：蓝牙连接已中断，请保持手机与设备靠近后重试。"
             } catch (error: Exception) {
                 Log.w("WatchHealthImport", "watch health import failed", error)
                 "基础健康同步未完成：无法保存到本应用本地数据库。"

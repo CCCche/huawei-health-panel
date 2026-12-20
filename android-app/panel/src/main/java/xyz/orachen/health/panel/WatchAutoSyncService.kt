@@ -357,6 +357,9 @@ class WatchAutoSyncService : Service() {
     private var immediateRetry = false
 
     @Volatile
+    private var pulseResumeOnly = false
+
+    @Volatile
     private var sleepRotationTask: ScheduledFuture<*>? = null
 
     @Volatile
@@ -550,6 +553,7 @@ class WatchAutoSyncService : Service() {
         val app = applicationContext
         val batteryOnlyRefresh = deviceSpaceRefreshOnly
         deviceSpaceRefreshOnly = false
+        val resumePulseOnly = pulseResumeOnly && !batteryOnlyRefresh
         lastRunCompletedHealth = false
         val preferences = WatchFeaturePreferences.read(app)
         val background = preferences.optBoolean("background_sync", false)
@@ -748,6 +752,7 @@ class WatchAutoSyncService : Service() {
                     null
                 },
                 allowNewBinding = false,
+                pulseResumeOnly = resumePulseOnly,
             )
             if (periodicBatterySampling) {
                 WatchBatteryAlertEngine.onWatchSample(
@@ -758,6 +763,8 @@ class WatchAutoSyncService : Service() {
                 )
             }
             val pendingInteractiveWork = hasPendingInteractiveWork()
+            if (outcome.healthFollowUp) pulseResumeOnly = true
+            else if (resumePulseOnly) pulseResumeOnly = false
             if (pendingInteractiveWork || outcome.healthFollowUp) immediateRetry = true
             val workSucceeded =
                 !pendingInteractiveWork &&

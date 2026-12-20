@@ -136,9 +136,9 @@ internal object WatchPulseArrhythmiaProtocol {
     const val FILE_TYPE = 0x16
     const val MAX_FILE_BYTES = 16 * 1024 * 1024
     const val MAX_RECORDS = 512
-    // A ~114 KB range can go silent on current WATCH Air firmware, while ~53 KB ranges complete.
-    // 60 KB keeps the established half-window split below that failure point without over-fragmenting.
-    const val SAFE_WINDOW_BYTES = 60 * 1024
+    // Independent WATCH Air sessions expire after about 30 seconds. This window keeps the
+    // download comfortably inside one session while avoiding excessive time-window splitting.
+    const val SAFE_WINDOW_BYTES = 128 * 1024
     const val MAX_WINDOW_SPLIT_DEPTH = 32
     val FILE_NAMES = listOf("sequence_data", "SampleSequence")
 

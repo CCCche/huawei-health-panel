@@ -5,6 +5,7 @@ import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.LinkedHashMap
 
@@ -174,8 +175,22 @@ internal object WatchWire {
     }
 
     @Throws(IOException::class)
-    fun read(input: DataInputStream): ByteArray {
+    fun read(input: DataInputStream, firstByteTimeoutMs: Int = 0): ByteArray {
         val message = ByteArrayOutputStream()
+        if (firstByteTimeoutMs > 0) {
+            val deadlineNanos = System.nanoTime() + firstByteTimeoutMs * 1_000_000L
+            while (input.available() == 0) {
+                if (System.nanoTime() >= deadlineNanos) {
+                    throw SocketTimeoutException("等待蓝牙数据超时")
+                }
+                try {
+                    Thread.sleep(10)
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("等待蓝牙数据时被中断", error)
+                }
+            }
+        }
         for (expectedSequence in 0 until MAX_FRAGMENTS) {
             val marker = try {
                 input.readUnsignedByte()

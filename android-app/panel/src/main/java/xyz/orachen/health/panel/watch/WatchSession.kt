@@ -3,9 +3,13 @@ package xyz.orachen.health.panel.watch
 import java.io.DataInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 
 internal data class WatchBattery(val percent: Int, val charging: Boolean)
+
+internal class WatchSessionRestartRequiredException(message: String) :
+    WatchProtocolException(message)
 
 internal class WatchCapabilities(raw: ByteArray) {
     private val bits = raw.copyOf()
@@ -285,8 +289,20 @@ internal class WatchSession(
     fun pullFitnessData(
         ecgStartSeconds: Int? = null,
         pulseArrhythmiaHint: WatchPulseArrhythmiaSyncHint? = null,
+        pulseOnly: Boolean = false,
     ): WatchFitnessData {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
+        if (pulseOnly && pulseArrhythmiaHint != null) {
+            val pulse = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
+            return WatchFitnessData(
+                samples = emptyList(),
+                sleepSegments = emptyList(),
+                dailyTotals = null,
+                pulseArrhythmiaRecords = pulse.records,
+                pulseArrhythmiaCapability = pulse.capability,
+                pulseArrhythmiaProgress = pulse.progress,
+            )
+        }
         requestTemperatureCollection()
         val capabilities = inspectedHealthCapabilities
         val samples = ArrayList<WatchFitnessSample>()
@@ -459,23 +475,7 @@ internal class WatchSession(
             progress("设备未声明自动心电图文件能力，已跳过")
             emptyList()
         }
-        val pulseArrhythmia = if (pulseArrhythmiaHint != null) {
-            try {
-                pullPulseArrhythmiaFile(pulseArrhythmiaHint)
-            } catch (error: Exception) {
-                progress("脉搏波心律失常未完成：${error.message ?: "无法读取设备文件"}")
-                WatchPulseArrhythmiaPull(
-                    records = emptyList(),
-                    capability = WatchPulseArrhythmiaCapability.failed(
-                        reasonCode = "read_failed",
-                        message = "未能检查当前设备是否提供脉搏波心律失常原始记录（" +
-                            "${error.message ?: error.javaClass.simpleName}）。",
-                    ),
-                )
-            }
-        } else {
-            WatchPulseArrhythmiaPull(emptyList(), null)
-        }
+        val pulseArrhythmia = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
         return WatchFitnessData(
             samples = samples,
             sleepSegments = sleep,
@@ -489,6 +489,25 @@ internal class WatchSession(
             pulseArrhythmiaCapability = pulseArrhythmia.capability,
             pulseArrhythmiaProgress = pulseArrhythmia.progress,
         )
+    }
+
+    private fun pullPulseArrhythmiaSafely(
+        hint: WatchPulseArrhythmiaSyncHint?,
+    ): WatchPulseArrhythmiaPull {
+        if (hint == null) return WatchPulseArrhythmiaPull(emptyList(), null)
+        return try {
+            pullPulseArrhythmiaFile(hint)
+        } catch (error: Exception) {
+            progress("脉搏波心律失常未完成：${error.message ?: "无法读取设备文件"}")
+            WatchPulseArrhythmiaPull(
+                records = emptyList(),
+                capability = WatchPulseArrhythmiaCapability.failed(
+                    reasonCode = "read_failed",
+                    message = "未能检查当前设备是否提供脉搏波心律失常原始记录（" +
+                        "${error.message ?: error.javaClass.simpleName}）。",
+                ),
+            )
+        }
     }
 
     private fun requestTemperatureCollection() {
@@ -1112,7 +1131,12 @@ internal class WatchSession(
                     "读取新的脉搏波心律失常记录（$fileName）"
                 },
             )
-            val state = PulseRangeState(start)
+            val state = PulseRangeState(start).apply {
+                // Incremental hints are only produced after a prior history pass confirmed
+                // the file service. Empty 207/144001 replies then mean "no new records".
+                confirmedSupport =
+                    hint.mode == WatchPulseArrhythmiaSyncHint.INCREMENTAL
+            }
             val recordsByStart = LinkedHashMap<Long, WatchPulseArrhythmiaRecord>()
             val failure = collectPulseTimeRange(
                 fileName,
@@ -1291,6 +1315,16 @@ internal class WatchSession(
         }
         val bytes = try {
             downloadPulseWindow(fileId, fileSize, startSeconds, endSeconds)
+        } catch (error: WatchSessionRestartRequiredException) {
+            state.pausedEndSeconds = maxOf(
+                state.pausedEndSeconds ?: 0,
+                endSeconds,
+            )
+            progress(
+                "脉搏波心律失常分片暂未响应，将在重连后继续：" +
+                    (error.message ?: "设备传输会话暂时停止"),
+            )
+            return null
         } catch (error: WatchProtocolException) {
             return WatchPulseFileRead.Failed(
                 error.message ?: "文件下载失败",
@@ -1349,34 +1383,67 @@ internal class WatchSession(
         var reportedPercent = 0
         progress("下载脉搏波心律失常")
         while (offset < fileSize) {
-            val requestSize = minOf(maxBlock, fileSize - offset)
-            val blockEnd = offset + requestSize
-            val request = WatchFields()
-                .put(1, byteArrayOf(fileId.toByte()))
-                .integer(2, offset)
-                .integer(3, requestSize)
-                .integer(4, WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS)
-            writePacket(
-                FILE_SERVICE,
-                FILE_BLOCK,
-                if (noEncrypt) request else encrypted(request),
+            val requestSize = minOf(
+                maxBlock,
+                fileSize - offset,
+                PULSE_BLOCK_REQUEST_BYTES,
             )
+            val blockEnd = offset + requestSize
+            var timeoutsAtOffset = 0
             while (offset < blockEnd) {
-                val payload = receiveResponseBytes(FILE_SERVICE, FILE_BLOCK_RESPONSE)
-                val block = decodeFileBlock(payload)
-                val data = block.bytesOrEmpty(4)
-                if (block.unsigned(1, -1) != fileId ||
-                    block.intValue(2, -1) != offset ||
-                    data.isEmpty() || offset + data.size > blockEnd
-                ) {
-                    throw WatchProtocolException("文件分片不连续")
-                }
-                data.copyInto(file, offset)
-                offset += data.size
-                val percent = (offset.toLong() * 100L / fileSize).toInt()
-                if (percent >= reportedPercent + 5) {
-                    reportedPercent = percent
-                    progress("下载脉搏波心律失常 $percent%")
+                val remaining = blockEnd - offset
+                val request = WatchFields()
+                    .put(1, byteArrayOf(fileId.toByte()))
+                    .integer(2, offset)
+                    .integer(3, remaining)
+                    .integer(4, WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS)
+                writePacket(
+                    FILE_SERVICE,
+                    FILE_BLOCK,
+                    if (noEncrypt) request else encrypted(request),
+                )
+                try {
+                    while (offset < blockEnd) {
+                        val payload = receiveResponseBytes(
+                            FILE_SERVICE,
+                            FILE_BLOCK_RESPONSE,
+                            PULSE_BLOCK_RESPONSE_TIMEOUT_MS,
+                        )
+                        val block = decodeFileBlock(payload)
+                        val data = block.bytesOrEmpty(4)
+                        if (block.unsigned(1, -1) != fileId) {
+                            throw WatchProtocolException("文件分片编号不匹配")
+                        }
+                        val blockOffset = block.intValue(2, -1)
+                        if (blockOffset < offset) {
+                            continue
+                        }
+                        if (blockOffset != offset ||
+                            data.isEmpty() ||
+                            offset + data.size > blockEnd
+                        ) {
+                            throw WatchProtocolException("文件分片不连续")
+                        }
+                        data.copyInto(file, offset)
+                        offset += data.size
+                        timeoutsAtOffset = 0
+                        val percent = (offset.toLong() * 100L / fileSize).toInt()
+                        if (percent >= reportedPercent + 5) {
+                            reportedPercent = percent
+                            progress("下载脉搏波心律失常 $percent%")
+                        }
+                    }
+                } catch (_: SocketTimeoutException) {
+                    timeoutsAtOffset++
+                    if (timeoutsAtOffset > MAX_PULSE_BLOCK_TIMEOUTS) {
+                        throw WatchSessionRestartRequiredException(
+                            "脉搏波心律失常分片连续无响应，已下载 $offset/$fileSize 字节",
+                        )
+                    }
+                    progress(
+                        "正在续传脉搏波心律失常 " +
+                            "${(offset.toLong() * 100L / fileSize).toInt()}%",
+                    )
                 }
             }
         }
@@ -1495,11 +1562,12 @@ internal class WatchSession(
             "初始化${label}文件",
         )
         if (initial.has(127) && initial.resultCode() != 100000) {
-            if (initial.resultCode() in allowEmptyResultCodes) {
+            val resultCode = initial.resultCode()
+            if (resultCode in allowEmptyResultCodes) {
                 progress("设备暂无可下载的${label}文件")
                 return null
             }
-            throw WatchProtocolException("${label}文件初始化未确认")
+            throw WatchProtocolException("${label}文件初始化未确认（设备返回码 $resultCode）")
         }
         val returnedName = String(initial.requireBytes(1), Charsets.UTF_8)
         if (returnedName != name || initial.unsigned(2, -1) != fileType) {
@@ -1705,13 +1773,29 @@ internal class WatchSession(
         WatchWire.write(output, fragmentSize, packet)
     }
 
-    private fun receiveResponseBytes(service: Int, command: Int): ByteArray {
+    private fun receiveResponseBytes(
+        service: Int,
+        command: Int,
+        firstByteTimeoutMs: Int = 0,
+    ): ByteArray {
         repeat(128) {
-            val reply = WatchWire.read(input)
+            val reply = WatchWire.read(input, firstByteTimeoutMs)
             if (reply.size < 2) throw WatchProtocolException("蓝牙应答缺少服务与指令编号")
             val replyService = reply[0].toInt() and 0xff
             val replyCommand = reply[1].toInt() and 0xff
             val payload = reply.copyOfRange(2, reply.size)
+            if (firstByteTimeoutMs > 0 &&
+                service == FILE_SERVICE &&
+                replyService == FILE_SERVICE &&
+                replyCommand == FILE_BLOCK
+            ) {
+                val rejection = clear(WatchFields.parse(payload))
+                if (rejection.has(127) && rejection.resultCode() != 100000) {
+                    throw WatchSessionRestartRequiredException(
+                        "手表文件会话已到期（返回码 ${rejection.resultCode()}）",
+                    )
+                }
+            }
             if (replyService == 1 && replyCommand == 0x10) {
                 pendingPhoneInfo = WatchFields.parse(payload)
                 return@repeat
@@ -1796,6 +1880,9 @@ internal class WatchSession(
         private const val FILE_STRESS = 0x10
         private const val FILE_SEQUENCE_DATA = 0x16
         private const val MAX_HEALTH_FILE_BYTES = 4 * 1024 * 1024
+        private const val PULSE_BLOCK_REQUEST_BYTES = 1_952
+        private const val PULSE_BLOCK_RESPONSE_TIMEOUT_MS = 3_500
+        private const val MAX_PULSE_BLOCK_TIMEOUTS = 1
         private const val LIVE_SERVICE = 0x37
         private const val LIVE_COMMAND = 0x02
         private const val LIVE_EVENT_ID = 800100013

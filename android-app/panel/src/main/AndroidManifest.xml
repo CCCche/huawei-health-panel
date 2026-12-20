@@ -86,7 +86,7 @@
             </intent-filter>
         </service>
         <activity android:name=".PanelActivity"
-            android:configChanges="uiMode"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

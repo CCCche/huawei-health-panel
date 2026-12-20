@@ -321,6 +321,10 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
     )
     floor_ms = max(MIN_VALID_MS, now - 30 * 86_400_000)
     meta: dict[str, str] = {}
+    stored_floor = 0
+    last_record = 0
+    last_watch_time = 0
+    stored_end = 0
     path = Path(database_path)
     if path.is_file():
         with closing(open_health_db(path, readonly=True)) as connection:
@@ -343,6 +347,17 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
         stored_end = 0
         resume_needed = False
         history_complete = False
+    if (
+        not history_complete
+        and not resume_needed
+        and stored_floor > MIN_VALID_MS
+        and stored_end == stored_floor
+        and (last_watch_time > MIN_VALID_MS or last_record > MIN_VALID_MS)
+    ):
+        # Older HP builds could overwrite history_complete when an incremental query
+        # returned an empty result. A completed cursor at the floor plus saved watch
+        # records identifies that state, so upgrade does not rescan all history.
+        history_complete = True
     if not history_complete:
         start_ms = floor_ms
         end_ms = stored_end if resume_needed and stored_end > start_ms else now

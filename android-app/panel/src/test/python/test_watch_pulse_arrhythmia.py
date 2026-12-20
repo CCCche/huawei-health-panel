@@ -220,6 +220,55 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
         self.assertEqual(floor_ms, fourth["start_ms"])
         self.assertEqual(incremental_resume, fourth["end_ms"])
 
+    def test_completed_history_recovers_from_legacy_empty_result_reset(self):
+        first = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms))
+        floor_ms = first["floor_ms"]
+        imported_at = self.now_ms - 60_000
+        watch_time = imported_at - 8 * 3_600_000
+        import_watch_health(
+            self.database,
+            self.payload(
+                {
+                    "state": "supported",
+                    "reason_code": "ok",
+                    "message": "历史完成",
+                    "checked_at_ms": self.now_ms,
+                },
+                records=[
+                    {
+                        "start_ms": imported_at,
+                        "watch_start_ms": watch_time,
+                        "intervals_ms": [800, 760, 820, 780, 800, 740, 800, 780],
+                        "wave_classes": [1] * 8,
+                        "amplitudes": [1000] * 8,
+                    }
+                ],
+                progress={
+                    "mode": "history",
+                    "floor_ms": floor_ms,
+                    "resume_end_ms": floor_ms,
+                    "history_complete": True,
+                },
+            ),
+        )
+        with closing(open_health_db(self.database, readonly=False)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE sync_meta SET value = '0' WHERE key = ?",
+                    ("watch_pulse_arrhythmia_history_complete",),
+                )
+                connection.execute(
+                    "UPDATE sync_meta SET value = '0' WHERE key = ?",
+                    ("watch_pulse_arrhythmia_resume_needed",),
+                )
+
+        hint = json.loads(watch_pulse_arrhythmia_sync_hint(
+            self.database,
+            self.now_ms + 1000,
+        ))
+        self.assertEqual("incremental", hint["mode"])
+        self.assertEqual(watch_time + 1000, hint["start_ms"])
+
 
 if __name__ == "__main__":
     unittest.main()

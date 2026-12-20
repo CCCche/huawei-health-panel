@@ -74,11 +74,11 @@ class WatchPulseArrhythmiaTest {
     }
 
     @Test
-    fun largePulseWindowIsSplitBelowObservedFirmwareStallSize() {
+    fun largePulseWindowIsSplitForIndependentSessionBudget() {
         assertTrue(
-            WatchPulseArrhythmiaProtocol.requiresWindowSplit(114 * 1024),
+            WatchPulseArrhythmiaProtocol.requiresWindowSplit(130 * 1024),
         )
-        assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(53 * 1024))
+        assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(100 * 1024))
     }
 
     private fun file(dictionary: Int = WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS): ByteArray {
