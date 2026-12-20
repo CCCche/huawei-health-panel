@@ -1196,8 +1196,11 @@ html[data-theme="dark"] .icon-moon { display: none; }
 }
 
 .scope-seg:not(.has-thumb) .scope-btn.active {
-  background: var(--seg-active);
-  box-shadow: var(--seg-shadow);
+  background: var(--lg-pill-bg, var(--seg-active));
+  border: 1px solid var(--lg-border, transparent);
+  box-shadow: var(--lg-pill-shadow, var(--seg-shadow));
+  backdrop-filter: blur(12px) saturate(170%);
+  -webkit-backdrop-filter: blur(12px) saturate(170%);
 }
 
 .scope-btn:active {
@@ -1211,8 +1214,11 @@ html[data-theme="dark"] .icon-moon { display: none; }
   left: 4px;
   width: calc((100% - 8px) / var(--seg-count, 5));
   border-radius: 999px;
-  background: var(--seg-active);
-  box-shadow: var(--seg-shadow);
+  border: 1px solid var(--lg-border, transparent);
+  background: var(--lg-pill-bg, var(--seg-active));
+  box-shadow: var(--lg-pill-shadow, var(--seg-shadow));
+  backdrop-filter: blur(12px) saturate(170%);
+  -webkit-backdrop-filter: blur(12px) saturate(170%);
   z-index: 1;
   pointer-events: none;
   transform: translateX(calc(var(--seg-idx, 0) * 100%));
@@ -1337,6 +1343,10 @@ html[data-theme="dark"] .icon-moon { display: none; }
   height: auto;
   display: block;
   overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
 }
 
 .scrub-hint {
@@ -2709,6 +2719,25 @@ tr:last-child td { border-bottom: none; }
 
 .row-title { font-size: 15px; font-weight: 600; }
 .row-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+#local-sync-status-msg.is-expandable { color: var(--apple-blue); cursor: pointer; user-select: none; }
+#local-sync-status-msg.is-expandable::after { content: " ⌄"; font-size: 11px; }
+#local-sync-status-msg.is-expandable[aria-expanded="true"]::after { content: " ⌃"; }
+.research-issues { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.research-issue-item { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--text) 6%, transparent); }
+.research-issue-item strong { display: block; font-size: 12.5px; color: var(--text); }
+.research-issue-item span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+.heart-abnormal-card { margin-top: 10px; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.heart-abnormal-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 14px; border: none; background: transparent; color: var(--text); font: inherit; text-align: left; }
+button.heart-abnormal-head { cursor: pointer; }
+button.heart-abnormal-head:active { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.heart-abnormal-head:disabled { cursor: default; }
+.heart-abnormal-title { flex: none; font-size: 14px; font-weight: 700; }
+.heart-abnormal-arrow { flex: none; width: 16px; height: 16px; color: var(--text-2); transition: transform .2s ease, opacity .2s ease; }
+button.heart-abnormal-head[aria-expanded="true"] .heart-abnormal-arrow { transform: rotate(180deg); }
+button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
+.heart-abnormal-note { flex: 1; min-width: 0; text-align: right; font-size: 11px; font-weight: 600; color: var(--apple-orange); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.heart-abnormal-list { border-top: 1px solid var(--border); }
+.heart-abnormal-list.hidden { display: none; }
 
 .segmented-control {
   display: inline-flex;
@@ -7556,3 +7585,82 @@ html[data-theme-reveal="zoom"]::view-transition-new(root) {
   color: var(--apple-blue);
   background: color-mix(in srgb, var(--apple-blue) 20%, transparent);
 }
+
+/* Heart health research detail */
+.heart-chart-toggle {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 86px;
+  flex: none;
+}
+.heart-chart-toggle .scope-btn {
+  min-width: 0;
+  padding: 5px 0;
+  font-size: 11px;
+  line-height: 1.15;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+@keyframes heart-chart-label-flash {
+  0% { opacity: .28; text-shadow: none; }
+  45% { opacity: 1; text-shadow: 0 0 8px color-mix(in srgb, currentColor 45%, transparent); }
+  100% { opacity: 1; text-shadow: none; }
+}
+.heart-chart-toggle .scope-btn.is-flash {
+  animation: heart-chart-label-flash .4s cubic-bezier(.22, 1, .36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .heart-chart-toggle .scope-btn.is-flash { animation: none; }
+}
+.heart-source-option { cursor: pointer; }
+.heart-block-head { cursor: pointer; user-select: none; align-items: center; }
+.heart-block-head h2 { display: inline-flex; align-items: center; gap: 6px; }
+.heart-block-arrow { flex: none; width: 15px; height: 15px; color: var(--text-2); transform-origin: 50% 50%; transition: transform .28s cubic-bezier(.22, 1, .36, 1), color .2s ease; }
+.heart-block:not(.is-collapsed) > .section-head .heart-block-arrow { transform: rotate(180deg); }
+.heart-block.is-collapsed > :not(.section-head) { display: none !important; }
+.heart-filter-wrap { position: relative; flex: none; }
+.heart-filter-btn { font-size: 12px; padding: 5px 10px; }
+.heart-filter-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 132px; padding: 6px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-card); display: flex; flex-direction: column; gap: 2px; }
+.heart-filter-menu button { border: none; background: transparent; color: var(--text); text-align: left; font-size: 13px; padding: 8px 10px; border-radius: 9px; cursor: pointer; }
+.heart-filter-menu button.active { background: var(--apple-blue); color: #fff; }
+.heart-filter-menu.hidden { display: none; }
+
+/* Heart rate pulse arrhythmia date range dialog */
+.heart-ppg-range-btn { font-size: 11.5px; font-weight: 600; padding: 5px 10px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ppg-preset-seg { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 2px; }
+.ppg-date-card { padding: 4px 14px; }
+.ppg-date-card .layout-row { min-height: 48px; }
+.ppg-range-date { border: 0; background: transparent; color: var(--text); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; outline: none; text-align: right; padding: 4px 0; }
+.ppg-range-summary { display: flex; align-items: center; gap: 8px; margin: 16px 4px 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+.ppg-range-summary-count { margin-left: auto; color: var(--text-2); font-weight: 500; font-size: 12px; }
+#ppg-range-content .ai-settings-section-title:first-child { margin-top: 4px; }
+#ppg-range-content .ai-settings-note { margin-top: 10px; }
+
+/* Layout custom drag sorting */
+.layout-block-row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; transition: background-color .16s ease, border-radius .16s ease; }
+.layout-block-row.is-pressing { background: color-mix(in srgb, var(--text) 6%, transparent); border-radius: 12px; }
+.layout-block-row.is-dragging { z-index: 20; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow-card); will-change: transform; transform-origin: center center; }
+.layout-drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; color: var(--text-3); flex: none; cursor: grab; }
+.layout-drag-handle svg { width: 16px; height: 16px; pointer-events: none; }
+.layout-block-row.is-dragging .layout-drag-handle { cursor: grabbing; color: var(--apple-blue); }
+
+/* PPG abnormal-ratio threshold settings */
+.heart-abnormal-note { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.heart-abnormal-note:active { opacity: .72; }
+.ppg-threshold-preview { padding: 2px 2px 4px; }
+.ppg-threshold-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--seg-bg); gap: 2px; margin: 6px 2px 8px; }
+.ppg-threshold-bar span { height: 100%; border-radius: 999px; min-width: 4px; transition: width .22s ease; }
+.ppg-threshold-scale { display: flex; justify-content: space-between; gap: 8px; padding: 0 2px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ppg-threshold-scale span:nth-child(1) { color: var(--apple-green); }
+.ppg-threshold-scale span:nth-child(2) { color: var(--apple-orange); }
+.ppg-threshold-scale span:nth-child(3) { color: var(--apple-red); }
+.ppg-threshold-card { padding: 4px 14px; }
+.ppg-threshold-card .layout-row { min-height: 56px; }
+.ppg-threshold-stepper { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.ppg-threshold-stepper button { width: 28px; height: 28px; border: none; border-radius: 999px; background: var(--seg-bg); color: var(--text); font-size: 16px; font-weight: 700; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.ppg-threshold-stepper button:active { transform: scale(.94); }
+.ppg-threshold-input-wrap { display: inline-flex; align-items: baseline; gap: 1px; min-width: 54px; justify-content: center; padding: 4px 8px; border-radius: 10px; background: color-mix(in srgb, var(--text) 6%, transparent); }
+.ppg-threshold-input-wrap input { width: 30px; border: none; background: transparent; color: var(--text); font: inherit; font-size: 14px; font-weight: 700; text-align: right; outline: none; padding: 0; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+.ppg-threshold-input-wrap input::-webkit-outer-spin-button,
+.ppg-threshold-input-wrap input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ppg-threshold-input-wrap span { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.ppg-threshold-fixed { font-size: 12px; font-weight: 600; color: var(--text-2); flex: none; }

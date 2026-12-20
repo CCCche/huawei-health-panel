@@ -17,7 +17,7 @@ from dashboard_api import (
     get_workout_detail_full, get_workouts_list,
 )
 from db import open_health_db, upsert_batch
-from research import extract_sleep_apnea, get_research, update_summary
+from research import extract_sleep_apnea, get_research, pulse_arrhythmia_data, pulse_arrhythmia_device, update_summary
 from ecg import get_record, list_records
 from research_archive import archive_path, commit_archive, prepare_archive
 from research_records import VASCULAR
@@ -25,7 +25,8 @@ import vascular_research as vascular
 import respiratory_research as respiratory
 from health_import import (
     extract_body_composition, extract_daily_summary, extract_devices, extract_ecg,
-    extract_sleep_sessions, extract_vitals, extract_workouts,
+    extract_local_arrhythmia, extract_pulse_arrhythmia, extract_sleep_sessions,
+    extract_vitals, extract_workouts,
 )
 
 # _import_lock serializes background import_snapshot / clear_database calls;
@@ -197,6 +198,14 @@ def import_snapshot(
                                 INSERT OR REPLACE INTO sleep_apnea_results(start_ms, end_ms, risk_code)
                                 VALUES (?, ?, ?)
                             """, extract_sleep_apnea(source_db))
+                            target.executemany("""
+                                INSERT OR REPLACE INTO pulse_arrhythmia(start_ms, code, hr, detail_json)
+                                VALUES (?, ?, ?, ?)
+                            """, extract_pulse_arrhythmia(source_db))
+                            target.executemany("""
+                                INSERT OR REPLACE INTO pulse_arrhythmia_local(start_ms, code, hr, detail_json)
+                                VALUES (?, ?, ?, ?)
+                            """, extract_local_arrhythmia(source_db))
                         temperature_days = sorted({point["date"] for point in vitals
                                                    if point["metric"] == "body_temperature"})
                         temperature_summary = []
@@ -363,6 +372,12 @@ def request(database, path, query):
                 detail = get_metric_detail(database, metric, scope=arg("scope", "W"), end_date=arg("end"))
                 if metric == "heart_rate":
                     detail["latest_ecg"] = next(iter(list_records(database, days=1, include_preview=True)["records"]), None)
+                    arrhythmia, arrhythmia_details = pulse_arrhythmia_data(database)
+                    detail["pulse_arrhythmia"] = {
+                        "detections": arrhythmia,
+                        "details": arrhythmia_details,
+                        "device": pulse_arrhythmia_device(database),
+                    }
                 return _reply(200, detail)
             if path == "/api/v1/dashboard/day":
                 return _reply(200, get_day_detail(database, date_str=arg("date")))

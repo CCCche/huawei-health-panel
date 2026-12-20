@@ -62,6 +62,7 @@ SLEEP_STAGE_MAP: dict[int, str] = {
     22104: "awake",
     22105: "nap",
 }
+MIN_NAP_MIN = 5.0
 
 BASELINE_KEYS = (
     "minHeartrateBaseline",
@@ -805,6 +806,8 @@ def extract_sleep_sessions(
         rem_m = round(totals["rem"], 1)
         awake_m = round(totals["awake"], 1)
         nap_m = round(totals["nap"], 1)
+        if is_nap and nap_m < MIN_NAP_MIN:
+            continue
         total_m = nap_m if is_nap else round(deep_m + light_m + rem_m, 1)
 
         # Find overlapping 700013 summary within ±30 min
@@ -989,7 +992,7 @@ def extract_daily_summary(
         set_float("sleep_light_min", 44103, ndigits=1)
         set_float("sleep_rem_min", 44101, ndigits=1)
         set_float("sleep_awake_min", 44104, ndigits=1)
-        set_float("sleep_nap_min", 44107, ndigits=1)
+        set_float("sleep_nap_min", 44108, ndigits=1)
         set_float("sleep_efficiency", 44207, ndigits=1)
         set_float("sleep_latency_min", 44204, ndigits=1)
         set_iso("sleep_fall_asleep_iso", 44201)
@@ -1067,3 +1070,79 @@ def extract_ecg(con: sqlite3.Connection, tz: datetime.timezone, now_ms: int):
             "waveform_gz": signal, "updated_at_ms": now_ms,
         })
     return rows
+
+
+# Huawei Health 脉搏波心律失常分析 classification:
+# 1 normal, 4 suspected AF, 5 suspected premature beat. Store panel codes
+# (0 normal, 4 suspected AF, 8 premature beat) shared with research records.
+PULSE_ARRHYTHMIA_CODES = {1: 0, 4: 4, 5: 8}
+BEAT_CLASS_CODES = {"01": 0, "02": 3, "06": 6, "08": 8}
+
+
+def _pulse_arrhythmia_samples(con: sqlite3.Connection):
+    try:
+        rows = con.execute("""
+            SELECT p.start_time, CAST(p.value AS INTEGER) AS code, s.meta_data
+            FROM sample_point_health p
+            LEFT JOIN sample_sequence s
+              ON s.type_id = 700004 AND s.start_time = p.start_time AND s.merged = 0
+            WHERE p.type_id = 2200 AND p.merged = 0 AND p.start_time > 0
+            ORDER BY p.start_time
+        """).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    samples = []
+    for start_ms, raw_code, meta_raw in rows:
+        intervals = []
+        classes = []
+        hr = None
+        try:
+            meta = json.loads(meta_raw or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        if isinstance(meta, dict):
+            count = meta.get("rriArrayLen") or 0
+            try:
+                raw = bytes.fromhex(meta.get("rriArray") or "")
+                values = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw) - 1, 2)]
+            except (ValueError, TypeError):
+                values = []
+            limit = max(0, min(int(count or 0) or len(values), 512))
+            intervals = [value for value in values[:limit] if value > 0]
+            if intervals:
+                hr = round(60000 / (sum(intervals) / len(intervals)), 1)
+            wave = str(meta.get("waveClass") or "")
+            if wave and intervals:
+                pairs = [wave[i:i + 2].upper() for i in range(0, min(len(wave) // 2, len(intervals)) * 2, 2)]
+                classes = [BEAT_CLASS_CODES.get(pair, 6 if pair not in ("00", "") else 0) for pair in pairs]
+        samples.append((start_ms, raw_code, intervals, classes, hr))
+    return samples
+
+
+def extract_pulse_arrhythmia(con: sqlite3.Connection):
+    """Read Huawei Health's 脉搏波心律失常分析 records and beat details."""
+    records = []
+    for start_ms, raw_code, intervals, classes, hr in _pulse_arrhythmia_samples(con):
+        code = PULSE_ARRHYTHMIA_CODES.get(raw_code, raw_code)
+        detail = None
+        if raw_code != 1 and intervals:
+            detail = {
+                "min": round(60000 / max(intervals)),
+                "max": round(60000 / min(intervals)),
+                "intervals": intervals,
+                "classes": classes or [0] * len(intervals),
+            }
+        records.append((start_ms, code, hr, json.dumps(detail, ensure_ascii=False) if detail else None))
+    return records
+
+
+def extract_local_arrhythmia(con: sqlite3.Connection):
+    """Compute the panel's own rhythm classification from raw RR intervals."""
+    from heart_rhythm import classify_rr
+    records = []
+    for start_ms, _raw_code, intervals, _classes, _hr in _pulse_arrhythmia_samples(con):
+        code, hr, detail = classify_rr(intervals)
+        if code is None:
+            continue
+        records.append((start_ms, code, hr, json.dumps(detail, ensure_ascii=False) if detail else None))
+    return records

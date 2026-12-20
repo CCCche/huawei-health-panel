@@ -1258,10 +1258,12 @@
     revision: 0,
     sync_result: null,
     event_seq: 0,
+    research_issues: [],
   };
   let lastLocalRevision = -1;
   let lastLocalEventSeq = -1;
   let lastLocalToastKey = "";
+  let researchIssuesExpanded = false;
 
   const ONBOARDING_KEY = "hwh_onboarding_v1_done";
 
@@ -1572,8 +1574,29 @@
     if ($("local-key-status")) {
       $("local-key-status").textContent = localSyncState.has_cached_key ? "已安全缓存" : "尚未缓存（同步时自动获取）";
     }
-    if ($("local-sync-status-msg")) {
-      $("local-sync-status-msg").textContent = localSyncState.message || "准备就绪";
+    const statusMsg = $("local-sync-status-msg");
+    const issues = Array.isArray(localSyncState.research_issues) ? localSyncState.research_issues : [];
+    if (statusMsg) {
+      statusMsg.textContent = localSyncState.message || "准备就绪";
+      statusMsg.classList.toggle("is-expandable", issues.length > 0);
+      if (issues.length) {
+        statusMsg.setAttribute("role", "button");
+        statusMsg.tabIndex = 0;
+        statusMsg.setAttribute("aria-expanded", String(researchIssuesExpanded));
+      } else {
+        statusMsg.removeAttribute("role");
+        statusMsg.removeAttribute("tabindex");
+        statusMsg.removeAttribute("aria-expanded");
+      }
+    }
+    const issueBox = $("local-research-issues");
+    if (issueBox) {
+      issueBox.classList.toggle("hidden", !(issues.length && researchIssuesExpanded));
+      issueBox.innerHTML = issues.map((issue) => `
+        <div class="research-issue-item">
+          <strong>${escapeHtml(issue.label || issue.name || "研究数据源")}</strong>
+          <span>${escapeHtml([issue.reason || "暂时无法读取", issue.name].filter(Boolean).join(" · "))}</span>
+        </div>`).join("");
     }
     if ($("local-sync-now-btn")) {
       $("local-sync-now-btn").disabled = Boolean(localSyncState.busy);
@@ -1732,6 +1755,17 @@
   });
   $("onboarding-dialog")?.addEventListener("click", (e) => {
     if (e.target === $("onboarding-dialog")) closeOnboardingGuide(true);
+  });
+  $("local-sync-status-msg")?.addEventListener("click", () => {
+    if (!(Array.isArray(localSyncState.research_issues) && localSyncState.research_issues.length)) return;
+    researchIssuesExpanded = !researchIssuesExpanded;
+    renderLocalSyncUI();
+  });
+  $("local-sync-status-msg")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (!(Array.isArray(localSyncState.research_issues) && localSyncState.research_issues.length)) return;
+    event.preventDefault();
+    event.currentTarget.click();
   });
   $("local-sync-now-btn")?.addEventListener("click", () => triggerLocalSync(false, "manual"));
   $("local-rekey-btn")?.addEventListener("click", () => triggerLocalSync(true, "manual"));
@@ -3229,7 +3263,7 @@
     const weekPoints = week.map(({ day, report }, index) => {
       const x = 22 + index * 36;
       const level = levelFor(report);
-      return `${level ? `<circle cx="${x}" cy="${115 - levels.indexOf(level) * 28}" r="4" fill="${level.color}"/>` : ""}
+      return `${level ? `<circle data-slot="${index}" data-base-op="1" cx="${x}" cy="${115 - levels.indexOf(level) * 28}" r="4" fill="${level.color}"/>` : ""}
         <text x="${x}" y="140" text-anchor="middle" fill="var(--text-2)" font-size="11">${dateKey(day).slice(5)}</text>`;
     }).join("");
     body.dataset.mountedMetric = data.metric;
@@ -3262,9 +3296,10 @@
         </div>
         <div class="section-head"><h2>近 7 天趋势</h2></div>
         <div class="card apple-chart-card">
-          <p class="card-note">${week.filter(entry => entry.report).length} 天有检测结果</p>
+          <p class="card-note" data-sleep-apnea-readout data-default="${week.filter(entry => entry.report).length} 天有检测结果">${week.filter(entry => entry.report).length} 天有检测结果</p>
           <svg class="apple-svg-chart" viewBox="0 0 324 150" role="img" aria-label="最近七天睡眠呼吸暂停检测分布">
             ${weekGrid}${weekPoints}
+            ${scrubCursorLine(18, 128)}
           </svg>
         </div>
         <div class="card grouped-card">
@@ -3277,6 +3312,37 @@
           <span class="kv-v">${row.value == null ? "—" : fmtNum(row.value, 1) + "%"} ·
           ${row.heart_rate == null ? "—" : fmtNum(row.heart_rate, 0) + " 次/分"}</span></div>`).join("")}</div></div>` : ""}
     `;
+    const apneaChart = body.querySelector('svg[aria-label="最近七天睡眠呼吸暂停检测分布"]');
+    if (apneaChart && week.length) {
+      const readout = body.querySelector("[data-sleep-apnea-readout]");
+      const defaultText = readout?.dataset.default || readout?.textContent || "";
+      const circles = [...apneaChart.querySelectorAll("[data-slot]")];
+      attachSimpleSvgScrub(apneaChart, week.map(({ day, report }, index) => ({
+        index, cx: 22 + index * 36, day, report,
+      })), {
+        onPick: slot => {
+          circles.forEach(el => {
+            const hit = Number(el.dataset.slot) === slot.index;
+            el.classList.toggle("scrub-hit", hit);
+            el.classList.toggle("scrub-dim", !hit);
+          });
+          if (!readout) return;
+          const dateText = dateKey(slot.day).slice(5);
+          if (!slot.report) {
+            readout.textContent = `${dateText} · 暂无检测`;
+            return;
+          }
+          const level = levelFor(slot.report);
+          const label = level?.label || `设备等级 ${slot.report.risk_code}`;
+          const ahi = Number.isFinite(slot.report.ahi) ? ` · AHI ${fmtNum(slot.report.ahi, 1)}` : "";
+          readout.textContent = `${dateText} · ${label}${ahi}`;
+        },
+        onReset: () => {
+          circles.forEach(el => el.classList.remove("scrub-hit", "scrub-dim"));
+          if (readout) readout.textContent = defaultText;
+        },
+      });
+    }
   }
 
   const heartDetectionDialog = $("heart-detection-dialog");
@@ -3284,7 +3350,7 @@
   heartDetectionDialog.addEventListener("cancel", () => heartDetectionDialog.close());
   heartDetectionDialog.addEventListener("close", () => syncNativeBackState());
 
-  function showHeartDetection(row, label, detail) {
+  function showHeartDetection(row, label, detail, note = "华为创新研究设备筛查结果，仅供参考。") {
     const { min, max, intervals = [], classes = [], amplitudes = [] } = detail || {};
     const beats = [];
     let elapsed = 0;
@@ -3357,7 +3423,7 @@
           <div class="kv-row"><span class="kv-k">平均心率</span><strong class="kv-v">${fmtNum(row.value, 0)} 次/分</strong></div>
           ${min > 0 && max >= min ? `<div class="kv-row"><span class="kv-k">心率范围</span><strong class="kv-v">${fmtNum(min, 0)}–${fmtNum(max, 0)} 次/分</strong></div>` : ""}
         </div>
-        <p class="card-note">华为创新研究设备筛查结果，仅供参考。</p>
+        <p class="card-note">${escapeHtml(note)}</p>
       </div>
       ${charts ? '<p class="card-note">上方折线为逐搏心率；下方按 RR 间期和 PPG 相对振幅绘制心搏，青色为普通心搏，粉色为不规则标记，橙色为疑似早搏，灰色为干扰。</p>' + charts :
         '<div class="card"><p class="card-note">此记录无逐搏明细。</p></div>'}`;
@@ -3366,71 +3432,323 @@
     syncNativeBackState();
   }
 
+  const HEART_SOURCE_KEY = "hwh_heart_source";
+  const HEART_SOURCES = ["research", "health", "local"];
+
+  function readHeartSource() {
+    try {
+      const value = localStorage.getItem(HEART_SOURCE_KEY);
+      return HEART_SOURCES.includes(value) ? value : "research";
+    } catch (_) {
+      return "research";
+    }
+  }
+
+  function writeHeartSource(value) {
+    if (!HEART_SOURCES.includes(value)) return;
+    try { localStorage.setItem(HEART_SOURCE_KEY, value); } catch (_) {}
+  }
+
+  function decorateHeartBlocks(body) {
+    body.querySelectorAll(":scope > [data-heart-block]").forEach(block => {
+      const head = block.querySelector(":scope > .section-head");
+      if (!head) return;
+      head.classList.add("heart-block-head");
+      const title = head.querySelector("h2");
+      if (title && !title.querySelector(".heart-block-arrow")) {
+        title.insertAdjacentHTML("beforeend",
+          '<svg class="heart-block-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>');
+      }
+      if (!head.dataset.heartBound) {
+        head.dataset.heartBound = "1";
+        head.setAttribute("role", "button");
+        head.setAttribute("tabindex", "0");
+        const toggle = () => {
+          const collapsed = block.classList.toggle("is-collapsed");
+          head.setAttribute("aria-expanded", String(!collapsed));
+        };
+        head.addEventListener("click", (event) => {
+          if (event.target.closest(".heart-filter-wrap")) return;
+          toggle();
+        });
+        head.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (event.target.closest(".heart-filter-wrap")) return;
+            toggle();
+          }
+        });
+      }
+      head.setAttribute("aria-expanded", String(!block.classList.contains("is-collapsed")));
+    });
+  }
+
+  function collapseHeartBlocksByDefault(body) {
+    const expandedByDefault = new Set(["stats", "risk"]);
+    body.querySelectorAll(":scope > [data-heart-block]").forEach(block => {
+      const collapsed = !expandedByDefault.has(block.dataset.heartBlock);
+      block.classList.toggle("is-collapsed", collapsed);
+      const head = block.querySelector(":scope > .section-head");
+      head?.setAttribute("aria-expanded", String(!collapsed));
+    });
+  }
+
   function renderHeartResearchDetail(body, data) {
-    const rows = data.detections || [];
-    const labels = {0: "未见异常", 4: "疑似房颤", 8: "不规则心律（疑似早搏）"};
-    const color = code => code === 0 ? "var(--apple-green)" : labels[code] ? "var(--apple-orange)" : "var(--text-2)";
-    const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
-    const latest = rows.at(-1);
-    const scopes = ["日", "周", "月", "6个月", "年"];
-    body.dataset.mountedMetric = data.metric;
-    body.innerHTML = `
-      <div class="section-head"><h2>测量统计</h2></div>
-      <div class="card apple-chart-card">
-        <div class="scope-seg has-thumb" role="group" aria-label="测量统计周期">
-          <div class="seg-thumb" data-heart-scope-thumb style="--seg-count:5;--seg-idx:0" aria-hidden="true"></div>
-          ${scopes.map((title, index) => `<button type="button" class="scope-btn" data-heart-scope="${index}">${title}</button>`).join("")}
-        </div>
-        <input class="ios-date-input" type="date" aria-label="统计日期" ${latest ? `value="${dateKey(latest.time)}" max="${dateKey(latest.time)}" min="${dateKey(rows[0].time)}"` : "disabled"}>
-        <div data-heart-stat></div>
-      </div>
-      <div class="section-head"><h2>检测记录</h2></div>
-      <div class="card grouped-card">
-        <div class="scope-seg has-thumb" style="grid-template-columns: repeat(2, minmax(0, 1fr))" role="group" aria-label="检测记录类型">
-          <div class="seg-thumb" data-heart-mode-thumb style="--seg-count:2;--seg-idx:0" aria-hidden="true"></div>
-          <button type="button" class="scope-btn" data-heart-mode="automatic">自动测量</button>
-          <button type="button" class="scope-btn" data-heart-mode="reports">筛查报告</button>
-        </div>
-        <div data-heart-history></div>
-        <button type="button" data-heart-more class="grouped-row hidden">加载更多</button>
-      </div>`;
+    const cleanRows = rows => (rows || []).filter(row => row?.time != null && Number.isFinite(Number(row.time)) && row.value != null)
+      .slice().sort((a, b) => a.time - b.time);
+    const sources = {
+      research: {
+        label: "华为健康研究",
+        rows: cleanRows(data.detections),
+        details: data.details || {},
+        labels: {0: "未见异常", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏（不规则心律）"},
+        short: {0: "未见异常", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"},
+        categories: [0, 8, 4, 1],
+      },
+      health: {
+        label: "华为运动健康",
+        rows: cleanRows(data.health_detections),
+        details: data.health_details || {},
+        labels: {0: "未见心律异常", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"},
+        short: {0: "未见心律异常", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"},
+        categories: [0, 8, 4],
+      },
+      local: {
+        label: "本软件算法",
+        rows: cleanRows(data.local_detections),
+        details: data.local_details || {},
+        labels: {0: "规则心率", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"},
+        short: {0: "规则心率", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"},
+        categories: [0, 8, 4, 1],
+      },
+    };
+    const colors = {
+      0: "var(--apple-green)",
+      1: "var(--apple-yellow, #EAB620)",
+      4: "var(--apple-red)",
+      8: "var(--apple-orange)",
+    };
+    const heartSource = () => {
+      let source = readHeartSource();
+      if (!sources[source].rows.length) {
+        const fallback = HEART_SOURCES.find(id => sources[id].rows.length);
+        if (fallback) source = fallback;
+      }
+      return source;
+    };
+    let currentSource = heartSource();
+    let heartChart = "line";
+    try {
+      const storedChart = localStorage.getItem("hwh_heart_chart");
+      if (storedChart === "line" || storedChart === "bar") heartChart = storedChart;
+    } catch (_) {}
     let scope = 0;
     let mode = "automatic";
-    const dateInput = body.querySelector("input");
+    let filter = "all";
+    let shown = 30;
+    const scopes = ["日", "周", "月", "6个月", "年"];
+    const filters = [
+      { id: "all", label: "全部" },
+      { id: "normal", label: "规则心率" },
+      { id: "irregular", label: "不规则心律" },
+      { id: "premature", label: "疑似早搏" },
+      { id: "af", label: "疑似房颤" },
+    ];
+    const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
+    const clockKey = time => new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const dateTimeKey = time => new Date(time).toLocaleString("zh-CN", { hour12: false });
+    const startOfDay = date => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const codeColor = code => colors[code] || "var(--text-2)";
+    const resultColor = text => /未见|正常/.test(text) ? colors[0]
+      : /房颤/.test(text) ? colors[4]
+      : /早搏/.test(text) ? colors[8]
+      : /不规则|异常/.test(text) ? colors[1] : "var(--text-2)";
+    const riskLevel = code => ({ 0: "正常", 1: "低风险", 2: "中风险", 3: "高风险" }[code]
+      || (code != null ? `等级 ${code}` : "未知"));
+    const riskColor = code => code === 0 || code === 1 ? colors[0]
+      : code === 2 ? colors[8] : code === 3 ? colors[4] : "var(--text-2)";
+    const percent = value => {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return "—";
+      const pct = number * 100;
+      return `${fmtNum(pct, pct < 1 ? 1 : 0)}%`;
+    };
+    const latestAny = sources[currentSource].rows.at(-1)
+      || sources.research.rows.at(-1) || sources.health.rows.at(-1) || sources.local.rows.at(-1);
+
+    function riskMarkup() {
+      const predictions = (data.predictions || []).filter(row => Number.isFinite(row?.time)).slice().sort((a, b) => a.time - b.time);
+      const stats = (data.prediction_statistics || []).filter(row => Number.isFinite(row?.time)).slice().sort((a, b) => a.time - b.time);
+      const history = (data.prediction_history || []).filter(row => Number.isFinite(row?.time)).slice().sort((a, b) => a.time - b.time);
+      if (!predictions.length && !stats.length && !history.length) return "";
+      const latest = predictions.at(-1);
+      const latestStat = stats.at(-1);
+      const levelCounts = {};
+      for (const row of predictions) levelCounts[row.code] = (levelCounts[row.code] || 0) + 1;
+      const levelSummary = Object.keys(levelCounts).sort().map(code => `${riskLevel(Number(code))} ${levelCounts[code]} 次`).join(" · ");
+      const recentStats = stats.slice(-7).reverse();
+      const recentHistory = history.slice(-5).reverse();
+      const riskBlock = `
+        <div class="heart-block" data-heart-block="risk">
+          <div class="section-head"><h2>心脏风险预测</h2></div>
+          <div class="card apple-chart-card">
+            ${latest ? `<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px">
+              <div>
+                <p class="card-note">最新风险预测</p>
+                <strong style="font-size:26px;color:${riskColor(latest.code)}">${escapeHtml(riskLevel(latest.code))}</strong>
+                <span class="scrub-unit">风险概率 ${percent(latest.value)}</span>
+              </div>
+              <div style="text-align:right">
+                <p class="card-note">评估时间</p>
+                <strong style="font-size:14px">${escapeHtml(dateTimeKey(latest.time))}</strong>
+              </div>
+            </div>
+            <div class="kv-list" style="margin-top:10px">
+              <div class="kv-row"><span class="kv-k">风险概率</span><strong class="kv-v">${percent(latest.value)}</strong></div>
+              <div class="kv-row"><span class="kv-k">预测等级分布</span><strong class="kv-v">${escapeHtml(levelSummary || "—")}</strong></div>
+              ${latestStat ? `<div class="kv-row"><span class="kv-k">最近统计 ${escapeHtml(dateKey(latestStat.time))}</span><strong class="kv-v">预测 ${fmtNum(latestStat.count, 0)} 次 · 预警 ${fmtNum(latestStat.warnings, 0)} 次</strong></div>` : ""}
+            </div>` : '<p class="card-note">暂无风险预测数据</p>'}
+          </div>
+        </div>`;
+      const statsBlock = `
+        <div class="heart-block" data-heart-block="risk_stats">
+          <div class="section-head"><h2>预测统计</h2></div>
+          <div class="card grouped-card">
+            ${recentStats.length ? `
+              <div class="grouped-row" style="pointer-events:none"><span><strong>每日预测统计</strong><small class="seg-time">最近 ${recentStats.length} 天 · 共 ${stats.length} 天</small></span></div>
+              ${recentStats.map(row => `<div class="grouped-row">
+                <span><strong>${escapeHtml(dateKey(row.time))}</strong><small class="seg-time">平均风险 ${percent(row.value)}</small></span>
+                <strong class="grouped-val">预测 ${fmtNum(row.count, 0)} 次 · 预警 ${fmtNum(row.warnings, 0)} 次</strong>
+              </div>`).join("")}` : '<p class="card-note">暂无预测统计数据</p>'}
+          </div>
+        </div>`;
+      const historyBlock = `
+        <div class="heart-block" data-heart-block="risk_history">
+          <div class="section-head"><h2>预测历史</h2></div>
+          <div class="card grouped-card">
+            ${recentHistory.length ? `
+              <div class="grouped-row" style="pointer-events:none"><span><strong>最近预测记录</strong><small class="seg-time">最近 ${recentHistory.length} 条 · 共 ${history.length} 条</small></span></div>
+              ${recentHistory.map(row => `<div class="grouped-row">
+                <span><strong>${escapeHtml(dateTimeKey(row.time))}</strong><small class="seg-time">${escapeHtml(riskLevel(row.code))} · 基于 ${fmtNum(row.features, 0)} 项特征</small></span>
+                <strong class="grouped-val">${Number(row.count) > 0 ? `测量 ${fmtNum(row.count, 0)} 次` : "已完成评估"}</strong>
+              </div>`).join("")}` : '<p class="card-note">暂无预测历史</p>'}
+          </div>
+        </div>`;
+      return riskBlock + statsBlock + historyBlock;
+    }
+
+    body.dataset.mountedMetric = data.metric;
+    body.innerHTML = `
+      <div class="heart-block" data-heart-block="stats">
+        <div class="section-head"><h2>测量统计</h2></div>
+        <div class="card apple-chart-card" data-heart-stat-card>
+          <div class="scope-seg has-thumb" role="group" aria-label="测量统计周期">
+            <div class="seg-thumb" data-heart-scope-thumb style="--seg-count:5;--seg-idx:0" aria-hidden="true"></div>
+            ${scopes.map((title, index) => `<button type="button" class="scope-btn" data-heart-scope="${index}">${title}</button>`).join("")}
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;flex-wrap:wrap">
+            <input class="ios-date-input" type="date" aria-label="统计日期" style="margin:0" ${latestAny ? `value="${dateKey(latestAny.time)}" max="${dateKey(latestAny.time)}" min="${dateKey(latestAny.time)}"` : "disabled"}>
+            <div class="scope-seg has-thumb heart-chart-toggle" role="group" aria-label="图表类型">
+              <div class="seg-thumb" data-heart-chart-thumb style="--seg-count:2;--seg-idx:0" aria-hidden="true"></div>
+              <button type="button" class="scope-btn" data-heart-chart="line">折线</button>
+              <button type="button" class="scope-btn" data-heart-chart="bar">柱状</button>
+            </div>
+          </div>
+          <p class="card-note" data-heart-source-note style="margin-top:6px"></p>
+          <div data-heart-stat></div>
+        </div>
+      </div>
+      <div class="heart-block" data-heart-block="records">
+        <div class="section-head">
+          <h2>检测记录</h2>
+          <div class="heart-filter-wrap">
+            <button type="button" class="mini-pill-btn heart-filter-btn" data-heart-filter-btn aria-haspopup="menu" aria-expanded="false">筛选 · 全部</button>
+            <div class="heart-filter-menu hidden" data-heart-filter-menu role="menu">
+              ${filters.map(item => `<button type="button" role="menuitem" class="${filter === item.id ? "active" : ""}" data-heart-filter="${item.id}">${item.label}</button>`).join("")}
+            </div>
+          </div>
+        </div>
+        <div class="card grouped-card">
+          <div class="scope-seg has-thumb" style="grid-template-columns: repeat(2, minmax(0, 1fr))" role="group" aria-label="检测记录类型">
+            <div class="seg-thumb" data-heart-mode-thumb style="--seg-count:2;--seg-idx:0" aria-hidden="true"></div>
+            <button type="button" class="scope-btn" data-heart-mode="automatic">自动测量</button>
+            <button type="button" class="scope-btn" data-heart-mode="reports">筛查报告</button>
+          </div>
+          <div data-heart-history></div>
+          <button type="button" data-heart-more class="grouped-row hidden">加载更多</button>
+        </div>
+      </div>
+      ${riskMarkup()}`;
+    const dateInput = body.querySelector("input[type=date]");
     const stat = body.querySelector("[data-heart-stat]");
     const history = body.querySelector("[data-heart-history]");
     const more = body.querySelector("[data-heart-more]");
-    let shown = 30;
-    function render() {
-      const from = new Date(dateInput.value + "T00:00:00");
-      const to = new Date(from);
-      if (scope === 1) from.setDate(from.getDate() - 6);
-      if (scope === 2) from.setDate(1);
-      if (scope === 3) from.setMonth(from.getMonth() - 5, 1);
-      if (scope === 4) from.setMonth(0, 1);
+    const sourceNote = body.querySelector("[data-heart-source-note]");
+    const filterBtn = body.querySelector("[data-heart-filter-btn]");
+    const filterMenu = body.querySelector("[data-heart-filter-menu]");
+
+    function periodFor(scopeIndex) {
+      const baseKey = dateInput.value || dateKey(latestAny?.time ?? Date.now());
+      const endDate = new Date(baseKey + "T00:00:00");
+      const from = new Date(endDate);
+      const to = new Date(endDate);
+      if (scopeIndex === 1) from.setDate(from.getDate() - 6);
+      if (scopeIndex === 2) from.setDate(1);
+      if (scopeIndex === 3) from.setMonth(from.getMonth() - 5, 1);
+      if (scopeIndex === 4) from.setMonth(0, 1);
       to.setDate(to.getDate() + 1);
-      const selected = rows.filter(row => row.time >= +from && row.time < +to);
-      const avg = selected.reduce((sum, row) => sum + row.value, 0) / selected.length;
-      const abnormal = selected.filter(row => row.code === 4 || row.code === 8).length;
-      const normal = selected.filter(row => row.code === 0).length;
-      const unknown = selected.length - normal - abnormal;
-      body.querySelector("[data-heart-scope-thumb]").style.setProperty("--seg-idx", scope);
-      body.querySelector("[data-heart-mode-thumb]").style.setProperty("--seg-idx", mode === "automatic" ? 0 : 1);
-      body.querySelectorAll("[data-heart-scope], [data-heart-mode]").forEach(button => {
-        const active = button.dataset.heartMode ? button.dataset.heartMode === mode : Number(button.dataset.heartScope) === scope;
-        button.classList.toggle("active", active);
-        button.setAttribute("aria-pressed", String(active));
-      });
-      const min = Math.floor(Math.min(...selected.map(row => row.value)) / 10) * 10 - 10;
-      const max = Math.ceil(Math.max(...selected.map(row => row.value)) / 10) * 10 + 10;
-      const x = time => (14 + 278 * (time - +from) / (+to - +from)).toFixed(1);
+      return { from, to };
+    }
+
+    function categoryFor(row, labels) {
+      const label = row.code != null ? (labels[row.code] || row.result || "") : (row.result || "");
+      if (row.code === 0 || /未见|正常/.test(label)) return "normal";
+      if (row.code === 8 || /早搏/.test(label)) return "premature";
+      if (row.code === 4 || /房颤/.test(label)) return "af";
+      if (row.code === 1 || /不规则/.test(label)) return "irregular";
+      return "other";
+    }
+
+    function closeFilterMenu() {
+      filterMenu?.classList.add("hidden");
+      filterBtn?.setAttribute("aria-expanded", "false");
+    }
+
+    function donutChart(counts, total, source) {
+      const radius = 44;
+      const circumference = 2 * Math.PI * radius;
+      let offset = 0;
+      const segments = source.categories.map(code => {
+        const count = counts[code] || 0;
+        if (!count || !total) return "";
+        const length = circumference * count / total;
+        const gap = length > 3 ? 1.5 : 0;
+        const visible = Math.max(0, length - gap);
+        const segment = `<circle cx="60" cy="60" r="${radius}" fill="none" stroke="${colors[code]}" stroke-width="13"
+          stroke-dasharray="${visible.toFixed(2)} ${(circumference - visible).toFixed(2)}"
+          stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"/>`;
+        offset += length;
+        return segment;
+      }).join("");
+      return `<svg viewBox="0 0 120 120" width="108" height="108" role="img" aria-label="心律分类占比" style="flex:none">
+        <circle cx="60" cy="60" r="${radius}" fill="none" stroke="var(--border)" stroke-width="13"/>
+        ${segments}
+        <text x="60" y="57" text-anchor="middle" font-size="20" font-weight="700" fill="var(--text)">${total}</text>
+        <text x="60" y="73" text-anchor="middle" font-size="9" fill="var(--text-2)">次测量</text>
+      </svg>`;
+    }
+
+    function lineChart(selected, bounds, labels) {
+      const min = Math.floor(Math.min(...selected.map(row => Number(row.value))) / 10) * 10 - 10;
+      const max = Math.ceil(Math.max(...selected.map(row => Number(row.value))) / 10) * 10 + 10;
+      const x = time => (14 + 278 * (time - +bounds.from) / (+bounds.to - +bounds.from)).toFixed(1);
       const y = value => (92 - 68 * (value - min) / (max - min)).toFixed(1);
       const buckets = new Map();
       for (const row of selected) {
         const key = scope === 0 ? row.time : dateKey(row.time).slice(0, scope >= 3 ? 7 : 10);
         const group = buckets.get(key) || { time: 0, sum: 0, count: 0 };
         group.time += row.time;
-        group.sum += row.value;
+        group.sum += Number(row.value);
         group.count += 1;
         buckets.set(key, group);
       }
@@ -3441,53 +3759,393 @@
         fill="none" stroke="var(--apple-red)" stroke-width="1.8" stroke-linejoin="round"/>` +
         plotted.map(point => `<circle cx="${point.x}" cy="${point.y}" r="2.5" fill="var(--apple-red)"/>`).join("");
       const rhythm = selected.filter(row => labels[row.code]).map(row =>
-        `<circle cx="${x(row.time)}" cy="${row.code === 0 ? 144 : 121}" r="2.8" fill="${color(row.code)}"/>`).join("");
+        `<circle data-heart-rhythm="${row.time}" cx="${x(row.time)}" cy="${row.code === 0 ? 144 : 121}" r="2.8" fill="${codeColor(row.code)}"/>`).join("");
       const ticks = [0, .25, .5, .75, 1].map((fraction, index) => {
-        const time = +from + (+to - +from) * fraction;
+        const time = +bounds.from + (+bounds.to - +bounds.from) * fraction;
         const label = scope === 0 ? String(index * 6).padStart(2, "0") + ":00" : dateKey(index === 4 ? time - 1 : time).slice(5);
         return `<text x="${x(time)}" y="171" text-anchor="${index === 0 ? "start" : index === 4 ? "end" : "middle"}" fill="var(--text-2)" font-size="10">${label}</text>`;
       }).join("");
-      stat.innerHTML = selected.length ? `
-        <p class="card-note">平均心率</p>
-        <div class="scrub-main-row"><strong class="scrub-value" style="color:var(--apple-red)">${fmtNum(avg, 0)}</strong><span class="scrub-unit">次/分</span></div>
-        <svg class="apple-svg-chart" viewBox="0 0 324 178" role="img" aria-label="平均心率与心律筛查时间轴">
-          <path d="M14 24H292 M14 58H292 M14 92H292 M14 121H292 M14 144H292" stroke="var(--border)" fill="none"/>
-          <text x="300" y="28" fill="var(--text-2)" font-size="10">${max}</text>
-          <text x="300" y="96" fill="var(--text-2)" font-size="10">${min}</text>
-          ${timeline}${rhythm}${ticks}
-        </svg>
-        <div class="kv-list">
-          <div class="kv-row"><span class="kv-k" style="color:var(--apple-orange)">异常心律</span><strong class="kv-v">${abnormal} 次</strong></div>
-          <div class="kv-row"><span class="kv-k" style="color:var(--apple-green)">未见异常</span><strong class="kv-v">${normal} 次</strong></div>
-          ${unknown ? `<div class="kv-row"><span class="kv-k">分类待识别</span><strong class="kv-v">${unknown} 次</strong></div>` : ""}
-        </div>` : '<p class="card-note">此期间暂无自动测量</p>';
-      if (selected.length && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        stat.querySelector("svg").animate([{ opacity: .55 }, { opacity: 1 }], { duration: 200 });
+      const svg = `<svg class="apple-svg-chart" viewBox="0 0 324 178" role="img" aria-label="平均心率与心律筛查时间轴">
+        <path d="M14 24H292 M14 58H292 M14 92H292 M14 121H292 M14 144H292" stroke="var(--border)" fill="none"/>
+        <text x="300" y="28" fill="var(--text-2)" font-size="10">${max}</text>
+        <text x="300" y="96" fill="var(--text-2)" font-size="10">${min}</text>
+        ${timeline}${rhythm}${ticks}
+        ${scrubCursorLine(20, 152)}
+        <circle class="heart-line-dot" r="4.5" fill="var(--apple-red)" stroke="var(--surface-solid)" stroke-width="1.5" opacity="0"/>
+      </svg>`;
+      return {
+        svg,
+        slots: selected.map((row, index) => ({
+          index, cx: Number(x(row.time)), cy: Number(y(row.value)), row,
+        })),
+      };
+    }
+
+    function barChart(selected, bounds, source) {
+      const selectedDate = new Date((dateInput.value || dateKey(latestAny?.time ?? Date.now())) + "T00:00:00");
+      let bucketCount;
+      let bucketOf;
+      if (scope === 0) {
+        bucketCount = 24;
+        bucketOf = row => new Date(row.time).getHours();
+      } else if (scope === 1) {
+        bucketCount = 7;
+        const base = startOfDay(bounds.from);
+        bucketOf = row => Math.floor((startOfDay(new Date(row.time)) - base) / 86400000);
+      } else if (scope === 2) {
+        bucketCount = Math.max(1, selectedDate.getDate());
+        bucketOf = row => new Date(row.time).getDate() - 1;
+      } else if (scope === 3) {
+        bucketCount = 6;
+        bucketOf = row => {
+          const date = new Date(row.time);
+          return (date.getFullYear() - bounds.from.getFullYear()) * 12 + date.getMonth() - bounds.from.getMonth();
+        };
+      } else {
+        bucketCount = selectedDate.getMonth() + 1;
+        bucketOf = row => new Date(row.time).getMonth();
       }
-      const records = mode === "automatic" ? selected.slice().reverse() : data.reports;
-      more.classList.toggle("hidden", records.length <= shown);
-      history.innerHTML = records.slice(0, shown).map((row, index) => {
-        const actionable = row.code === 4 || row.code === 8;
+      const buckets = Array.from({ length: bucketCount }, () => ({ total: 0, sum: 0, counts: {} }));
+      for (const code of source.categories) for (const bucket of buckets) bucket.counts[code] = 0;
+      for (const row of selected) {
+        const index = bucketOf(row);
+        if (index < 0 || index >= bucketCount) continue;
+        const bucket = buckets[index];
+        bucket.total += 1;
+        bucket.sum += Number(row.value) || 0;
+        if (row.code in bucket.counts) bucket.counts[row.code] += 1;
+      }
+      const bucketLabel = index => {
+        if (scope === 0) return `${String(index).padStart(2, "0")}:00–${String(index + 1).padStart(2, "0")}:00`;
+        if (scope === 1) {
+          const day = new Date(bounds.from);
+          day.setDate(day.getDate() + index);
+          return `${dateKey(+day).slice(5)}`;
+        }
+        if (scope === 2) return `${String(index + 1).padStart(2, "0")} 日`;
+        if (scope === 3) {
+          const month = new Date(bounds.from.getFullYear(), bounds.from.getMonth() + index, 1);
+          return `${month.getMonth() + 1} 月`;
+        }
+        return `${index + 1} 月`;
+      };
+      const maxTotal = Math.max(1, ...buckets.map(bucket => bucket.total));
+      const left = 18, right = 296, top = 18, base = 138, plotHeight = base - top;
+      const step = (right - left) / bucketCount;
+      const barWidth = Math.max(2, Math.min(14, step * 0.62));
+      const bars = buckets.map((bucket, index) => {
+        const x = left + step * index + (step - barWidth) / 2;
+        let y = base;
+        const rects = source.categories.map(code => {
+          const count = bucket.counts[code] || 0;
+          if (!count) return "";
+          const height = count / maxTotal * plotHeight;
+          y -= height;
+          return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}"
+            height="${Math.max(1, height).toFixed(1)}" rx="1.3" fill="${colors[code]}"/>`;
+        }).join("");
+        return `<g data-slot="${index}" data-base-op="1">${rects}</g>`;
+      }).join("");
+      const grid = [maxTotal, maxTotal / 2, 0].map((value, index) => {
+        const y = index === 0 ? top : index === 1 ? top + plotHeight / 2 : base;
+        const text = Number.isInteger(value) ? String(value) : value.toFixed(1);
+        return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="var(--border)"/>
+          <text x="${right + 4}" y="${y + 3}" fill="var(--text-2)" font-size="9">${text}</text>`;
+      }).join("");
+      let xLabels = "";
+      if (scope === 0) {
+        xLabels = [0, 6, 12, 18, 24].map(hour => {
+          const x = left + (right - left) * hour / 24;
+          return `<text x="${x.toFixed(1)}" y="158" text-anchor="${hour === 0 ? "start" : hour === 24 ? "end" : "middle"}" fill="var(--text-2)" font-size="10">${String(hour).padStart(2, "0")}:00</text>`;
+        }).join("");
+      } else if (scope === 1) {
+        xLabels = Array.from({ length: 7 }, (_, index) => {
+          const day = new Date(bounds.from);
+          day.setDate(day.getDate() + index);
+          const x = left + step * (index + 0.5);
+          return `<text x="${x.toFixed(1)}" y="158" text-anchor="middle" fill="var(--text-2)" font-size="9">${dateKey(+day).slice(5)}</text>`;
+        }).join("");
+      } else if (scope === 2) {
+        xLabels = [1, 5, 10, 15, 20, 25, 30].filter(day => day <= bucketCount).map(day => {
+          const x = left + step * (day - 0.5);
+          return `<text x="${x.toFixed(1)}" y="158" text-anchor="middle" fill="var(--text-2)" font-size="9">${day}</text>`;
+        }).join("");
+      } else if (scope === 3) {
+        xLabels = Array.from({ length: bucketCount }, (_, index) => {
+          const month = new Date(bounds.from.getFullYear(), bounds.from.getMonth() + index, 1);
+          const x = left + step * (index + 0.5);
+          return `<text x="${x.toFixed(1)}" y="158" text-anchor="middle" fill="var(--text-2)" font-size="9">${month.getMonth() + 1}月</text>`;
+        }).join("");
+      } else {
+        xLabels = Array.from({ length: bucketCount }, (_, index) => {
+          const x = left + step * (index + 0.5);
+          return `<text x="${x.toFixed(1)}" y="158" text-anchor="middle" fill="var(--text-2)" font-size="9">${index + 1}月</text>`;
+        }).join("");
+      }
+      const svg = `<svg class="apple-svg-chart" viewBox="0 0 324 166" role="img" aria-label="按时间分布的心律分类堆叠柱状图">
+        ${grid}${bars}${xLabels}
+        ${scrubCursorLine(14, 140)}
+      </svg>`;
+      return {
+        svg,
+        slots: buckets.map((bucket, index) => ({
+          index, cx: left + step * (index + 0.5), bucket, label: bucketLabel(index),
+        })),
+      };
+    }
+
+    function render() {
+      currentSource = heartSource();
+      const source = sources[currentSource];
+      const rows = source.rows;
+      const labels = source.labels;
+      const details = source.details;
+      if (sourceNote) {
+        sourceNote.textContent = currentSource === "research"
+          ? "数据来源：华为健康研究 · 周期自动筛查（可在右上角自定义切换）"
+          : currentSource === "health"
+            ? "数据来源：华为运动健康 · 脉搏波心律失常分析（可在右上角自定义切换）"
+            : "数据来源：本软件算法 · 按 RR 间期与静息心率 60–100 次/分医学参考独立计算（右上角自定义切换）";
+      }
+      body.querySelector("[data-heart-scope-thumb]").style.setProperty("--seg-idx", scope);
+      body.querySelector("[data-heart-chart-thumb]")?.style.setProperty("--seg-idx", heartChart === "line" ? 0 : 1);
+      body.querySelector("[data-heart-mode-thumb]").style.setProperty("--seg-idx", mode === "automatic" ? 0 : 1);
+      body.querySelectorAll("[data-heart-scope]").forEach(button => {
+        const active = Number(button.dataset.heartScope) === scope;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      body.querySelectorAll("[data-heart-chart]").forEach(button => {
+        const active = button.dataset.heartChart === heartChart;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      body.querySelectorAll("[data-heart-filter]").forEach(button => {
+        const active = button.dataset.heartFilter === filter;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      if (filterBtn) {
+        const filterLabel = filters.find(item => item.id === filter)?.label || "全部";
+        filterBtn.textContent = `筛选 · ${filterLabel}`;
+      }
+      body.querySelectorAll("[data-heart-mode]").forEach(button => {
+        const active = button.dataset.heartMode === mode;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      if (rows.length) {
+        const first = rows[0].time, last = rows.at(-1).time;
+        dateInput.disabled = false;
+        dateInput.min = dateKey(first);
+        dateInput.max = dateKey(last);
+        if (!dateInput.value || dateInput.value < dateInput.min || dateInput.value > dateInput.max) {
+          dateInput.value = dateKey(last);
+        }
+      } else {
+        dateInput.disabled = true;
+      }
+      const bounds = periodFor(scope);
+      const selected = rows.filter(row => row.time >= +bounds.from && row.time < +bounds.to);
+      const counts = {};
+      for (const code of source.categories) counts[code] = 0;
+      let unknown = 0;
+      for (const row of selected) {
+        if (row.code in counts) counts[row.code] += 1;
+        else unknown += 1;
+      }
+      const newest = selected.at(-1);
+      const categories = source.categories.map(code => ({ code, label: source.short[code], color: colors[code] }));
+      const legend = categories.map(category =>
+        `<span class="chart-legend-item"><span class="ring-swatch" style="background:${category.color}"></span>${category.label}</span>`).join("");
+      const breakdown = categories.map(category => {
+        const count = counts[category.code] || 0;
+        const share = Math.round(count / selected.length * 100);
+        return `<div class="kv-row"><span class="kv-k" style="color:${category.color}">${category.label}</span>
+          <strong class="kv-v">${count} 次${count ? ` · ${share || "<1"}%` : ""}</strong></div>`;
+      }).join("") + (unknown ? `<div class="kv-row"><span class="kv-k">分类待识别</span><strong class="kv-v">${unknown} 次</strong></div>` : "");
+      const chart = selected.length
+        ? (heartChart === "bar" ? barChart(selected, bounds, source) : lineChart(selected, bounds, labels))
+        : null;
+      stat.innerHTML = selected.length ? `
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin:10px 0 2px">
+          <div>
+            <p class="card-note" data-heart-hero-time>检测结果 ${clockKey(newest.time)}</p>
+            <strong data-heart-hero-label style="font-size:22px;color:${codeColor(newest.code)}">${escapeHtml(labels[newest.code] || "分类待识别")}</strong>
+          </div>
+          <div style="text-align:right">
+            <p class="card-note">平均心率</p>
+            <strong class="scrub-value" data-heart-hero-value style="font-size:26px;color:var(--apple-red)">${fmtNum(newest.value, 0)}</strong><span class="scrub-unit">次/分</span>
+          </div>
+        </div>
+        ${chart.svg}
+        <p class="card-note" data-heart-scrub-readout style="margin-top:4px;min-height:16px;visibility:hidden"></p>
+        <div class="chart-legend-row">${legend}</div>
+        <div style="display:flex;align-items:center;gap:16px;margin-top:12px">
+          ${donutChart(counts, selected.length, source)}
+          <div class="kv-list" style="flex:1;min-width:0">${breakdown}</div>
+        </div>
+        <p class="card-note" style="margin-top:8px">筛查结果仅供参考，不作为医疗诊断依据。</p>` : '<p class="card-note" style="margin-top:12px">此期间暂无自动测量</p>';
+      if (selected.length) {
+        const svgEl = stat.querySelector("svg");
+        const heroTime = stat.querySelector("[data-heart-hero-time]");
+        const heroLabel = stat.querySelector("[data-heart-hero-label]");
+        const heroValue = stat.querySelector("[data-heart-hero-value]");
+        const readoutEl = stat.querySelector("[data-heart-scrub-readout]");
+        const setHero = (timeText, labelText, tone, valueText) => {
+          if (heroTime) heroTime.textContent = timeText;
+          if (heroLabel) {
+            heroLabel.textContent = labelText;
+            heroLabel.style.color = tone;
+          }
+          if (heroValue) heroValue.textContent = valueText;
+        };
+        const resetHero = () => setHero(
+          `检测结果 ${clockKey(newest.time)}`,
+          labels[newest.code] || "分类待识别",
+          codeColor(newest.code),
+          fmtNum(newest.value, 0)
+        );
+        if (heartChart === "line") {
+          const dot = svgEl?.querySelector(".heart-line-dot");
+          const rhythmDots = [...(svgEl?.querySelectorAll("[data-heart-rhythm]") || [])];
+          attachSimpleSvgScrub(svgEl, chart.slots, {
+            onPick: slot => {
+              const row = slot.row;
+              setHero(`检测结果 ${clockKey(row.time)}`, labels[row.code] || "分类待识别",
+                codeColor(row.code), fmtNum(row.value, 0));
+              if (dot) {
+                dot.setAttribute("cx", slot.cx.toFixed(1));
+                dot.setAttribute("cy", slot.cy.toFixed(1));
+                dot.setAttribute("fill", codeColor(row.code));
+                dot.setAttribute("opacity", "1");
+              }
+              rhythmDots.forEach(el => {
+                const hit = el.dataset.heartRhythm === String(row.time);
+                el.setAttribute("opacity", hit ? "1" : "0.22");
+                el.setAttribute("r", hit ? "4" : "2.8");
+              });
+            },
+            onReset: () => {
+              resetHero();
+              dot?.setAttribute("opacity", "0");
+              rhythmDots.forEach(el => {
+                el.setAttribute("opacity", "1");
+                el.setAttribute("r", "2.8");
+              });
+            },
+          });
+        } else {
+          const groups = [...(svgEl?.querySelectorAll("[data-slot]") || [])];
+          attachSimpleSvgScrub(svgEl, chart.slots, {
+            onPick: slot => {
+              const bucket = slot.bucket;
+              const avg = bucket.total ? bucket.sum / bucket.total : 0;
+              setHero(`统计区间 ${slot.label}`, `共 ${bucket.total} 次测量`, "var(--text)",
+                avg > 0 ? fmtNum(avg, 0) : "—");
+              groups.forEach((group, index) => {
+                group.classList.toggle("scrub-hit", index === slot.index);
+                group.classList.toggle("scrub-dim", index !== slot.index);
+              });
+              if (readoutEl) {
+                readoutEl.style.visibility = "visible";
+                readoutEl.textContent = source.categories
+                  .map(code => `${source.short[code]} ${bucket.counts[code] || 0} 次`).join(" · ");
+              }
+            },
+            onReset: () => {
+              resetHero();
+              groups.forEach(group => group.classList.remove("scrub-hit", "scrub-dim"));
+              if (readoutEl) {
+                readoutEl.style.visibility = "hidden";
+                readoutEl.textContent = "";
+              }
+            },
+          });
+        }
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          svgEl?.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 200 });
+        }
+      }
+      const periodReports = (data.reports || []).filter(row => row.time >= +bounds.from && row.time < +bounds.to);
+      const allRecords = mode === "automatic" ? selected.slice().reverse() : periodReports.slice();
+      const filtered = filter === "all" ? allRecords : allRecords.filter(row => categoryFor(row, labels) === filter);
+      more.classList.toggle("hidden", filtered.length <= shown);
+      more.innerHTML = "加载更多";
+      history.innerHTML = filtered.slice(0, shown).map((row, index) => {
+        const isAuto = mode === "automatic";
+        const label = isAuto ? (labels[row.code] || row.result || "分类待识别") : (row.result || labels[row.code] || "分类待识别");
+        const tone = isAuto ? codeColor(row.code) : resultColor(label);
+        const detail = isAuto ? details[row.time] : (data.details?.[row.time] || details[row.time]);
+        const actionable = Boolean(detail) && !/^未见/.test(label);
         const tag = actionable ? "button" : "div";
+        const heartRate = Number(row.value ?? row.heart_rate);
         return `<${tag} class="grouped-row" ${actionable ? `type="button" data-detection-index="${index}" aria-haspopup="dialog"` : ""}>
-          <span><strong style="color:${color(row.code)}">${escapeHtml(labels[row.code] || row.result || "分类待识别")}</strong>
-          <small class="seg-time" style="color:var(--text-2)">${escapeHtml(new Date(row.time).toLocaleString("zh-CN", { hour12: false }))}</small></span>
-          <strong class="grouped-val">${Number(row.value ?? row.heart_rate) > 0 ? fmtNum(row.value ?? row.heart_rate, 0) + " 次/分" : "—"}${actionable ? " ›" : ""}</strong>
+          <span><strong style="color:${tone}">${escapeHtml(label)}</strong>
+          <small class="seg-time" style="color:var(--text-2)">${escapeHtml(dateTimeKey(row.time))}</small></span>
+          <strong class="grouped-val">${heartRate > 0 ? fmtNum(heartRate, 0) + " 次/分" : "—"}${actionable ? " ›" : ""}</strong>
         </${tag}>`;
-      }).join("") || '<p class="card-note">暂无检测记录</p>';
+      }).join("") || '<p class="card-note">该日期与筛选条件下暂无检测记录</p>';
       history.querySelectorAll("[data-detection-index]").forEach(button => {
-        const row = records[Number(button.dataset.detectionIndex)];
-        button.onclick = () => showHeartDetection(row, labels[row.code], data.details?.[row.time]);
+        const row = filtered[Number(button.dataset.detectionIndex)];
+        const isAuto = mode === "automatic";
+        const label = isAuto ? (labels[row.code] || row.result || "分类待识别") : (row.result || labels[row.code] || "分类待识别");
+        const detail = isAuto ? details[row.time] : (data.details?.[row.time] || details[row.time]);
+        const note = !isAuto || currentSource === "research"
+          ? "华为创新研究设备筛查结果，仅供参考。"
+          : currentSource === "health"
+            ? "华为运动健康脉搏波心律失常分析结果，仅供参考。"
+            : "本软件算法计算结果，仅供参考，不作为医疗诊断依据。";
+        button.onclick = () => showHeartDetection({ ...row, value: row.value ?? row.heart_rate }, label, detail, note);
       });
     }
+
     body.querySelectorAll("[data-heart-scope]").forEach(button => {
       button.onclick = () => { scope = Number(button.dataset.heartScope); shown = 30; render(); };
     });
+    body.querySelectorAll("[data-heart-chart]").forEach(button => {
+      button.onclick = () => {
+        const next = button.dataset.heartChart === "bar" ? "bar" : "line";
+        if (next === heartChart) return;
+        heartChart = next;
+        try { localStorage.setItem("hwh_heart_chart", heartChart); } catch (_) {}
+        render();
+        const active = body.querySelector(`[data-heart-chart="${heartChart}"]`);
+        if (active) {
+          active.classList.remove("is-flash");
+          void active.offsetWidth;
+          active.classList.add("is-flash");
+          active.addEventListener("animationend", () => active.classList.remove("is-flash"), { once: true });
+        }
+      };
+    });
+    if (filterBtn && filterMenu) {
+      filterBtn.onclick = (event) => {
+        event.stopPropagation();
+        const hidden = filterMenu.classList.toggle("hidden");
+        filterBtn.setAttribute("aria-expanded", String(!hidden));
+      };
+      filterMenu.querySelectorAll("[data-heart-filter]").forEach(button => {
+        button.onclick = () => {
+          filter = button.dataset.heartFilter || "all";
+          closeFilterMenu();
+          shown = 30;
+          render();
+        };
+      });
+    }
+    body.onclick = (event) => {
+      if (!event.target.closest(".heart-filter-wrap")) closeFilterMenu();
+    };
     body.querySelectorAll("[data-heart-mode]").forEach(button => {
       button.onclick = () => { mode = button.dataset.heartMode; shown = 30; render(); };
     });
     dateInput.onchange = () => { shown = 30; render(); };
     more.onclick = () => { shown += 30; render(); };
+    window.__heartDetailRefresh = () => {
+      if (body.dataset.mountedMetric !== "research_heart") return;
+      render();
+    };
     render();
   }
 
@@ -3516,6 +4174,10 @@
       const [title, defaultUnit] = config;
       const unit = key === "measurements" ? RESEARCH_PANELS[data.metric].unit : defaultUnit;
       const section = document.createElement("section");
+      if (data.metric === "research_heart") {
+        section.dataset.heartBlock = key;
+        section.classList.add("heart-block");
+      }
       section.innerHTML = `<div class="section-head"><h2>${title}</h2></div>
         <div class="card grouped-card"><div class="research-history"></div>
           <button type="button" class="grouped-row"><span>查看记录</span><span class="grouped-val">${count} 条 ›</span></button>
@@ -4126,16 +4788,41 @@
       <div class="card grouped-card">${reports || '<p class="card-note">暂无可展示的研究结果</p>'}</div>
       <div class="section-head"><h2>${escapeHtml(panel.trend)}</h2></div>
       <div class="card apple-chart-card">
-        ${latest ? `<div class="scrub-main-row"><strong class="scrub-value" style="color:${panel.color}">${fmtNum(latest.value, 1)}</strong><span class="scrub-unit">${unit}</span></div>
-        <p class="card-note">${escapeHtml(formatDate(latest))}</p>
+        ${latest ? `<div class="scrub-main-row"><strong class="scrub-value" data-research-hero-value style="color:${panel.color}">${fmtNum(latest.value, 1)}</strong><span class="scrub-unit">${unit}</span></div>
+        <p class="card-note" data-research-hero-date>${escapeHtml(formatDate(latest))}</p>
         <svg class="apple-svg-chart" viewBox="0 0 320 105" role="img" aria-label="${escapeHtml(panel.trend)}">
           <path d="M10 15H310 M10 52.5H310 M10 90H310" fill="none" stroke="var(--border)"/>
           <polyline points="${paths}" fill="none" stroke="${panel.color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-          ${plot.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.6" fill="${panel.color}"/>`).join("")}
+          ${plot.map(([x, y], index) => `<circle data-slot="${index}" data-base-op="1" cx="${x}" cy="${y}" r="2.6" fill="${panel.color}"/>`).join("")}
+          ${scrubCursorLine(8, 96)}
         </svg>` : '<p class="card-note">暂无趋势数据</p>'}
       </div>
       ${history ? `<div class="section-head"><h2>历史记录</h2></div><div class="card"><div class="kv-list">${history}</div></div>` : ""}
     `;
+    const trendSvg = body.querySelector('svg[aria-label="' + CSS.escape(panel.trend) + '"]');
+    if (latest && trendSvg && points.length) {
+      const heroValue = body.querySelector("[data-research-hero-value]");
+      const heroDate = body.querySelector("[data-research-hero-date]");
+      const circles = [...trendSvg.querySelectorAll("[data-slot]")];
+      const resetTrend = () => {
+        if (heroValue) heroValue.textContent = fmtNum(latest.value, 1);
+        if (heroDate) heroDate.textContent = formatDate(latest);
+        circles.forEach(el => el.classList.remove("scrub-hit", "scrub-dim"));
+      };
+      attachSimpleSvgScrub(trendSvg, points.map((row, index) => ({
+        index, cx: Number(plot[index][0]), row,
+      })), {
+        onPick: slot => {
+          if (heroValue) heroValue.textContent = fmtNum(slot.row.value, 1);
+          if (heroDate) heroDate.textContent = formatDate(slot.row);
+          circles.forEach((el, index) => {
+            el.classList.toggle("scrub-hit", index === slot.index);
+            el.classList.toggle("scrub-dim", index !== slot.index);
+          });
+        },
+        onReset: resetTrend,
+      });
+    }
   }
 
   function normalizeTemperatureMetric(metric) {
@@ -4405,6 +5092,15 @@
   }
 
   $("detail-back-btn").addEventListener("click", () => requestHealthBack(closeMetricDetail));
+  $("detail-custom-btn")?.addEventListener("click", () => {
+    if (detailState?.metric === "research_heart") {
+      triggerNativeHaptic("tick");
+      openLayoutCustomEditor("heart");
+    } else if (detailState?.metric === "heart_rate") {
+      triggerNativeHaptic("tick");
+      openLayoutCustomEditor("heart_rate");
+    }
+  });
 
   // -----------------------------------------------------------------------
   // Micro SVG Visualizers for Summary Cards
@@ -8090,8 +8786,668 @@
     });
   }
 
+  const HR_ARRHYTHMIA_LABELS = {0: "未见心律异常", 4: "疑似房颤", 8: "疑似早搏"};
+  const HR_ARRHYTHMIA_COLORS = {0: "var(--apple-green)", 4: "var(--apple-red)", 8: "var(--apple-orange)"};
+  const HR_ARRHYTHMIA_CATEGORIES = [0, 8, 4];
+
+  function heartRateArrhythmiaRows(data) {
+    const source = data?.pulse_arrhythmia || {};
+    const rows = (source.detections || [])
+      .filter(row => row && row.time != null && Number.isFinite(Number(row.time)))
+      .map(row => ({ time: Number(row.time), value: row.value, code: row.code }))
+      .sort((a, b) => a.time - b.time);
+    return { rows, details: source.details || {} };
+  }
+
+  const HEART_PPG_RANGE_KEY = "hwh_ppg_range";
+
+  function readHeartPpgRange() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(HEART_PPG_RANGE_KEY) || "null");
+      if (raw && typeof raw.start === "string" && typeof raw.end === "string"
+          && /^\d{4}-\d{2}-\d{2}$/.test(raw.start) && /^\d{4}-\d{2}-\d{2}$/.test(raw.end)) {
+        return { start: raw.start, end: raw.end };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function saveHeartPpgRange(start, end) {
+    try { localStorage.setItem(HEART_PPG_RANGE_KEY, JSON.stringify({ start, end })); } catch (_) {}
+  }
+
+  const HEART_PPG_THRESHOLD_KEY = "hwh_ppg_thresholds";
+
+  function readHeartPpgThresholds() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(HEART_PPG_THRESHOLD_KEY) || "null");
+      if (raw && Number.isFinite(Number(raw.normalMax)) && Number.isFinite(Number(raw.attentionMax))) {
+        const normalMax = Math.max(1, Math.min(98, Math.round(Number(raw.normalMax))));
+        const attentionMax = Math.max(normalMax + 1, Math.min(99, Math.round(Number(raw.attentionMax))));
+        return { normalMax, attentionMax };
+      }
+    } catch (_) {}
+    return { normalMax: 5, attentionMax: 20 };
+  }
+
+  function saveHeartPpgThresholds(thresholds) {
+    try { localStorage.setItem(HEART_PPG_THRESHOLD_KEY, JSON.stringify(thresholds)); } catch (_) {}
+  }
+
+  function heartRateArrhythmiaRange(rows) {
+    const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
+    const latest = rows.at(-1);
+    const earliest = rows[0];
+    const maxKey = dateKey(latest.time);
+    const minKey = dateKey(earliest.time);
+    const saved = detailState?.ppgStart && detailState?.ppgEnd
+      ? { start: detailState.ppgStart, end: detailState.ppgEnd }
+      : readHeartPpgRange();
+    let start;
+    let end;
+    if (saved && saved.start <= saved.end) {
+      start = saved.start;
+      end = saved.end;
+      if (end < minKey || start > maxKey) {
+        start = maxKey;
+        end = maxKey;
+      } else {
+        if (start < minKey) start = minKey;
+        if (end > maxKey) end = maxKey;
+      }
+    } else {
+      // 默认只显示最新有测量的一天，不默认展开一周；用户选择过的范围会持久保存。
+      start = maxKey;
+      end = maxKey;
+    }
+    return { start, end, minKey, maxKey };
+  }
+
+  function heartRateArrhythmiaDevice(data) {
+    const device = data?.pulse_arrhythmia?.device || {};
+    if (device.kind === "band") return "手环";
+    if (device.kind === "watch") return "手表";
+    if (device.label && device.label !== "穿戴设备") return device.label;
+    if (device.name) {
+      const name = String(device.name);
+      if (/band|手环/i.test(name)) return "手环";
+      if (/watch|手表|gt\s*\d|ultimate/i.test(name)) return "手表";
+    }
+    return "穿戴设备";
+  }
+
+  function renderHeartRateArrhythmiaCard(data) {
+    const { rows } = heartRateArrhythmiaRows(data);
+    const deviceLabel = heartRateArrhythmiaDevice(data);
+    const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
+    const timeKey = time => new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const dateTimeKey = time => new Date(time).toLocaleString("zh-CN", { hour12: false });
+    const details = data?.pulse_arrhythmia?.details || {};
+    if (!rows.length) {
+      return `<div class="card" data-heart-rate-block="ppg" id="heart-rate-ppg">
+        <div class="card-header" style="margin-bottom:6px">
+          <div>
+            <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-teal)"></span>脉搏波心律失常分析</h3>
+            <p class="card-note">华为运动健康 · ${escapeHtml(deviceLabel)} PPG 自动测量</p>
+          </div>
+        </div>
+        <p class="card-note">暂无脉搏波心律失常分析记录，同步华为运动健康数据后显示。</p>
+      </div>`;
+    }
+    const range = heartRateArrhythmiaRange(rows);
+    const startDate = new Date(range.start + "T00:00:00");
+    const endDate = new Date(range.end + "T00:00:00");
+    const endExclusive = new Date(endDate);
+    endExclusive.setDate(endExclusive.getDate() + 1);
+    const rangeDays = Math.max(1, Math.round((+endDate - +startDate) / 86400000) + 1);
+    const rangeRows = rows.filter(row => row.time >= +startDate && row.time < +endExclusive);
+    const rangeLabel = range.start === range.end ? range.start : `${range.start} 至 ${range.end}`;
+    const header = `<div class="card-header" style="margin-bottom:6px;align-items:flex-start">
+      <div>
+        <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-teal)"></span>脉搏波心律失常分析</h3>
+        <p class="card-note">华为运动健康 · ${escapeHtml(deviceLabel)} PPG 自动测量</p>
+      </div>
+      <button type="button" class="mini-pill-btn heart-ppg-range-btn" data-ppg-range-btn aria-haspopup="dialog">${escapeHtml(range.start === range.end ? range.start : `${range.start} 至 ${range.end}`)} ⌄</button>
+    </div>`;
+    if (!rangeRows.length) {
+      return `<div class="card" data-heart-rate-block="ppg" id="heart-rate-ppg">
+        ${header}
+        <p class="card-note" style="margin-top:10px">所选时间区间 ${escapeHtml(rangeLabel)} 内暂无测量记录。</p>
+        <p class="card-note" style="margin-top:8px">脉搏波心律失常分析由${escapeHtml(deviceLabel)} PPG 自动测量，结果仅供参考，不作为医疗诊断依据。</p>
+      </div>`;
+    }
+    const latest = rangeRows.at(-1);
+    const latestLabel = HR_ARRHYTHMIA_LABELS[latest.code] || "分类待识别";
+    const latestTone = HR_ARRHYTHMIA_COLORS[latest.code] || "var(--text-2)";
+    const counts = {0: 0, 4: 0, 8: 0};
+    let unknown = 0;
+    for (const row of rangeRows) {
+      if (row.code in counts) counts[row.code] += 1;
+      else unknown += 1;
+    }
+    let bucketCount;
+    let bucketOf;
+    let xLabels = "";
+    if (rangeDays === 1) {
+      bucketCount = 24;
+      bucketOf = row => new Date(row.time).getHours();
+    } else if (rangeDays <= 31) {
+      bucketCount = rangeDays;
+      bucketOf = row => Math.floor((new Date(row.time).setHours(0, 0, 0, 0) - +startDate) / 86400000);
+    } else {
+      bucketCount = Math.ceil(rangeDays / 7);
+      bucketOf = row => Math.floor((new Date(row.time).setHours(0, 0, 0, 0) - +startDate) / 86400000 / 7);
+    }
+    const buckets = Array.from({ length: bucketCount }, () => ({ 0: 0, 4: 0, 8: 0, total: 0 }));
+    for (const row of rangeRows) {
+      const index = bucketOf(row);
+      if (index < 0 || index >= bucketCount) continue;
+      const bucket = buckets[index];
+      bucket.total += 1;
+      if (row.code in bucket) bucket[row.code] += 1;
+    }
+    const maxTotal = Math.max(1, ...buckets.map(bucket => bucket.total));
+    const left = 18, right = 296, top = 12, base = 74, plotHeight = base - top;
+    const step = (right - left) / bucketCount;
+    const barWidth = Math.max(2, Math.min(16, step * 0.58));
+    const bucketLabel = index => {
+      if (rangeDays === 1) return `${String(index).padStart(2, "0")}:00–${String(index + 1).padStart(2, "0")}:00`;
+      if (rangeDays <= 31) {
+        const day = new Date(+startDate + index * 86400000);
+        return dateKey(+day).slice(5);
+      }
+      const fromDay = new Date(+startDate + index * 7 * 86400000);
+      const toDay = new Date(Math.min(+endDate, +fromDay + 6 * 86400000));
+      return `${dateKey(+fromDay).slice(5)}–${dateKey(+toDay).slice(5)}`;
+    };
+    const bars = buckets.map((bucket, index) => {
+      const x = left + step * index + (step - barWidth) / 2;
+      let y = base;
+      const rects = HR_ARRHYTHMIA_CATEGORIES.map(code => {
+        const count = bucket[code] || 0;
+        if (!count) return "";
+        const height = count / maxTotal * plotHeight;
+        y -= height;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}"
+          height="${Math.max(1, height).toFixed(1)}" rx="1.3" fill="${HR_ARRHYTHMIA_COLORS[code]}"/>`;
+      }).join("");
+      return `<g data-slot="${index}" data-base-op="1" data-total="${bucket.total}" data-c0="${bucket[0] || 0}" data-c4="${bucket[4] || 0}" data-c8="${bucket[8] || 0}" data-label="${escapeHtml(bucketLabel(index))}">${rects}</g>`;
+    }).join("");
+    const grid = [maxTotal, maxTotal / 2, 0].map((value, index) => {
+      const y = index === 0 ? top : index === 1 ? top + plotHeight / 2 : base;
+      const text = Number.isInteger(value) ? String(value) : String(Math.round(value));
+      return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="var(--border)"/>
+        <text x="${right + 4}" y="${y + 3}" fill="var(--text-2)" font-size="9">${text}</text>`;
+    }).join("");
+    if (rangeDays === 1) {
+      xLabels = [0, 6, 12, 18, 24].map(hour => {
+        const x = left + (right - left) * hour / 24;
+        return `<text x="${x.toFixed(1)}" y="94" text-anchor="${hour === 0 ? "start" : hour === 24 ? "end" : "middle"}" fill="var(--text-2)" font-size="9">${String(hour).padStart(2, "0")}:00</text>`;
+      }).join("");
+    } else if (rangeDays <= 31) {
+      const picks = [];
+      const maxLabels = 6;
+      for (let i = 0; i < Math.min(rangeDays, maxLabels); i++) {
+        picks.push(Math.round(i * (rangeDays - 1) / Math.max(1, Math.min(rangeDays, maxLabels) - 1)));
+      }
+      xLabels = [...new Set(picks)].map(index => {
+        const day = new Date(+startDate + index * 86400000);
+        const x = left + step * (index + 0.5);
+        return `<text x="${x.toFixed(1)}" y="94" text-anchor="middle" fill="var(--text-2)" font-size="9">${dateKey(+day).slice(5)}</text>`;
+      }).join("");
+    } else {
+      const picks = Math.min(bucketCount, 6);
+      for (let i = 0; i < picks; i++) {
+        const index = Math.round(i * (bucketCount - 1) / Math.max(1, picks - 1));
+        const day = new Date(+startDate + index * 7 * 86400000);
+        const x = left + step * (index + 0.5);
+        xLabels += `<text x="${x.toFixed(1)}" y="94" text-anchor="middle" fill="var(--text-2)" font-size="9">${dateKey(+day).slice(5)}</text>`;
+      }
+    }
+    const legend = HR_ARRHYTHMIA_CATEGORIES.map(code =>
+      `<span class="chart-legend-item"><span class="ring-swatch" style="background:${HR_ARRHYTHMIA_COLORS[code]}"></span>${HR_ARRHYTHMIA_LABELS[code]}</span>`).join("");
+    const breakdown = HR_ARRHYTHMIA_CATEGORIES.map(code => {
+      const count = counts[code] || 0;
+      return `<div class="kv-row"><span class="kv-k" style="color:${HR_ARRHYTHMIA_COLORS[code]}">${HR_ARRHYTHMIA_LABELS[code]}</span>
+        <strong class="kv-v">${count} 次</strong></div>`;
+    }).join("") + (unknown ? `<div class="kv-row"><span class="kv-k">分类待识别</span><strong class="kv-v">${unknown} 次</strong></div>` : "");
+    const abnormalRows = rangeRows.filter(row => row.code !== 0);
+    const listRows = abnormalRows.slice(-5).reverse();
+    const recentRows = listRows.map(row => {
+      const label = HR_ARRHYTHMIA_LABELS[row.code] || "分类待识别";
+      const tone = HR_ARRHYTHMIA_COLORS[row.code] || "var(--text-2)";
+      const actionable = row.code !== 0 && Boolean(details?.[row.time]);
+      const tag = actionable ? "button" : "div";
+      const hr = Number(row.value);
+      return `<${tag} class="grouped-row" ${actionable ? `type="button" data-ppg-time="${row.time}" aria-haspopup="dialog"` : ""}>
+        <span><strong style="color:${tone}">${escapeHtml(label)}</strong>
+        <small class="seg-time" style="color:var(--text-2)">${escapeHtml(dateTimeKey(row.time))}</small></span>
+        <strong class="grouped-val">${hr > 0 ? fmtNum(hr, 0) + " 次/分" : "—"}${actionable ? " ›" : ""}</strong>
+      </${tag}>`;
+    }).join("");
+    const recentAbnormal = abnormalRows.length;
+    const recentTotal = rangeRows.length;
+    const abnormalRatio = recentTotal ? recentAbnormal / recentTotal : 0;
+    const afCount = abnormalRows.filter(row => row.code === 4).length;
+    const thresholds = readHeartPpgThresholds();
+    const normalLimit = thresholds.normalMax / 100;
+    const attentionLimit = thresholds.attentionMax / 100;
+    const ratioText = `${fmtNum(abnormalRatio * 100, 1)}%`;
+    const ratioDetail = `${ratioText}（${recentAbnormal}/${recentTotal}）`;
+    // 异常测量占比分级（可在预警范围设置中自定义）：默认 <5% 偶发、5%–<20% 关注、≥20% 咨询；
+    // 检出疑似房颤任意 1 次即提示咨询医生。
+    let warningLevel = "normal";
+    let warningText = "未见异常";
+    let warningTitle = `所选区间共 ${recentTotal} 次测量，未见异常记录。`;
+    let warningColor = "var(--apple-green)";
+    if (afCount > 0) {
+      warningLevel = "high";
+      warningText = `检出疑似房颤 ${afCount} 次 · 建议咨询医生`;
+      warningTitle = `所选区间共 ${recentTotal} 次测量，检出疑似房颤 ${afCount} 次。建议尽快复测并咨询医生。`;
+      warningColor = "var(--apple-red)";
+    } else if (recentAbnormal > 0) {
+      if (abnormalRatio < normalLimit) {
+        warningLevel = "normal";
+        warningText = `异常占比 ${ratioDetail} · 偶发，常见范围`;
+        warningTitle = `所选区间共 ${recentTotal} 次测量，异常 ${recentAbnormal} 次（${ratioText}）。当前设置 <${thresholds.normalMax}% 为偶发常见范围，建议保持观察。`;
+        warningColor = "var(--apple-green)";
+      } else if (abnormalRatio < attentionLimit) {
+        warningLevel = "attention";
+        warningText = `异常占比 ${ratioDetail} · 建议关注`;
+        warningTitle = `所选区间共 ${recentTotal} 次测量，异常 ${recentAbnormal} 次（${ratioText}）。当前设置 ${thresholds.normalMax}%–${thresholds.attentionMax}% 建议关注，可继续监测并注意休息。`;
+        warningColor = "var(--apple-orange)";
+      } else {
+        warningLevel = "high";
+        warningText = `异常占比 ${ratioDetail} · 建议咨询医生`;
+        warningTitle = `所选区间共 ${recentTotal} 次测量，异常 ${recentAbnormal} 次（${ratioText}）。当前设置 ≥${thresholds.attentionMax}% 建议咨询医生并进一步检查。`;
+        warningColor = "var(--apple-red)";
+      }
+    }
+    const expandByDefault = warningLevel === "high";
+    const abnormalCard = `
+      <div class="heart-abnormal-card" data-ppg-abnormal>
+        <button type="button" class="heart-abnormal-head" data-ppg-toggle aria-expanded="${expandByDefault}" ${abnormalRows.length ? "" : 'disabled aria-disabled="true"'}>
+          <span class="heart-abnormal-title">异常记录</span>
+          <span class="heart-abnormal-note" style="color:${warningColor}" title="${escapeHtml(warningTitle)}">${escapeHtml(warningText)}</span>
+          <svg class="heart-abnormal-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        ${abnormalRows.length ? `<div class="heart-abnormal-list grouped-card ${expandByDefault ? "" : "hidden"}" data-ppg-list>${recentRows}</div>` : ""}
+      </div>`;
+    return `<div class="card" data-heart-rate-block="ppg" id="heart-rate-ppg">
+      ${header}
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin:2px 0 4px">
+        <div>
+          <p class="card-note">最新检测 ${escapeHtml(dateKey(latest.time))} ${escapeHtml(timeKey(latest.time))}</p>
+          <strong style="font-size:20px;color:${latestTone}">${escapeHtml(latestLabel)}</strong>
+        </div>
+        <div style="text-align:right">
+          <p class="card-note">平均心率</p>
+          <strong style="font-size:20px">${Number(latest.value) > 0 ? fmtNum(latest.value, 0) : "—"} <small class="scrub-unit">次/分</small></strong>
+        </div>
+      </div>
+      <p class="card-note" style="margin-top:8px" data-ppg-readout data-ppg-default="${escapeHtml(rangeLabel)} · 共 ${rangeRows.length} 次测量">${escapeHtml(rangeLabel)} · 共 ${rangeRows.length} 次测量</p>
+      <svg class="apple-svg-chart" viewBox="0 0 324 104" role="img" aria-label="脉搏波心律失常分析分类柱状图">
+        ${grid}${bars}${xLabels}${scrubCursorLine(10, 76)}
+      </svg>
+      <div class="chart-legend-row">${legend}</div>
+      <div class="kv-list" style="margin-top:8px">${breakdown}</div>
+      ${abnormalCard}
+      <p class="card-note" style="margin-top:6px">异常占比 = 异常测量次数 ÷ 所选区间总测量次数：&lt;${thresholds.normalMax}% 多为偶发（常见范围），${thresholds.normalMax}%–${thresholds.attentionMax}% 建议关注，≥${thresholds.attentionMax}% 或检出疑似房颤建议咨询医生。长按上方提示文字可调整范围。</p>
+      <p class="card-note" style="margin-top:8px">脉搏波心律失常分析由${escapeHtml(deviceLabel)} PPG 自动测量，结果仅供参考，不作为医疗诊断依据。</p>
+    </div>`;
+  }
+
+  function ppgPresetRange(preset, minKey, maxKey) {
+    const shift = (key, days) => {
+      const d = new Date(key + "T00:00:00");
+      d.setDate(d.getDate() + days);
+      return d.toLocaleDateString("sv-SE");
+    };
+    if (preset === "day") return { start: maxKey, end: maxKey };
+    if (preset === "week") return { start: shift(maxKey, -6), end: maxKey };
+    if (preset === "month") return { start: shift(maxKey, -29), end: maxKey };
+    return { start: minKey, end: maxKey };
+  }
+
+  function replaceHeartPpgCard(data) {
+    const box = $("heart-rate-ppg");
+    if (!box) return;
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = renderHeartRateArrhythmiaCard(data);
+    const next = wrapper.firstElementChild;
+    if (!next) return;
+    box.replaceWith(next);
+    applyLayoutCustom("heart_rate");
+    bindHeartRateArrhythmia(data);
+  }
+
+  function applyHeartPpgRange(start, end, data) {
+    saveHeartPpgRange(start, end);
+    if (detailState) {
+      detailState.ppgStart = start;
+      detailState.ppgEnd = end;
+    }
+    replaceHeartPpgCard(data);
+  }
+
+  function renderPpgThresholdDialog(data) {
+    const content = $("ppg-threshold-content");
+    if (!content) return;
+    let thresholds = readHeartPpgThresholds();
+    content.innerHTML = `
+      <div class="ppg-threshold-preview">
+        <div class="ppg-threshold-bar" aria-hidden="true">
+          <span data-threshold-seg="normal" style="background:var(--apple-green)"></span>
+          <span data-threshold-seg="attention" style="background:var(--apple-orange)"></span>
+          <span data-threshold-seg="high" style="background:var(--apple-red)"></span>
+        </div>
+        <div class="ppg-threshold-scale">
+          <span data-threshold-label="normal"></span>
+          <span data-threshold-label="attention"></span>
+          <span data-threshold-label="high"></span>
+        </div>
+      </div>
+      <div class="ai-settings-section-title">状态与占比区间</div>
+      <div class="layout-card ppg-threshold-card">
+        <div class="layout-row ppg-threshold-row">
+          <div class="layout-row-left">
+            <span class="ring-swatch" style="background:var(--apple-green)"></span>
+            <div>
+              <div class="layout-row-title">偶发，常见范围</div>
+              <div class="row-sub" data-threshold-rule="normal"></div>
+            </div>
+          </div>
+          <div class="ppg-threshold-stepper">
+            <button type="button" data-threshold-step="-1" data-threshold-field="normalMax" aria-label="减小偶发上限">−</button>
+            <label class="ppg-threshold-input-wrap"><input type="number" inputmode="numeric" min="1" max="98" step="1" data-threshold-input="normalMax" aria-label="偶发范围上限"><span>%</span></label>
+            <button type="button" data-threshold-step="1" data-threshold-field="normalMax" aria-label="增加偶发上限">+</button>
+          </div>
+        </div>
+        <div class="layout-row ppg-threshold-row">
+          <div class="layout-row-left">
+            <span class="ring-swatch" style="background:var(--apple-orange)"></span>
+            <div>
+              <div class="layout-row-title">建议关注</div>
+              <div class="row-sub" data-threshold-rule="attention"></div>
+            </div>
+          </div>
+          <div class="ppg-threshold-stepper">
+            <button type="button" data-threshold-step="-1" data-threshold-field="attentionMax" aria-label="减小关注上限">−</button>
+            <label class="ppg-threshold-input-wrap"><input type="number" inputmode="numeric" min="2" max="99" step="1" data-threshold-input="attentionMax" aria-label="关注范围上限"><span>%</span></label>
+            <button type="button" data-threshold-step="1" data-threshold-field="attentionMax" aria-label="增加关注上限">+</button>
+          </div>
+        </div>
+        <div class="layout-row ppg-threshold-row">
+          <div class="layout-row-left">
+            <span class="ring-swatch" style="background:var(--apple-red)"></span>
+            <div>
+              <div class="layout-row-title">建议咨询医生</div>
+              <div class="row-sub" data-threshold-rule="high"></div>
+            </div>
+          </div>
+          <span class="ppg-threshold-fixed">含疑似房颤</span>
+        </div>
+      </div>
+      <div class="ai-settings-note">调整后立即生效并保存在本机。异常占比 = 异常测量次数 ÷ 所选区间总测量次数；检出疑似房颤时始终提示咨询医生。长按异常占比文字可随时再次调整。</div>`;
+    const syncThresholdUi = () => {
+      content.querySelector('[data-threshold-input="normalMax"]').value = thresholds.normalMax;
+      content.querySelector('[data-threshold-input="attentionMax"]').value = thresholds.attentionMax;
+      content.querySelector('[data-threshold-label="normal"]').textContent = `< ${thresholds.normalMax}%`;
+      content.querySelector('[data-threshold-label="attention"]').textContent = `${thresholds.normalMax}% – < ${thresholds.attentionMax}%`;
+      content.querySelector('[data-threshold-label="high"]').textContent = `≥ ${thresholds.attentionMax}%`;
+      content.querySelector('[data-threshold-seg="normal"]').style.width = `${thresholds.normalMax}%`;
+      content.querySelector('[data-threshold-seg="attention"]').style.width = `${thresholds.attentionMax - thresholds.normalMax}%`;
+      content.querySelector('[data-threshold-seg="high"]').style.width = `${100 - thresholds.attentionMax}%`;
+      content.querySelector('[data-threshold-rule="normal"]').textContent = `异常占比 < ${thresholds.normalMax}%`;
+      content.querySelector('[data-threshold-rule="attention"]').textContent = `异常占比 ${thresholds.normalMax}% – < ${thresholds.attentionMax}%`;
+      content.querySelector('[data-threshold-rule="high"]').textContent = `异常占比 ≥ ${thresholds.attentionMax}%`;
+    };
+    const applyThresholds = (field, rawValue) => {
+      const current = readHeartPpgThresholds();
+      let { normalMax, attentionMax } = current;
+      const value = Math.round(Number(rawValue));
+      if (!Number.isFinite(value)) {
+        syncThresholdUi();
+        return;
+      }
+      if (field === "normalMax") {
+        normalMax = Math.max(1, Math.min(98, value));
+        if (normalMax >= attentionMax) attentionMax = Math.min(99, normalMax + 1);
+      } else {
+        attentionMax = Math.max(2, Math.min(99, value));
+        if (attentionMax <= normalMax) normalMax = Math.max(1, attentionMax - 1);
+      }
+      thresholds = { normalMax, attentionMax };
+      saveHeartPpgThresholds(thresholds);
+      replaceHeartPpgCard(data);
+      syncThresholdUi();
+    };
+    content.querySelectorAll("[data-threshold-step]").forEach(button => {
+      button.onclick = () => {
+        const field = button.dataset.thresholdField;
+        const delta = Number(button.dataset.thresholdStep) || 0;
+        applyThresholds(field, thresholds[field] + delta);
+        triggerHapticTick(5);
+      };
+    });
+    content.querySelectorAll("[data-threshold-input]").forEach(input => {
+      input.onchange = () => applyThresholds(input.dataset.thresholdInput, input.value);
+    });
+    syncThresholdUi();
+  }
+
+  function openPpgThresholdDialog(data) {
+    const dialog = $("ppg-threshold-dialog");
+    if (!dialog) return;
+    renderPpgThresholdDialog(data);
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  function renderPpgRangeDialog(data) {
+    const content = $("ppg-range-content");
+    if (!content) return;
+    const { rows } = heartRateArrhythmiaRows(data);
+    if (!rows.length) return;
+    const range = heartRateArrhythmiaRange(rows);
+    const startDate = new Date(range.start + "T00:00:00");
+    const endDate = new Date(range.end + "T00:00:00");
+    const endExclusive = new Date(endDate);
+    endExclusive.setDate(endExclusive.getDate() + 1);
+    const count = rows.filter(row => row.time >= +startDate && row.time < +endExclusive).length;
+    const rangeLabel = range.start === range.end ? range.start : `${range.start} 至 ${range.end}`;
+    const presets = [
+      { id: "day", label: "今天" },
+      { id: "week", label: "近7天" },
+      { id: "month", label: "近30天" },
+      { id: "all", label: "全部" },
+    ];
+    const activeIdx = presets.findIndex(preset => {
+      const p = ppgPresetRange(preset.id, range.minKey, range.maxKey);
+      return p.start === range.start && p.end === range.end;
+    });
+    content.innerHTML = `
+      <div class="ai-settings-section-title">快捷范围</div>
+      <div class="scope-seg has-thumb ppg-preset-seg" role="group" aria-label="快捷时间范围">
+        <div class="seg-thumb" style="--seg-count:4;--seg-idx:${activeIdx < 0 ? 0 : activeIdx};${activeIdx < 0 ? "opacity:0" : ""}" aria-hidden="true"></div>
+        ${presets.map((preset, index) => `<button type="button" class="scope-btn ${index === activeIdx ? "active" : ""}" data-ppg-preset="${preset.id}" aria-pressed="${index === activeIdx}">${preset.label}</button>`).join("")}
+      </div>
+      <div class="ai-settings-section-title">自定义日期</div>
+      <div class="layout-card ppg-date-card">
+        <div class="layout-row">
+          <div class="layout-row-title">开始日期</div>
+          <input class="ppg-range-date" type="date" data-ppg-start value="${escapeHtml(range.start)}" min="${escapeHtml(range.minKey)}" max="${escapeHtml(range.maxKey)}" aria-label="开始日期">
+        </div>
+        <div class="layout-row">
+          <div class="layout-row-title">结束日期</div>
+          <input class="ppg-range-date" type="date" data-ppg-end value="${escapeHtml(range.end)}" min="${escapeHtml(range.minKey)}" max="${escapeHtml(range.maxKey)}" aria-label="结束日期">
+        </div>
+      </div>
+      <div class="ppg-range-summary">
+        <span class="dot-badge" style="background:var(--apple-teal)"></span>
+        <span>${escapeHtml(rangeLabel)}</span>
+        <span class="ppg-range-summary-count">共 ${count} 次测量</span>
+      </div>
+      <div class="ai-settings-note">可选择任意起止日期（精确到天）。单日按 0–24 小时显示柱状图，多日按天显示；数据仅供参考。</div>`;
+    content.querySelectorAll("[data-ppg-preset]").forEach(button => {
+      button.onclick = () => {
+        const preset = ppgPresetRange(button.dataset.ppgPreset, range.minKey, range.maxKey);
+        applyHeartPpgRange(preset.start, preset.end, data);
+        renderPpgRangeDialog(data);
+        triggerHapticTick(6);
+      };
+    });
+    const startInput = content.querySelector("[data-ppg-start]");
+    const endInput = content.querySelector("[data-ppg-end]");
+    const commit = (changedInput) => {
+      let start = startInput.value;
+      let end = endInput.value;
+      if (!start || !end) return;
+      if (start > end) {
+        if (changedInput === endInput) start = end;
+        else end = start;
+      }
+      if (start < range.minKey) start = range.minKey;
+      if (end > range.maxKey) end = range.maxKey;
+      if (start > end) start = end;
+      applyHeartPpgRange(start, end, data);
+      renderPpgRangeDialog(data);
+      triggerHapticTick(6);
+    };
+    startInput.onchange = () => commit(startInput);
+    endInput.onchange = () => commit(endInput);
+  }
+
+  function openPpgRangeDialog(data) {
+    const dialog = $("ppg-range-dialog");
+    if (!dialog) return;
+    renderPpgRangeDialog(data);
+    if (!dialog.open) {
+      dialog.showModal();
+      syncNativeBackState();
+    }
+  }
+
+  function bindHeartRateArrhythmia(data) {
+    const box = $("heart-rate-ppg");
+    if (!box) return;
+    const { rows, details } = heartRateArrhythmiaRows(data);
+    box.querySelectorAll("[data-ppg-toggle]").forEach(button => {
+      button.onclick = () => {
+        const list = box.querySelector("[data-ppg-list]");
+        if (!list) return;
+        const expanded = button.getAttribute("aria-expanded") === "true";
+        button.setAttribute("aria-expanded", String(!expanded));
+        list.classList.toggle("hidden", expanded);
+      };
+    });
+    box.querySelectorAll("[data-ppg-time]").forEach(button => {
+      const row = rows.find(item => String(item.time) === button.dataset.ppgTime);
+      if (!row) return;
+      const label = HR_ARRHYTHMIA_LABELS[row.code] || "分类待识别";
+      button.onclick = () => showHeartDetection(
+        { ...row, value: row.value }, label, details[String(row.time)],
+        "华为运动健康脉搏波心律失常分析结果，仅供参考。"
+      );
+    });
+    const rangeBtn = box.querySelector("[data-ppg-range-btn]");
+    if (rangeBtn) rangeBtn.onclick = () => openPpgRangeDialog(data);
+    const abnormalNote = box.querySelector(".heart-abnormal-note");
+    if (abnormalNote) {
+      let pressTimer = 0;
+      let pressX = 0;
+      let pressY = 0;
+      let longPressFired = false;
+      const cancelPress = () => {
+        if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; }
+      };
+      abnormalNote.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        longPressFired = false;
+        pressX = event.clientX;
+        pressY = event.clientY;
+        cancelPress();
+        pressTimer = setTimeout(() => {
+          pressTimer = 0;
+          longPressFired = true;
+          triggerHapticTick(12);
+          openPpgThresholdDialog(data);
+        }, 550);
+      });
+      abnormalNote.addEventListener("pointermove", (event) => {
+        if (pressTimer && Math.hypot(event.clientX - pressX, event.clientY - pressY) > 8) cancelPress();
+      });
+      ["pointerup", "pointercancel", "pointerleave"].forEach(type => abnormalNote.addEventListener(type, cancelPress));
+      abnormalNote.addEventListener("contextmenu", (event) => event.preventDefault());
+      abnormalNote.addEventListener("click", (event) => {
+        if (!longPressFired) return;
+        event.preventDefault();
+        event.stopPropagation();
+        longPressFired = false;
+      });
+    }
+    const svgEl = box.querySelector("svg.apple-svg-chart");
+    const groups = [...(svgEl?.querySelectorAll("[data-slot]") || [])];
+    if (svgEl && groups.length) {
+      const left = 18, right = 296;
+      const step = (right - left) / groups.length;
+      const readout = box.querySelector("[data-ppg-readout]");
+      const defaultReadout = readout?.dataset.ppgDefault || readout?.textContent || "";
+      attachSimpleSvgScrub(svgEl, groups.map((group, index) => ({
+        index, cx: left + step * (index + 0.5), group,
+      })), {
+        onPick: slot => {
+          const group = slot.group;
+          const total = Number(group.dataset.total) || 0;
+          const c0 = Number(group.dataset.c0) || 0;
+          const c4 = Number(group.dataset.c4) || 0;
+          const c8 = Number(group.dataset.c8) || 0;
+          groups.forEach((el, index) => {
+            el.classList.toggle("scrub-hit", index === slot.index);
+            el.classList.toggle("scrub-dim", index !== slot.index);
+          });
+          if (readout) {
+            readout.textContent = `${group.dataset.label} · 共 ${total} 次 · ${HR_ARRHYTHMIA_LABELS[0]} ${c0} · ${HR_ARRHYTHMIA_LABELS[8]} ${c8} · ${HR_ARRHYTHMIA_LABELS[4]} ${c4}`;
+          }
+        },
+        onReset: () => {
+          groups.forEach(el => el.classList.remove("scrub-hit", "scrub-dim"));
+          if (readout) readout.textContent = defaultReadout;
+        },
+      });
+    }
+  }
+
+  $("ppg-range-done")?.addEventListener("click", () => closeAnimatedDialog($("ppg-range-dialog")));
+  $("ppg-range-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeAnimatedDialog($("ppg-range-dialog"));
+  });
+  $("ppg-range-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("ppg-range-dialog")) closeAnimatedDialog($("ppg-range-dialog"));
+  });
+  $("ppg-range-dialog")?.nextElementSibling?.addEventListener("click", () => closeAnimatedDialog($("ppg-range-dialog")));
+  $("ppg-threshold-done")?.addEventListener("click", () => closeAnimatedDialog($("ppg-threshold-dialog")));
+  $("ppg-threshold-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeAnimatedDialog($("ppg-threshold-dialog"));
+  });
+  $("ppg-threshold-dialog")?.addEventListener("click", (event) => {
+    if (event.target === $("ppg-threshold-dialog")) closeAnimatedDialog($("ppg-threshold-dialog"));
+  });
+  $("ppg-threshold-dialog")?.nextElementSibling?.addEventListener("click", () => closeAnimatedDialog($("ppg-threshold-dialog")));
+
   function renderMetricDetailScreen(data, navDir = "initial") {
     const body = $("metric-detail-body");
+    const customMetric = data?.metric === "research_heart" || data?.metric === "heart_rate";
+    const customBtn = $("detail-custom-btn");
+    if (customBtn) {
+      customBtn.classList.toggle("hidden", !customMetric);
+      if (data?.metric === "heart_rate") customBtn.setAttribute("aria-label", "自定义心率页可选板块");
+      else if (data?.metric === "research_heart") customBtn.setAttribute("aria-label", "自定义心脏健康研究板块");
+    }
     body.classList.toggle("no-anim-replay", navDir === "resize");
     queueContextualMetricPreloads(data, navDir);
     if (data?.metric === "body_composition") {
@@ -8111,6 +9467,11 @@
       else if (data.metric === "research_heart") renderHeartResearchDetail(body, data);
       else renderResearchDetail(body, data);
       appendResearchSections(body, data);
+      if (data.metric === "research_heart") {
+        applyLayoutCustom("heart");
+        decorateHeartBlocks(body);
+        collapseHeartBlocksByDefault(body);
+      }
       return;
     }
     if (data?.metric === "ecg" || data?.metric === "ecg_record") {
@@ -8147,7 +9508,7 @@
     const isSleep = data.metric === "sleep";
     const isHrMetric = data.metric === "heart_rate";
     const recentEcg = data.latest_ecg;
-    const ecgEntry = isHrMetric ? `<div class="card">
+    const ecgEntry = isHrMetric ? `<div class="card" data-heart-rate-block="ecg">
       <button type="button" id="heart-detail-ecg" class="grouped-row ecg-link">
         <span><strong>心电图</strong><small>${recentEcg
           ? escapeHtml(`${recentEcg.classification} · ${recentEcg.date}${recentEcg.avg_hr == null ? "" : ` · ${fmtNum(recentEcg.avg_hr, 0)} 次/分`}`)
@@ -8155,6 +9516,10 @@
         <span class="ecg-row-meta">${ecgPreview(recentEcg?.preview_mv)}<span class="grouped-val">查看记录 ›</span></span>
       </button>
     </div>` : "";
+    const arrhythmiaEntry = isHrMetric ? renderHeartRateArrhythmiaCard(data) : "";
+    const hrOptionalHtml = isHrMetric
+      ? `<div id="detail-heart-rate-optional" class="detail-body">${ecgEntry}${arrhythmiaEntry}</div>`
+      : "";
     const isTrainingIdx = data.metric === "training_index";
     const curScopeIdx = Math.max(0, SCOPE_LABELS.findIndex((s) => s.id === data.scope));
     const curSleepModeIdx = detailState?.sleepMode === "summary" ? 1 : 0;
@@ -8365,7 +9730,7 @@
         </div>
       `;
 
-      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body">${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}</div>`;
+      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body">${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}</div>`;
       body.dataset.mountedMetric = data.metric;
 
       body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((b) => {
@@ -8491,10 +9856,14 @@
       }
       const lowerStack = $("detail-lower-stack");
       if (lowerStack && navDir !== "resize") {
-        lowerStack.innerHTML = `${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}`;
+        lowerStack.innerHTML = `${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}`;
       }
     }
 
+    if (isHrMetric) {
+      applyLayoutCustom("heart_rate");
+      bindHeartRateArrhythmia(data);
+    }
     const ecgLink = $("heart-detail-ecg");
     if (ecgLink) ecgLink.onclick = () => openMetricDetail("ecg", { fromTab: detailState?.fromTab });
     if (navDir !== "resize") {
@@ -8820,6 +10189,54 @@
     };
 
     bindChartScrubGesture(svgEl, pickAtClientX, reset);
+  }
+
+  // Scrubbing for custom detail charts whose SVG uses a fixed 324-wide viewBox.
+  // `slots` are [{ index, cx, ... }] in SVG user units; the vertical cursor line
+  // and readout are driven by the same long-press / drag gesture as heart rate.
+  function attachSimpleSvgScrub(svgEl, slots, { onPick, onReset } = {}) {
+    if (!svgEl || !slots?.length) return;
+    svgEl.style.touchAction = "pan-y";
+    svgEl.addEventListener("contextmenu", event => event.preventDefault());
+    const lineEl = svgEl.querySelector(".scrub-cursor-line");
+    let lastIdx = -1;
+    const reset = () => {
+      lastIdx = -1;
+      if (lineEl) lineEl.setAttribute("opacity", "0");
+      onReset?.();
+    };
+    bindChartScrubGesture(svgEl, (clientX, pointerType) => {
+      const rect = svgEl.getBoundingClientRect();
+      const vbWidth = svgEl.viewBox?.baseVal?.width || 324;
+      const svgX = ((clientX - rect.left) / Math.max(rect.width, 1)) * vbWidth;
+      let best = slots[0];
+      let bestDist = Infinity;
+      for (const slot of slots) {
+        const dist = Math.abs(svgX - slot.cx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = slot;
+        }
+      }
+      if (lastIdx !== best.index) {
+        if (lineEl) {
+          if (lineEl.getAttribute("opacity") !== "1") lineEl.classList.add("no-glide");
+          lineEl.style.transform = `translateX(${Number(best.cx).toFixed(2)}px)`;
+          lineEl.setAttribute("opacity", "1");
+          if (lineEl.classList.contains("no-glide")) {
+            void lineEl.getBoundingClientRect();
+            lineEl.classList.remove("no-glide");
+          }
+        }
+        if (lastIdx !== -1 && pointerType !== "mouse") triggerHapticTick(8);
+        lastIdx = best.index;
+        onPick?.(best, pointerType);
+      }
+    }, reset);
+  }
+
+  function scrubCursorLine(top, bottom, stroke = "var(--text-2)") {
+    return `<g class="scrub-cursor-line" opacity="0"><line x1="0" y1="${top}" x2="0" y2="${bottom}" stroke="${stroke}" stroke-width="1.3" stroke-linecap="round"/></g>`;
   }
 
   function drawSleepScheduleSvg(wrapEl, data, p) {
@@ -9936,7 +11353,7 @@
         const y = (pBot - hPx).toFixed(1);
         const op = v > 0 ? "0.95" : "0.18";
         const staggerMs = idx * 10;
-        return `<rect class="svg-bar-grow" style="--stagger:${staggerMs}ms" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${hPx.toFixed(1)}" rx="${(barW / 2).toFixed(1)}" fill="${v > 0 ? color : p.text3}" opacity="${op}"/>`;
+        return `<rect class="svg-bar-grow" data-slot="${idx}" data-base-op="${op}" style="--stagger:${staggerMs}ms" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${hPx.toFixed(1)}" rx="${(barW / 2).toFixed(1)}" fill="${v > 0 ? color : p.text3}" opacity="${op}"/>`;
       })
       .join("");
 
@@ -9953,8 +11370,46 @@
         <text x="${W - 1}" y="${pTop + 4}" text-anchor="end" font-size="9.5" font-weight="600" fill="${p.text2}">${Math.round(maxV)}${unitSuffix}</text>
         ${bars}
         ${ticks}
+        ${scrubCursorLine(pTop, pBot, p.text2)}
       </svg>
     `;
+  }
+
+  function bindActivityHourlyScrub(body, hours) {
+    const configs = [
+      { getter: h => h.move_kcal, format: v => `${fmtNum(v, 0)} 千卡` },
+      { getter: h => h.ex_min, format: v => `${fmtNum(v, 0)} 分钟` },
+      { getter: h => (h.stand ? 1 : 0), format: v => (v ? "活跃" : "不活跃") },
+    ];
+    const cards = [...body.querySelectorAll(".hourly-mini-card")];
+    cards.forEach((card, index) => {
+      const cfg = configs[index];
+      const svg = card.querySelector("svg.apple-svg-chart");
+      const readout = card.querySelector("[data-hourly-readout]");
+      if (!cfg || !svg || !hours.length) return;
+      const slots = Array.from({ length: 24 }, (_, hour) => ({
+        index: hour, cx: 4 + (hour + 0.5) * (290 / 24), hour,
+      }));
+      const bars = [...svg.querySelectorAll("[data-slot]")];
+      const defaultText = readout?.dataset.default || readout?.textContent || "";
+      attachSimpleSvgScrub(svg, slots, {
+        onPick: slot => {
+          bars.forEach(el => {
+            const hit = Number(el.dataset.slot) === slot.index;
+            el.classList.toggle("scrub-hit", hit);
+            el.classList.toggle("scrub-dim", !hit);
+          });
+          if (readout) {
+            const value = Number(cfg.getter(hours[slot.hour] || {}) || 0);
+            readout.textContent = `${String(slot.hour).padStart(2, "0")}:00–${String(slot.hour + 1).padStart(2, "0")}:00 · ${cfg.format(value)}`;
+          }
+        },
+        onReset: () => {
+          bars.forEach(el => el.classList.remove("scrub-hit", "scrub-dim"));
+          if (readout) readout.textContent = defaultText;
+        },
+      });
+    });
   }
 
   function renderActivityDetailView(body, data, navDir = "initial") {
@@ -10025,14 +11480,17 @@
           <div class="hourly-mini-card">
             <div class="metric-title" style="color:var(--ring-move);margin-bottom:6px;">活动热量 · 逐时</div>
             ${drawMini24hSvg(hours, (h) => h.move_kcal, p.move, "", p)}
+            <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡</p>
           </div>
           <div class="hourly-mini-card">
             <div class="metric-title" style="color:var(--ring-ex);margin-bottom:6px;">中高强度锻炼 · 逐时</div>
             ${drawMini24hSvg(hours, (h) => h.ex_min, p.ex, "m", p)}
+            <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟</p>
           </div>
           <div class="hourly-mini-card">
             <div class="metric-title" style="color:var(--ring-stand);margin-bottom:6px;">活跃小时 · 24h</div>
             ${drawMini24hSvg(hours, (h) => (h.stand ? 1 : 0), p.stand, "", p)}
+            <p class="card-note hourly-mini-readout" data-hourly-readout data-default="活跃 ${hours.filter(h => h.stand).length} 小时">活跃 ${hours.filter(h => h.stand).length} 小时</p>
           </div>
         </div>
       `
@@ -10075,6 +11533,7 @@
 
     body.innerHTML = weekCardHtml + bigRingsHtml + hourlyHtml + woCardHtml;
     body.dataset.mountedMetric = "activity";
+    if (data.hourly_available) bindActivityHourlyScrub(body, hours);
 
     body.querySelectorAll(".week-day-btn:not([disabled])").forEach((b) => {
       b.addEventListener("click", () => {
@@ -10285,6 +11744,25 @@
         { id: "snapshot", title: "单日全景快照", icon: "steps", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)" },
       ],
     },
+    heart: {
+      storage: "hwh_heart_custom",
+      blocks: [
+        { id: "stats", title: "测量统计", icon: "heart_rate", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)" },
+        { id: "records", title: "检测记录", icon: "ecg", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)" },
+        { id: "risk", title: "心脏风险预测", icon: "readiness", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)" },
+        { id: "risk_stats", title: "预测统计", icon: "training_index", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)" },
+        { id: "risk_history", title: "预测历史", icon: "highlights", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)" },
+        { id: "periodic_rr", title: "周期 RR 检测", icon: "ecg", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)" },
+        { id: "cycle_ppg", title: "周期 PPG 筛查", icon: "spo2", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)" },
+      ],
+    },
+    heart_rate: {
+      storage: "hwh_heart_rate_custom",
+      blocks: [
+        { id: "ecg", title: "心电图", icon: "ecg", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)" },
+        { id: "ppg", title: "脉搏波心律失常分析", icon: "heart_rate", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)" },
+      ],
+    },
   };
   const LAYOUT_CUSTOM_RESEARCH = [
     { id: "research_heart", title: "心脏健康研究", color: "var(--apple-red)", icon: "heart_rate" },
@@ -10327,7 +11805,7 @@
 
   function readLayoutCustom(tab) {
     const def = LAYOUT_CUSTOM_DEFAULTS[tab];
-    const fallback = { enabled: false, hidden: [], order: defaultLayoutOrder(tab) };
+    const fallback = { enabled: tab === "heart_rate", hidden: [], order: defaultLayoutOrder(tab) };
     try {
       const raw = JSON.parse(localStorage.getItem(def.storage) || "null");
       if (!raw || typeof raw !== "object") return fallback;
@@ -10343,7 +11821,12 @@
     }
   }
 
-  const layoutCustomState = { summary: readLayoutCustom("summary"), browse: readLayoutCustom("browse") };
+  const layoutCustomState = {
+    summary: readLayoutCustom("summary"),
+    browse: readLayoutCustom("browse"),
+    heart: readLayoutCustom("heart"),
+    heart_rate: readLayoutCustom("heart_rate"),
+  };
 
   function saveLayoutCustom(tab) {
     const state = layoutCustomState[tab];
@@ -10360,7 +11843,56 @@
     return getBrowseMetricItems(overviewCache).filter((item) => item.metric !== "body_composition");
   }
 
+  function applyHeartLayoutCustom() {
+    const body = $("metric-detail-body");
+    if (!body || body.dataset.mountedMetric !== "research_heart") return;
+    const state = layoutCustomState.heart;
+    const on = state.enabled;
+    const hidden = new Set(on ? state.hidden : []);
+    const blocks = new Map();
+    body.querySelectorAll(":scope > [data-heart-block]").forEach(el => blocks.set(el.dataset.heartBlock, el));
+    if (!blocks.size) return;
+    const order = on ? state.order : defaultLayoutOrder("heart");
+    let anchor = null;
+    for (const id of order) {
+      const el = blocks.get(id);
+      if (!el) continue;
+      if (anchor) anchor.after(el); else body.prepend(el);
+      anchor = el;
+    }
+    for (const [id, el] of blocks) el.classList.toggle("hidden", hidden.has(id));
+  }
+
+  function applyHeartRateLayoutCustom() {
+    const body = $("metric-detail-body");
+    const wrap = $("detail-heart-rate-optional");
+    if (!body || body.dataset.mountedMetric !== "heart_rate" || !wrap) return;
+    const state = layoutCustomState.heart_rate;
+    const on = state.enabled;
+    const hidden = new Set(on ? state.hidden : []);
+    const blocks = new Map();
+    wrap.querySelectorAll(":scope > [data-heart-rate-block]").forEach(el => blocks.set(el.dataset.heartRateBlock, el));
+    if (!blocks.size) return;
+    const order = on ? state.order : defaultLayoutOrder("heart_rate");
+    let anchor = null;
+    for (const id of order) {
+      const el = blocks.get(id);
+      if (!el) continue;
+      if (anchor) anchor.after(el); else wrap.prepend(el);
+      anchor = el;
+    }
+    for (const [id, el] of blocks) el.classList.toggle("hidden", hidden.has(id));
+  }
+
   function applyLayoutCustom(tab) {
+    if (tab === "heart") {
+      applyHeartLayoutCustom();
+      return;
+    }
+    if (tab === "heart_rate") {
+      applyHeartRateLayoutCustom();
+      return;
+    }
     const container = $(tab === "summary" ? "tab-summary" : "tab-browse");
     if (!container) return;
     const state = layoutCustomState[tab];
@@ -10425,6 +11957,211 @@
   const layoutCustomDialog = $("layout-custom-dialog");
   let layoutCustomTab = "summary";
 
+  function bindLayoutBlockDrag(box) {
+    const list = box.querySelector(".layout-block-list");
+    if (!list) return;
+    const rows = () => [...list.querySelectorAll(":scope > [data-layout-block]")];
+    let drag = null;
+
+    const clearTimer = () => {
+      if (drag?.timer) {
+        clearTimeout(drag.timer);
+        drag.timer = null;
+      }
+    };
+    const stopScroll = () => {
+      if (drag?.scrollTimer) {
+        clearInterval(drag.scrollTimer);
+        drag.scrollTimer = null;
+      }
+    };
+    const positionDragged = clientY => {
+      if (!drag?.active) return;
+      drag.lastY = clientY;
+      const row = drag.row;
+      const targetTop = clientY - drag.grabOffset;
+      row.style.transform = "none";
+      const baseTop = row.getBoundingClientRect().top;
+      const delta = targetTop - baseTop;
+      row.style.transform = `translate3d(0, ${delta.toFixed(1)}px, 0) scale(1.015)`;
+    };
+    const animateSiblings = (items, previousTops) => {
+      for (const item of items) {
+        if (item === drag?.row) continue;
+        const oldTop = previousTops.get(item);
+        if (oldTop == null) continue;
+        const newTop = item.getBoundingClientRect().top;
+        const delta = oldTop - newTop;
+        if (Math.abs(delta) < 0.5) continue;
+        if (item._layoutShift) item._layoutShift.cancel();
+        item._layoutShift = item.animate(
+          [{ transform: `translateY(${delta.toFixed(1)}px)` }, { transform: "translateY(0)" }],
+          { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      }
+    };
+    const activate = row => {
+      if (!drag || drag.row !== row) return;
+      drag.active = true;
+      drag.startOrder = rows().map(item => item.dataset.layoutBlock);
+      const rect = row.getBoundingClientRect();
+      drag.grabOffset = drag.startY - rect.top;
+      row.classList.remove("is-pressing");
+      row.classList.add("is-dragging");
+      list.classList.add("is-sorting");
+      triggerNativeHaptic("tick");
+      positionDragged(drag.lastY);
+      drag.scrollTimer = setInterval(() => {
+        if (!drag?.active) return;
+        const rectBox = box.getBoundingClientRect();
+        const margin = 56;
+        let delta = 0;
+        if (drag.lastY < rectBox.top + margin) delta = -10;
+        else if (drag.lastY > rectBox.bottom - margin) delta = 10;
+        if (!delta) return;
+        const previousScroll = box.scrollTop;
+        box.scrollTop += delta;
+        if (box.scrollTop !== previousScroll) positionDragged(drag.lastY);
+      }, 40);
+    };
+    const moveRow = clientY => {
+      if (!drag?.active) return;
+      drag.lastY = clientY;
+      const items = rows();
+      for (const item of items) {
+        if (item === drag.row) continue;
+        if (item._layoutShift) {
+          item._layoutShift.cancel();
+          item._layoutShift = null;
+        }
+      }
+      const previousTops = new Map(items.map(item => [item, item.getBoundingClientRect().top]));
+      const siblings = items.filter(item => item !== drag.row);
+      let before = null;
+      for (const item of siblings) {
+        const rect = item.getBoundingClientRect();
+        if (clientY < rect.top + rect.height / 2) {
+          before = item;
+          break;
+        }
+      }
+      let changed = false;
+      if (before) {
+        if (drag.row.nextElementSibling !== before) {
+          list.insertBefore(drag.row, before);
+          changed = true;
+        }
+      } else if (list.lastElementChild !== drag.row) {
+        list.appendChild(drag.row);
+        changed = true;
+      }
+      if (changed) animateSiblings(items, previousTops);
+      positionDragged(clientY);
+    };
+    const finish = commit => {
+      if (!drag) return;
+      const current = drag;
+      clearTimer();
+      stopScroll();
+      current.row.classList.remove("is-pressing");
+      list.classList.remove("is-sorting");
+      if (current.active) {
+        const row = current.row;
+        const releaseTransform = row.style.transform || "translate3d(0, 0, 0) scale(1.015)";
+        row.style.transform = "";
+        row.classList.remove("is-dragging");
+        if (row.animate) {
+          row.animate(
+            [{ transform: releaseTransform }, { transform: "translate3d(0, 0, 0) scale(1)" }],
+            { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+          );
+        }
+        if (commit) {
+          const state = layoutCustomState[layoutCustomTab];
+          state.order = rows().map(item => item.dataset.layoutBlock);
+          saveLayoutCustom(layoutCustomTab);
+          applyLayoutCustom(layoutCustomTab);
+          syncLayoutCustomHeader(currentTab);
+        } else if (current.startOrder) {
+          const map = new Map(rows().map(item => [item.dataset.layoutBlock, item]));
+          for (const id of current.startOrder) {
+            const item = map.get(id);
+            if (item) list.appendChild(item);
+          }
+        }
+      } else {
+        current.row.classList.remove("is-dragging");
+      }
+      drag = null;
+    };
+
+    for (const row of rows()) {
+      row.addEventListener("contextmenu", event => event.preventDefault());
+      row.addEventListener("touchstart", event => {
+        if (event.touches.length !== 1) return;
+        if (event.target.closest(".ios-switch-btn")) return;
+        const touch = event.touches[0];
+        if (drag) finish(false);
+        drag = {
+          row, active: false, touch: true, timer: null,
+          startX: touch.clientX, startY: touch.clientY, lastY: touch.clientY, grabOffset: 0,
+        };
+        row.classList.add("is-pressing");
+        drag.timer = setTimeout(() => {
+          if (drag && drag.row === row && !drag.active) activate(row);
+        }, 340);
+      }, { passive: true });
+      row.addEventListener("touchmove", event => {
+        if (!drag || drag.row !== row || !drag.touch) return;
+        const touch = event.touches[0];
+        drag.lastY = touch.clientY;
+        if (!drag.active) {
+          if (Math.hypot(touch.clientX - drag.startX, touch.clientY - drag.startY) > 8) {
+            clearTimer();
+            row.classList.remove("is-pressing");
+            drag = null;
+          }
+          return;
+        }
+        event.preventDefault();
+        moveRow(touch.clientY);
+      }, { passive: false });
+      row.addEventListener("touchend", event => {
+        if (!drag || drag.row !== row || !drag.touch) return;
+        if (drag.active) event.preventDefault();
+        finish(true);
+      }, { passive: false });
+      row.addEventListener("touchcancel", () => {
+        if (drag && drag.row === row && drag.touch) finish(false);
+      }, { passive: true });
+      row.addEventListener("mousedown", event => {
+        if (event.button !== 0 || event.target.closest(".ios-switch-btn")) return;
+        event.preventDefault();
+        if (drag) finish(false);
+        drag = {
+          row, active: false, touch: false, timer: null,
+          startX: event.clientX, startY: event.clientY, lastY: event.clientY, grabOffset: 0,
+        };
+        const onMove = moveEvent => {
+          if (!drag || drag.row !== row) return;
+          if (!drag.active) {
+            if (Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY) < 4) return;
+            activate(row);
+          }
+          moveEvent.preventDefault();
+          moveRow(moveEvent.clientY);
+        };
+        const onUp = () => {
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+          if (drag && drag.row === row) finish(true);
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+    }
+  }
+
   function renderLayoutCustomEditor() {
     const box = $("layout-custom-content");
     if (!box) return;
@@ -10433,16 +12170,20 @@
     const state = layoutCustomState[tab];
     const hidden = new Set(state.hidden);
     const title = $("layout-custom-title");
-    if (title) title.textContent = tab === "summary" ? "自定义摘要页" : "自定义浏览页";
-    const blockRow = (block, index) => `
-      <div class="layout-row" data-layout-block="${block.id}">
+    if (title) {
+      title.textContent = tab === "summary" ? "自定义摘要页"
+        : tab === "browse" ? "自定义浏览页"
+        : tab === "heart_rate" ? "自定义心率"
+        : "自定义心脏健康研究";
+    }
+    const blockRow = block => `
+      <div class="layout-row layout-block-row" data-layout-block="${block.id}" aria-label="长按拖动调整${escapeHtml(block.title)}顺序">
         <div class="layout-row-left">
           <div class="cat-icon-box" style="background:${block.bg};color:${block.color}">${layoutBlockIcon(block.icon)}</div>
           <div class="layout-row-title">${escapeHtml(block.title)}</div>
         </div>
         <div class="layout-row-actions">
-          <button type="button" class="text-link-btn" data-layout-move="up" data-block="${block.id}" ${index === 0 ? "disabled" : ""} aria-label="上移${escapeHtml(block.title)}">上移</button>
-          <button type="button" class="text-link-btn" data-layout-move="down" data-block="${block.id}" ${index === state.order.length - 1 ? "disabled" : ""} aria-label="下移${escapeHtml(block.title)}">下移</button>
+          <span class="layout-drag-handle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 7h8M8 12h8M8 17h8"/></svg></span>
           <button type="button" class="ios-switch-btn" role="switch" aria-checked="${hidden.has(block.id) ? "false" : "true"}" aria-label="显示${escapeHtml(block.title)}" data-layout-toggle="${block.id}"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
         </div>
       </div>`;
@@ -10455,6 +12196,29 @@
         <button type="button" class="ios-switch-btn" role="switch" aria-checked="${hidden.has(id) ? "false" : "true"}" aria-label="显示${escapeHtml(name)}" data-layout-toggle="${id}"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
       </div>`;
     let itemsHtml = "";
+    if (tab === "heart") {
+      const currentSource = readHeartSource();
+      const sourceOptions = [
+        { id: "research", title: "华为健康研究", desc: "华为健康研究 App 的周期自动筛查数据" },
+        { id: "health", title: "华为运动健康", desc: "华为运动健康 App 的脉搏波心律失常分析数据" },
+        { id: "local", title: "本软件算法", desc: "按 RR 间期与静息心率医学参考独立计算" },
+      ];
+      itemsHtml = `
+        <div class="ai-settings-section-title">数据显示来源</div>
+        <div class="layout-card">
+          ${sourceOptions.map(option => `
+            <div class="layout-row heart-source-option" data-heart-source-option="${option.id}" role="button" tabindex="0" aria-pressed="${currentSource === option.id}">
+              <div class="layout-row-left">
+                <div class="cat-icon-box" style="background:rgba(0,122,255,0.14);color:var(--apple-blue)">${appleCategoryIconSvg("heart_rate")}</div>
+                <div>
+                  <div class="layout-row-title">${escapeHtml(option.title)}</div>
+                  <div class="row-sub">${escapeHtml(option.desc)}</div>
+                </div>
+              </div>
+              <span style="color:var(--apple-blue);font-weight:700;font-size:16px">${currentSource === option.id ? "✓" : ""}</span>
+            </div>`).join("")}
+        </div>`;
+    }
     if (tab === "browse") {
       const categories = layoutCustomCategoryItems();
       itemsHtml = `
@@ -10477,24 +12241,26 @@
           <button type="button" class="ios-switch-btn" role="switch" aria-checked="${state.enabled ? "true" : "false"}" aria-label="启用自定义" data-layout-enabled><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
         </div>
       </div>
+      ${tab === "heart" ? itemsHtml : ""}
       <div class="ai-settings-section-title">板块顺序与显示</div>
-      <div class="layout-card">
-        ${state.order.map((id, index) => {
+      <div class="layout-card layout-block-list">
+        ${state.order.map((id) => {
           const block = def.blocks.find((b) => b.id === id);
-          return block ? blockRow(block, index) : "";
+          return block ? blockRow(block) : "";
         }).join("")}
       </div>
-      ${itemsHtml}
+      ${tab === "browse" ? itemsHtml : ""}
       <div class="ai-settings-actions">
         <button type="button" class="text-link-btn" data-layout-reset>恢复默认顺序</button>
       </div>
-      <div class="ai-settings-note">上移 / 下移调整板块位置，右侧开关控制是否显示。设置只保存在本机。</div>
+      <div class="ai-settings-note">长按板块并上下拖动调整顺序，右侧开关控制是否显示。设置只保存在本机。</div>
     `;
+    bindLayoutBlockDrag(box);
   }
 
   function openLayoutCustomEditor(tab) {
     if (!layoutCustomDialog) return;
-    layoutCustomTab = tab === "browse" ? "browse" : "summary";
+    layoutCustomTab = (tab === "browse" || tab === "heart" || tab === "heart_rate") ? tab : "summary";
     renderLayoutCustomEditor();
     if (!layoutCustomDialog.open) {
       layoutCustomDialog.showModal();
@@ -10549,22 +12315,19 @@
       renderLayoutCustomEditor();
       if (box) box.scrollTop = scrollTop;
     };
+    const sourceOption = target.closest("[data-heart-source-option]");
+    if (sourceOption) {
+      writeHeartSource(sourceOption.dataset.heartSourceOption);
+      window.__heartDetailRefresh?.();
+      triggerNativeHaptic("tick");
+      renderLayoutCustomEditor();
+      if (box) box.scrollTop = scrollTop;
+      return;
+    }
     if (target.closest("[data-layout-enabled]")) {
       state.enabled = !state.enabled;
       triggerNativeHaptic("tick");
       refresh();
-      return;
-    }
-    const moveBtn = target.closest("[data-layout-move]");
-    if (moveBtn && !moveBtn.disabled) {
-      const id = moveBtn.dataset.block;
-      const index = state.order.indexOf(id);
-      const swap = index + (moveBtn.dataset.layoutMove === "up" ? -1 : 1);
-      if (index >= 0 && swap >= 0 && swap < state.order.length) {
-        [state.order[index], state.order[swap]] = [state.order[swap], state.order[index]];
-        triggerNativeHaptic("tick");
-        refresh();
-      }
       return;
     }
     const toggle = target.closest("[data-layout-toggle]");

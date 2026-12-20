@@ -32,6 +32,146 @@ def _object(text):
         return {}
 
 
+def _list(text):
+    try:
+        value = json.loads(text or "[]")
+        return value if isinstance(value, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def pulse_arrhythmia_data(database):
+    """Huawei Health 脉搏波心律失常分析 records and beat details from the panel DB."""
+    detections = []
+    details = {}
+    path = Path(database)
+    if not path.is_file():
+        return detections, details
+    try:
+        with closing(_open(path)) as db:
+            if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pulse_arrhythmia'"
+            ).fetchone():
+                return detections, details
+            for ts, code, hr, detail_raw in db.execute(
+                    "SELECT start_ms, code, hr, detail_json FROM pulse_arrhythmia ORDER BY start_ms"):
+                detections.append({"time": ts, "value": hr, "code": code})
+                detail = _object(detail_raw)
+                if detail:
+                    details[str(ts)] = detail
+    except sqlite3.DatabaseError as exc:
+        logging.warning("Pulse arrhythmia unavailable: %s", exc)
+    return detections, details
+
+
+def pulse_arrhythmia_device(database):
+    """Wearable device type used for Huawei Health PPG arrhythmia measurements."""
+    names = []
+    path = Path(database)
+    if path.is_file():
+        try:
+            with closing(_open(path)) as db:
+                if db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
+                ).fetchone():
+                    names = [row[0] for row in db.execute(
+                        "SELECT device_name FROM devices WHERE device_name IS NOT NULL ORDER BY id"
+                    ) if isinstance(row[0], str) and row[0].strip()]
+        except sqlite3.DatabaseError as exc:
+            logging.warning("Pulse arrhythmia device unavailable: %s", exc)
+    for name in reversed(names):
+        low = name.lower()
+        if "band" in low or "手环" in name:
+            return {"name": name, "kind": "band", "label": "手环"}
+        if ("watch" in low or "手表" in name or "gt " in low or "gt2" in low or "gt3" in low
+                or "gt4" in low or "gt5" in low or "gt6" in low or "ultimate" in low):
+            return {"name": name, "kind": "watch", "label": "手表"}
+    for name in reversed(names):
+        low = name.lower()
+        if "huawei" in low or "honor" in low or "华为" in name or "荣耀" in name:
+            return {"name": name, "kind": "wearable", "label": "穿戴设备"}
+    return {"name": "", "kind": "wearable", "label": "穿戴设备"}
+
+
+# CYCLE_CHECK_RRBEAN.TYPE_ARR values mapped to the panel's beat classes
+# (3 irregular, 6 interference, 8 premature beat).
+BEAT_CLASSES = {1: 6, 2: 3, 3: 8}
+
+
+def _ppg_amplitudes(intervals, raw):
+    samples = []
+    origin = None
+    for packet in _list(raw)[:300]:
+        if not isinstance(packet, dict):
+            continue
+        tick = packet.get("sysTick", 0)
+        if type(tick) is not int or tick <= 0:
+            continue
+        if origin is None:
+            origin = tick
+        for index, value in enumerate(packet.get("dataArray", [])[:5]):
+            if type(value) is int and value > 0:
+                samples.append((tick - origin + index * 40, value))
+    boundary = 0
+    amplitudes = []
+    for interval in intervals:
+        if type(interval) not in (int, float) or interval <= 0:
+            amplitudes.append(None)
+            continue
+        end = boundary + interval
+        values = [value for time, value in samples if boundary <= time < end]
+        amplitudes.append(max(values) - min(values) if len(values) >= 3 else None)
+        boundary = end
+    return amplitudes if any(value is not None for value in amplitudes) else []
+
+
+def _heart_details(source, heart):
+    """Build beat-level details from the current Huawei heart study tables."""
+    plugin, main = source / HEART, source / MAIN
+    if not plugin.is_file():
+        return
+    details = heart.setdefault("details", {})
+    if not isinstance(details, dict):
+        details = heart["details"] = {}
+    try:
+        with closing(_open(plugin)) as db:
+            for ts, intervals_raw, classes_raw, count in db.execute("""
+                SELECT TIME_STAMP, RRI_DATA_IDX, TYPE_ARR, ARRAY_HR_LEN
+                FROM CYCLE_CHECK_RRBEAN
+                WHERE TIME_STAMP > 0 AND RRI_TYPE_RST IN (1, 4, 8)
+            """):
+                key = str(ts)
+                if details.get(key, {}).get("intervals"):
+                    continue
+                raw_intervals = [value for value in _list(intervals_raw)
+                                 if type(value) in (int, float) and value > 0]
+                limit = max(0, min(int(count or 0) or len(raw_intervals), 512))
+                intervals = raw_intervals[:limit] if limit else raw_intervals[:512]
+                classes = [BEAT_CLASSES.get(value, 0) for value in _list(classes_raw)][:len(intervals)]
+                detail = {"intervals": intervals, "classes": classes}
+                if intervals:
+                    detail["min"] = round(60000 / max(intervals))
+                    detail["max"] = round(60000 / min(intervals))
+                details[key] = detail
+    except sqlite3.DatabaseError as exc:
+        logging.warning("Heart details unavailable: %s", exc)
+        return
+    if not main.is_file() or not details:
+        return
+    try:
+        with closing(_open(main)) as db:
+            for table in ("t_huawei_research_heart_premature_beat", "t_huawei_research_heart_atrial_ppg"):
+                for ts, raw in db.execute(f"SELECT measure_time, ppg_basic_point_clones FROM {table}"):
+                    detail = details.get(str(ts))
+                    if not detail or detail.get("amplitudes") or not detail.get("intervals"):
+                        continue
+                    amplitudes = _ppg_amplitudes(detail["intervals"], raw)
+                    if amplitudes:
+                        detail["amplitudes"] = amplitudes
+    except sqlite3.DatabaseError as exc:
+        logging.warning("Heart waveform unavailable: %s", exc)
+
+
 def _base_snapshot(source, name):
     result = {project: {} for project in METRICS}
     if name == MAIN:
@@ -147,6 +287,7 @@ def convert_snapshot(source, location="local", respiratory_state=None):
             augment(source, result, _open, name)
         except sqlite3.DatabaseError as exc:
             logging.warning("Research projection unavailable for %s: %s", name, exc)
+    _heart_details(source, result["research_heart"])
     from respiratory_research import KEY, extract
     bundles, states = extract(source, location)
     if bundles:
@@ -247,6 +388,37 @@ def get_research(database, metric, section=None, offset=0):
     if metric == "research_heart":
         from ecg import list_records
         from research_archive import merge_records
+        # Current Huawei heart study versions record periodic measurements in
+        # CYCLE_CHECK_RRBEAN; older snapshots only have t_huawei_research_heart_rri_draw.
+        if data.get("periodic_rr"):
+            data["detections"] = [
+                {"time": row["time"], "value": row.get("value"), "code": row.get("code")}
+                for row in data["periodic_rr"] if row.get("time")
+            ]
+        health_detections = []
+        health_details = {}
+        local_detections = []
+        local_details = {}
+        if Path(database).is_file():
+            with closing(_open(Path(database))) as db:
+                for table, detections, details in (
+                    ("pulse_arrhythmia", health_detections, health_details),
+                    ("pulse_arrhythmia_local", local_detections, local_details),
+                ):
+                    if not db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone():
+                        continue
+                    for ts, code, hr, detail_raw in db.execute(
+                            f"SELECT start_ms, code, hr, detail_json FROM {table} ORDER BY start_ms"):
+                        detections.append({"time": ts, "value": hr, "code": code})
+                        detail = _object(detail_raw)
+                        if detail:
+                            details[str(ts)] = detail
+        data["health_detections"] = health_detections
+        data["health_details"] = health_details
+        data["local_detections"] = local_detections
+        data["local_details"] = local_details
         local_ecg = [{"id": row["start_ms"], "time": row["start_ms"], "value": row["avg_hr"]}
                      for row in list_records(database)["records"]]
         data = merge_records(data, {"ecg": local_ecg})
@@ -267,6 +439,14 @@ def get_research(database, metric, section=None, offset=0):
         return {"records": ordered[offset:offset + 30], "total": len(ordered)}
     for key, value in list(data.items()):
         if isinstance(value, list) and key not in ("samples", "detections", "reports"):
+            if metric == "research_heart":
+                if key == "periodic_rr":
+                    data.setdefault("sections", {})[key] = len(value)
+                    del data[key]
+                    continue
+                if key in ("predictions", "prediction_statistics", "prediction_history",
+                           "health_detections", "local_detections"):
+                    continue
             data.setdefault("sections", {})[key] = len(value)
             del data[key]
     return {"metric": metric, **data}

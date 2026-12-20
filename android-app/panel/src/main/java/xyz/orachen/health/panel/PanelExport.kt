@@ -7,6 +7,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -14,6 +16,34 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+
+internal data class ResearchIssue(val name: String, val label: String, val reason: String) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("name", name)
+        .put("label", label)
+        .put("reason", reason)
+
+    companion object {
+        fun fromJson(value: JSONObject): ResearchIssue = ResearchIssue(
+            value.optString("name"),
+            value.optString("label"),
+            value.optString("reason"),
+        )
+
+        fun listToJson(issues: List<ResearchIssue>): JSONArray =
+            JSONArray().also { array -> issues.forEach { array.put(it.toJson()) } }
+
+        fun listFromJson(raw: String?): List<ResearchIssue> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                (0 until array.length()).mapNotNull { index ->
+                    array.optJSONObject(index)?.let(::fromJson)?.takeIf { it.name.isNotBlank() || it.label.isNotBlank() }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+}
 
 internal fun copySensitive(context: Context, label: String, text: String) {
     val clip = ClipData.newPlainText(label, text)
@@ -162,7 +192,22 @@ internal enum class PanelExport(val label: String, val prefix: String, val exten
             }
         }
 
-        internal data class ResearchRefresh(val changed: Boolean, val missing: Int)
+        internal data class ResearchRefresh(
+            val changed: Boolean,
+            val missing: Int,
+            val issues: List<ResearchIssue> = emptyList(),
+        )
+
+        private fun researchSourceLabel(name: String): String = when (name) {
+            "db_huawei_research.db" -> "华为创新研究主库"
+            "Plugin_heartstudy_heart.db" -> "心脏健康研究"
+            "Plugin_respHealth_resp_health_plugin.db" -> "呼吸健康研究"
+            "Plugin_apneastudy_apneastudy.db" -> "睡眠呼吸暂停研究"
+            "Plugin_vascularhealth_vascular_study.db" -> "血管健康研究"
+            "Plugin_plateau_plateauspo2_health_study.db" -> "高原血氧研究"
+            "blood_pressure.db" -> "血压相关研究"
+            else -> name
+        }
 
         internal fun refreshResearchSummary(context: Context): ResearchRefresh {
             val apk = try {
@@ -181,12 +226,16 @@ internal enum class PanelExport(val label: String, val prefix: String, val exten
             )
             val available = try {
                 researchDatabaseNames().toSet()
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 val summary = File(context.noBackupFilesDir, "research-summary.json")
                 val changed = panelPython(context).callAttr(
                     "update_research_summary", "", summary.path, "failed", "failed",
                 ).toJava(Boolean::class.javaObjectType)
-                return ResearchRefresh(changed, 1)
+                return ResearchRefresh(changed, 1, listOf(ResearchIssue(
+                    "",
+                    "华为创新研究数据库目录",
+                    error.message?.trim()?.take(160) ?: "无法读取华为创新研究数据库目录",
+                )))
             }
             val sources = supported.filter(available::contains)
             val directory = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "research-import-").toFile()
@@ -195,13 +244,19 @@ internal enum class PanelExport(val label: String, val prefix: String, val exten
                 val apkRange = python.callAttr("research_cipher_apk_range", apk).toString()
                 val session = ResearchSession()
                 var missing = 0
+                val issues = mutableListOf<ResearchIssue>()
                 for (name in sources) {
                     val output = File(directory, name)
                     try {
                         writeResearchDatabase(context, name, apkRange, output, session) {}
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
                         output.delete()
                         missing++
+                        issues += ResearchIssue(
+                            name,
+                            researchSourceLabel(name),
+                            error.message?.trim()?.take(160)?.ifEmpty { null } ?: "读取失败",
+                        )
                     }
                 }
                 fun state(name: String) = when {
@@ -214,7 +269,7 @@ internal enum class PanelExport(val label: String, val prefix: String, val exten
                     "update_research_summary", directory.path, summary.path,
                     state("Plugin_respHealth_resp_health_plugin.db"), state("db_huawei_research.db"),
                 ).toJava(Boolean::class.javaObjectType)
-                return ResearchRefresh(changed, missing)
+                return ResearchRefresh(changed, missing, issues)
             } finally {
                 directory.deleteRecursively()
             }

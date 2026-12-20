@@ -199,6 +199,20 @@ CREATE TABLE IF NOT EXISTS sleep_apnea_results (
     risk_code INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pulse_arrhythmia (
+    start_ms INTEGER PRIMARY KEY,
+    code INTEGER NOT NULL,
+    hr REAL,
+    detail_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pulse_arrhythmia_local (
+    start_ms INTEGER PRIMARY KEY,
+    code INTEGER NOT NULL,
+    hr REAL,
+    detail_json TEXT
+);
+
 CREATE TABLE IF NOT EXISTS ecg_records (
     start_ms INTEGER PRIMARY KEY,
     end_ms INTEGER NOT NULL,

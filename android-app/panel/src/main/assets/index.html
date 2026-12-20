@@ -45,7 +45,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=122">
+  <link rel="stylesheet" href="/static/style.css?v=131">
   <link rel="stylesheet" href="/static/ai-insight.css?v=4">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
@@ -148,10 +148,15 @@
               <span id="detail-back-label" class="sr-only">摘要</span>
             </button>
             <div id="detail-nav-title" class="detail-nav-title">详情</div>
-            <button id="detail-theme-btn" class="liquid-pill circle-nav-btn icon-circle-btn" type="button" aria-label="切换主题">
-              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
-              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            </button>
+            <div class="detail-nav-actions" style="display:flex;align-items:center;gap:8px;margin-left:auto">
+              <button id="detail-custom-btn" class="liquid-pill circle-nav-btn icon-circle-btn hidden" type="button" aria-label="自定义心脏健康研究板块">
+                <svg class="layout-custom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8"/><path d="M16 7h4"/><circle cx="14" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/></svg>
+              </button>
+              <button id="detail-theme-btn" class="liquid-pill circle-nav-btn icon-circle-btn" type="button" aria-label="切换主题">
+                <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              </button>
+            </div>
           </div>
 
           <div id="metric-detail-body" class="detail-body"></div>
@@ -524,6 +529,7 @@
               <div>
                 <div class="row-title">密钥缓存状态</div>
                 <div id="local-sync-status-msg" class="row-sub">准备就绪</div>
+                <div id="local-research-issues" class="research-issues hidden" aria-live="polite"></div>
               </div>
               <span id="local-key-status" class="card-note">尚未缓存</span>
             </div>
@@ -810,6 +816,30 @@
   </dialog>
   <div class="glass-modal-backdrop" aria-hidden="true"></div>
 
+  <!-- 心率：脉搏波心律失常分析时间范围选择 -->
+  <dialog id="ppg-range-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="ppg-range-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <h2 id="ppg-range-title" class="glass-modal-title">选择时间范围</h2>
+        <button type="button" class="glass-modal-close-btn" id="ppg-range-done">完成</button>
+      </div>
+      <div class="ai-modal-scroll" id="ppg-range-content"></div>
+    </div>
+  </dialog>
+  <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
+
+  <!-- 心率：脉搏波心律失常分析预警范围设置 -->
+  <dialog id="ppg-threshold-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="ppg-threshold-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <h2 id="ppg-threshold-title" class="glass-modal-title">预警范围设置</h2>
+        <button type="button" class="glass-modal-close-btn" id="ppg-threshold-done">完成</button>
+      </div>
+      <div class="ai-modal-scroll" id="ppg-threshold-content"></div>
+    </div>
+  </dialog>
+  <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
+
   <!-- 训练指数说明液态玻璃悬浮窗 -->
   <dialog id="heart-detection-dialog" class="glass-modal-dialog training-info-dialog" aria-labelledby="heart-detection-title">
     <div class="glass-modal-surface">
@@ -859,7 +889,7 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
   <script src="/static/body-anatomy.js?v=1"></script>
-  <script src="/static/app.js?v=135"></script>
+  <script src="/static/app.js?v=147"></script>
   <script src="/static/ai-insight.js?v=6"></script>
   <script src="/static/training-plan.js?v=2"></script>
   <script src="/static/health-connect.js?v=2"></script>

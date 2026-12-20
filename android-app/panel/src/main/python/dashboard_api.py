@@ -3129,7 +3129,11 @@ def get_metric_detail(
                     )
                 ]
                 night_sessions = [s for s in sess_rows if s.get("session_type") == "night"]
-                nap_sessions = [s for s in sess_rows if s.get("session_type") != "night"]
+                nap_sessions = [
+                    s for s in sess_rows
+                    if s.get("session_type") != "night"
+                    and float(s.get("total_sleep_min") or s.get("nap_min") or 0) >= 5
+                ]
 
                 raw_night_stages: list[dict[str, Any]] = []
                 for sr in (night_sessions or []):
@@ -3173,7 +3177,10 @@ def get_metric_detail(
                 light_m = float(d_row.get("sleep_light_min") if d_row.get("sleep_light_min") is not None else (night_sess.get("light_min") or 0))
                 rem_m = float(d_row.get("sleep_rem_min") if d_row.get("sleep_rem_min") is not None else (night_sess.get("rem_min") or 0))
                 awake_m = float(d_row.get("sleep_awake_min") if d_row.get("sleep_awake_min") is not None else (night_sess.get("awake_min") or 0))
-                nap_m = float(d_row.get("sleep_nap_min") or sum(float(n.get("nap_min") or n.get("total_sleep_min") or 0) for n in nap_sessions))
+                session_nap_m = sum(float(n.get("nap_min") or n.get("total_sleep_min") or 0) for n in nap_sessions)
+                nap_m = session_nap_m if session_nap_m else float(d_row.get("sleep_nap_min") or 0)
+                if nap_m < 5:
+                    nap_m = 0.0
                 score = d_row.get("sleep_score") if d_row.get("sleep_score") is not None else night_sess.get("sleep_score")
 
                 naps = [

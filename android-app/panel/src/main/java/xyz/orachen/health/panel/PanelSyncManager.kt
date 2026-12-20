@@ -24,8 +24,9 @@ internal object PanelSyncManager {
     private const val KEY_AUTO_SYNC = "auto_sync_on_open"
     private const val KEY_SOURCE_SIG = "source_db_signature"
     private const val KEY_IMPORT_SCHEMA = "source_import_schema"
-    private const val IMPORT_SCHEMA = 3
-    private const val INCREMENTAL_BASE_SCHEMA = 2
+    private const val KEY_RESEARCH_ISSUES = "research_issues"
+    private const val IMPORT_SCHEMA = 10
+    private const val INCREMENTAL_BASE_SCHEMA = 5
 
     enum class SyncTrigger { AUTO, PULL, MANUAL }
 
@@ -42,6 +43,7 @@ internal object PanelSyncManager {
         val syncResult: String? = null,
         val syncTrigger: String? = null,
         val eventSeq: Int = 0,
+        val researchIssues: List<ResearchIssue> = emptyList(),
     ) {
         fun toJson(): String = JSONObject().apply {
             put("busy", busy)
@@ -56,7 +58,21 @@ internal object PanelSyncManager {
             put("sync_result", syncResult ?: JSONObject.NULL)
             put("sync_trigger", syncTrigger ?: JSONObject.NULL)
             put("event_seq", eventSeq)
+            put("research_issues", ResearchIssue.listToJson(researchIssues))
         }.toString()
+    }
+
+    private fun readResearchIssues(context: Context): List<ResearchIssue> =
+        ResearchIssue.listFromJson(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_RESEARCH_ISSUES, null)
+        )
+
+    private fun saveResearchIssues(context: Context, issues: List<ResearchIssue>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RESEARCH_ISSUES, ResearchIssue.listToJson(issues).toString())
+            .apply()
     }
 
     private val syncExecutor = Executors.newSingleThreadExecutor()
@@ -87,6 +103,7 @@ internal object PanelSyncManager {
             hasCachedKey = hasKey,
             autoSyncOnOpen = autoSync,
             canLaunchHuaweiHealth = canLaunch,
+            researchIssues = readResearchIssues(appContext),
         )
         return state
     }
@@ -200,6 +217,7 @@ internal object PanelSyncManager {
                 it.name.startsWith("research-key-") && it.name.endsWith(".bin")
             }?.forEach(File::delete)
             clearSourceDbSignature(appContext)
+            saveResearchIssues(appContext, emptyList())
             cleanupTempFiles(appContext)
             val next = synchronized(this) {
                 val updated = currentState(appContext).copy(
@@ -264,7 +282,12 @@ internal object PanelSyncManager {
         fun refreshResearch(): PanelExport.Companion.ResearchRefresh {
             publishProgress("正在检查华为创新研究…", "研究数据")
             return runCatching { PanelExport.refreshResearchSummary(context) }
-                .getOrDefault(PanelExport.Companion.ResearchRefresh(false, 3))
+                .getOrDefault(PanelExport.Companion.ResearchRefresh(
+                    false,
+                    3,
+                    listOf(ResearchIssue("", "华为创新研究", "读取研究数据失败")),
+                ))
+                .also { saveResearchIssues(context, it.issues) }
         }
 
         var finalState: SyncState? = null
