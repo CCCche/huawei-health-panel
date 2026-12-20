@@ -33,6 +33,21 @@ class WatchPulseArrhythmiaTest {
     }
 
     @Test
+    fun usesTheEntryHeaderWhenPpgDetailContainsLocalClockTime() {
+        val headerStartSeconds = 1_797_789_037L
+        val records = WatchPulseArrhythmiaProtocol.parse(
+            file(
+                headerStartSeconds = headerStartSeconds,
+                detailStartMs = (headerStartSeconds + 8 * 3_600L) * 1000L + 688L,
+            ),
+        )
+
+        val record = records.single()
+        assertEquals(headerStartSeconds * 1000L, record.startMs)
+        assertEquals(headerStartSeconds * 1000L, record.watchStartMs)
+    }
+
+    @Test
     fun rejectsTruncatedOrMismatchedDictionaryFiles() {
         val valid = file()
         assertThrows(WatchProtocolException::class.java) {
@@ -81,7 +96,11 @@ class WatchPulseArrhythmiaTest {
         assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(100 * 1024))
     }
 
-    private fun file(dictionary: Int = WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS): ByteArray {
+    private fun file(
+        dictionary: Int = WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS,
+        headerStartSeconds: Long = 1_797_200_000L,
+        detailStartMs: Long = headerStartSeconds * 1000L,
+    ): ByteArray {
         val intervals = intArrayOf(800, 760, 820, 780, 800, 740, 800, 780, 760, 800)
         val rri = ByteArray(480)
         intervals.forEachIndexed { index, value ->
@@ -99,11 +118,11 @@ class WatchPulseArrhythmiaTest {
             ).forEach(output::write)
         }.toByteArray()
         val summary = WatchFields().put(0x81, summaryRecords).encode()
-        val detail = ppgDetail(1_797_200_000_000L)
+        val detail = ppgDetail(detailStartMs)
         val entry = ByteBuffer.allocate(32)
             .order(ByteOrder.BIG_ENDIAN)
-            .putInt(1_797_200_000)
-            .putInt(1_797_200_000)
+            .putInt(headerStartSeconds.toInt())
+            .putInt(headerStartSeconds.toInt())
             .put(1)
             .put(2)
             .putShort(summary.size.toShort())

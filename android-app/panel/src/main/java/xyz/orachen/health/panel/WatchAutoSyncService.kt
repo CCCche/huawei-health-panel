@@ -126,6 +126,17 @@ internal object WatchBackgroundSyncPolicy {
         nowElapsedMs - lastSuccessfulHealthSyncElapsedMs >=
         FOREGROUND_REFRESH_MIN_GAP_MS
 
+    /**
+     * Completing one bounded device session can schedule another session immediately.
+     * A temporary failure between those sessions is not the final sync result, and a
+     * session closed so that the user can connect in the foreground is intentional.
+     */
+    fun shouldPersistResult(
+        success: Boolean,
+        serviceStopped: Boolean,
+        continuingImmediately: Boolean,
+    ): Boolean = !serviceStopped && (success || !continuingImmediately)
+
 }
 
 /**
@@ -446,19 +457,21 @@ class WatchAutoSyncService : Service() {
     private fun runLoop() {
         while (!stopped) {
             val succeeded = runCatching { syncOnce() }.getOrElse { error ->
-                val detail = error.message
-                    ?.replace(Regex("\\s+"), " ")
-                    ?.trim()
-                    ?.take(160)
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: error.javaClass.simpleName
-                val message = "后台同步异常：$detail"
-                WatchDevicePreferences.recordSync(
-                    applicationContext,
-                    message,
-                    success = false,
-                )
-                updateStatus(message)
+                if (!stopped) {
+                    val detail = error.message
+                        ?.replace(Regex("\\s+"), " ")
+                        ?.trim()
+                        ?.take(160)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: error.javaClass.simpleName
+                    val message = "后台同步异常：$detail"
+                    WatchDevicePreferences.recordSync(
+                        applicationContext,
+                        message,
+                        success = false,
+                    )
+                    updateStatus(message)
+                }
                 false
             }
             if (stopped) break
@@ -754,6 +767,7 @@ class WatchAutoSyncService : Service() {
                 allowNewBinding = false,
                 pulseResumeOnly = resumePulseOnly,
             )
+            if (stopped) return false
             if (periodicBatterySampling) {
                 WatchBatteryAlertEngine.onWatchSample(
                     app,
@@ -775,19 +789,28 @@ class WatchAutoSyncService : Service() {
                 (!hasBatteryWork || outcome.notificationCompleted) &&
                 (!hasLiveWork || outcome.notificationCompleted) &&
                 (!hasWifiWork || outcome.notificationCompleted)
+            val continuingImmediately =
+                pendingInteractiveWork || outcome.healthFollowUp
             val storedMessage = if (workSucceeded) outcome.message else outcome.failureMessage
-            WatchDevicePreferences.recordSync(
-                app,
-                storedMessage,
-                success = workSucceeded,
-                battery = outcome.batteryPercent,
-            )
-            WatchDeviceSpacePublisher.publishConnected(
-                app,
-                saved,
-                outcome.batteryPercent,
-                outcome.batteryCharging,
-            )
+            if (WatchBackgroundSyncPolicy.shouldPersistResult(
+                    success = workSucceeded,
+                    serviceStopped = stopped,
+                    continuingImmediately = continuingImmediately,
+                )
+            ) {
+                WatchDevicePreferences.recordSync(
+                    app,
+                    storedMessage,
+                    success = workSucceeded,
+                    battery = outcome.batteryPercent,
+                )
+                WatchDeviceSpacePublisher.publishConnected(
+                    app,
+                    saved,
+                    outcome.batteryPercent,
+                    outcome.batteryCharging,
+                )
+            }
             HuaweiHealthDeviceImageResolver.refreshAsync(app, saved)
             val completedHealth = background &&
                 !batteryOnlyRefresh &&
@@ -828,7 +851,15 @@ class WatchAutoSyncService : Service() {
                 periodicBatterySampling -> "设备电量已检查 · ${outcome.batteryPercent}% · $time"
                 else -> "通知已镜像到 ${saved.name} · $time"
             }
-            updateStatus(if (workSucceeded) label else outcome.failureMessage)
+            updateStatus(
+                if (workSucceeded) {
+                    label
+                } else if (continuingImmediately) {
+                    "正在继续同步剩余数据…"
+                } else {
+                    outcome.failureMessage
+                },
+            )
             workSucceeded
         } catch (error: WatchProtocolException) {
             failSync("后台认证失败：${error.message ?: "设备未确认"}", error)

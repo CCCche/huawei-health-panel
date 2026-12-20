@@ -23,8 +23,9 @@ from watch_pulse_arrhythmia import watch_pulse_arrhythmia_sync_hint as _watch_pu
 from research import (
     extract_sleep_apnea,
     get_research,
-    pulse_arrhythmia_data,
     pulse_arrhythmia_device,
+    pulse_arrhythmia_local_device,
+    pulse_arrhythmia_snapshot,
     update_summary,
 )
 from ecg import get_record, list_records
@@ -460,11 +461,16 @@ def request(database, path, query):
                 detail = get_metric_detail(database, metric, scope=arg("scope", "W"), end_date=arg("end"))
                 if metric == "heart_rate":
                     detail["latest_ecg"] = next(iter(list_records(database, days=1, include_preview=True)["records"]), None)
-                    arrhythmia, arrhythmia_details = pulse_arrhythmia_data(database)
+                    arrhythmia, arrhythmia_details, arrhythmia_source = pulse_arrhythmia_snapshot(database)
                     detail["pulse_arrhythmia"] = {
                         "detections": arrhythmia,
                         "details": arrhythmia_details,
-                        "device": pulse_arrhythmia_device(database),
+                        "source": arrhythmia_source,
+                        "device": (
+                            pulse_arrhythmia_local_device(database)
+                            if arrhythmia_source == "watch_independent_700004"
+                            else pulse_arrhythmia_device(database)
+                        ),
                     }
                 return _reply(200, detail)
             if path == "/api/v1/dashboard/day":

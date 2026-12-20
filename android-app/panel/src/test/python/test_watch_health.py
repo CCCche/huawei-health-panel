@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from db import open_health_db
-from dashboard_api import get_workout_detail_full
+from dashboard_api import get_metric_detail, get_workout_detail_full
 from ecg import encode_waveform, get_record
 from watch_health import MAX_SAMPLES, import_watch_health
 
@@ -186,6 +186,31 @@ class WatchHealthImportTest(unittest.TestCase):
                 11, connection.execute("SELECT COUNT(*) FROM vitals_points").fetchone()[0]
             )
             self.assertEqual(1, connection.execute("SELECT COUNT(*) FROM workouts").fetchone()[0])
+
+    def test_direct_watch_sources_are_visible_without_huawei_health_import(self):
+        import_watch_health(self.database, json.dumps(self.payload))
+        date_key = dt.datetime.fromtimestamp(self.day_0505 / 1000).date().isoformat()
+
+        expected_points = {
+            "heart_rate": {70.0, 80.0},
+            "spo2": {97.0, 98.0},
+            "hrv": {54.0},
+            "body_temperature": {36.8},
+            "steps": {150.0},
+        }
+        for metric, expected in expected_points.items():
+            detail = get_metric_detail(self.database, metric, scope="D", end_date=date_key)
+            self.assertFalse(detail.get("empty"), metric)
+            points = detail.get("temperature_points") if metric == "body_temperature" else detail.get("source_points")
+            values = {float(point["value"]) for point in points or []}
+            self.assertTrue(expected <= values, (metric, values))
+
+        sleep = get_metric_detail(self.database, "sleep", scope="D", end_date=date_key)
+        self.assertFalse(sleep.get("empty"))
+        self.assertIn("6", json.dumps(sleep, ensure_ascii=False))
+        activity = get_metric_detail(self.database, "activity", scope="D", end_date=date_key)
+        self.assertFalse(activity.get("empty"))
+        self.assertEqual(300, activity["rings"]["steps"])
 
     def test_invalid_values_are_ignored_and_oversized_payload_is_rejected(self):
         payload = {

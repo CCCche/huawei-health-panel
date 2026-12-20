@@ -15,6 +15,7 @@ SOURCE = "watch_independent_700004"
 STATUS_META_KEY = "watch_pulse_arrhythmia_status_json"
 LATEST_META_KEY = "watch_pulse_arrhythmia_last_record_ms"
 LAST_FILTER_META_KEY = "watch_pulse_arrhythmia_last_watch_time_ms"
+DEVICE_NAME_META_KEY = "watch_pulse_arrhythmia_device_name"
 HISTORY_FLOOR_META_KEY = "watch_pulse_arrhythmia_history_floor_ms"
 HISTORY_NEXT_END_META_KEY = "watch_pulse_arrhythmia_history_next_end_ms"
 HISTORY_COMPLETE_META_KEY = "watch_pulse_arrhythmia_history_complete"
@@ -174,25 +175,33 @@ def _store_record(
     connection: sqlite3.Connection,
     item: object,
     now_ms: int,
+    device_name: str = "",
 ) -> tuple[int, int] | None:
     if not isinstance(item, dict):
         return None
-    start_ms = item.get("start_ms")
-    if (
-        isinstance(start_ms, bool)
-        or not isinstance(start_ms, int)
-        or start_ms < MIN_VALID_MS
-        or start_ms > now_ms + MAX_FUTURE_SKEW_MS
-    ):
-        return None
+    raw_start_ms = item.get("start_ms")
+    raw_start_valid = (
+        not isinstance(raw_start_ms, bool)
+        and isinstance(raw_start_ms, int)
+        and MIN_VALID_MS <= raw_start_ms <= now_ms + MAX_FUTURE_SKEW_MS
+    )
     watch_start_ms = item.get("watch_start_ms")
-    if (
+    watch_start_valid = not (
         isinstance(watch_start_ms, bool)
         or not isinstance(watch_start_ms, int)
         or watch_start_ms < MIN_VALID_MS
         or watch_start_ms > now_ms + MAX_FUTURE_SKEW_MS
-    ):
-        watch_start_ms = start_ms
+    )
+    if watch_start_valid:
+        # The file-entry header is the authoritative UTC start time. Older app
+        # versions could replace it with a local-wall-clock timestamp from the PPG
+        # detail, producing a record eight hours in the future.
+        start_ms = watch_start_ms
+    elif raw_start_valid:
+        start_ms = raw_start_ms
+        watch_start_ms = raw_start_ms
+    else:
+        return None
     raw_intervals = item.get("intervals_ms")
     if not isinstance(raw_intervals, list) or not raw_intervals or len(raw_intervals) > MAX_INTERVALS:
         return None
@@ -218,12 +227,15 @@ def _store_record(
     valid = [value for value in intervals if 240 <= value <= 2400]
     detail = {
         "source": SOURCE,
+        "watch_start_ms": watch_start_ms,
         "intervals": intervals,
         "classes": classes,
         "amplitudes": amplitudes,
         "first_valley": _positive_int(item.get("first_valley"), 1000),
         "wave_class_source": "wearable_700004",
     }
+    if device_name:
+        detail["device_name"] = device_name
     if valid:
         detail["min"] = round(60000 / max(valid))
         detail["max"] = round(60000 / min(valid))
@@ -241,6 +253,78 @@ def _store_record(
     return start_ms, watch_start_ms
 
 
+def _reconcile_inconsistent_watch_records(
+    connection: sqlite3.Connection,
+    watch_anchor_ms: int,
+) -> int:
+    """Repair or remove legacy 700004 rows whose time is later than the watch cursor."""
+    if watch_anchor_ms <= MIN_VALID_MS:
+        return 0
+    stale: list[tuple[int, object]] = []
+    rows = connection.execute(
+        "SELECT start_ms, detail_json FROM pulse_arrhythmia_local WHERE start_ms > ?",
+        (watch_anchor_ms + 5 * 60_000,),
+    )
+    for start_ms, raw_detail in rows:
+        try:
+            detail = json.loads(raw_detail) if isinstance(raw_detail, str) else {}
+        except (TypeError, ValueError):
+            continue
+        if isinstance(detail, dict) and detail.get("source") == SOURCE:
+            stale.append((start_ms, detail))
+    if not stale:
+        return 0
+    target_exists = connection.execute(
+        "SELECT 1 FROM pulse_arrhythmia_local WHERE start_ms = ?",
+        (watch_anchor_ms,),
+    ).fetchone()
+    if len(stale) == 1 and target_exists is None:
+        stale_start, detail = stale[0]
+        difference = stale_start - watch_anchor_ms
+        timezone_shift = round(difference / (15 * 60_000)) * 15 * 60_000
+        if (
+            15 * 60_000 <= timezone_shift <= 14 * 3_600_000
+            and abs(difference - timezone_shift) <= 5 * 60_000
+        ):
+            detail["watch_start_ms"] = watch_anchor_ms
+            connection.execute(
+                """
+                UPDATE pulse_arrhythmia_local
+                SET start_ms = ?, detail_json = ?
+                WHERE start_ms = ?
+                """,
+                (
+                    watch_anchor_ms,
+                    json.dumps(detail, ensure_ascii=False, separators=(",", ":")),
+                    stale_start,
+                ),
+            )
+            return 1
+    if stale:
+        connection.executemany(
+            "DELETE FROM pulse_arrhythmia_local WHERE start_ms = ?",
+            ((start_ms,) for start_ms, _ in stale),
+        )
+    return len(stale)
+
+
+def _latest_watch_record_start(connection: sqlite3.Connection) -> int:
+    latest = 0
+    rows = connection.execute(
+        "SELECT start_ms, detail_json FROM pulse_arrhythmia_local ORDER BY start_ms DESC"
+    )
+    for start_ms, raw_detail in rows:
+        if isinstance(start_ms, int) and start_ms > latest:
+            try:
+                detail = json.loads(raw_detail) if isinstance(raw_detail, str) else {}
+            except (TypeError, ValueError):
+                continue
+            if isinstance(detail, dict) and detail.get("source") == SOURCE:
+                latest = start_ms
+                break
+    return latest
+
+
 def store_watch_pulse_arrhythmia(
     connection: sqlite3.Connection,
     payload: dict,
@@ -250,6 +334,12 @@ def store_watch_pulse_arrhythmia(
     raw_records = payload.get("pulse_arrhythmia_records") or []
     if not isinstance(raw_records, list) or len(raw_records) > MAX_RECORDS:
         raise ValueError("手表脉搏波心律失常记录数量异常")
+    raw_device_name = payload.get("watch_device_name")
+    device_name = (
+        raw_device_name.strip()[:80]
+        if isinstance(raw_device_name, str)
+        else ""
+    )
     previous = _read_previous_capability(connection)
     capability = _normalize_capability(
         payload.get("pulse_arrhythmia_capability"),
@@ -263,21 +353,22 @@ def store_watch_pulse_arrhythmia(
     stored_watch_times: list[int] = []
     with connection:
         for item in raw_records:
-            stored = _store_record(connection, item, now_ms)
+            stored = _store_record(connection, item, now_ms, device_name)
             if stored is not None:
                 stored_starts.append(stored[0])
                 stored_watch_times.append(stored[1])
         metadata = {
             STATUS_META_KEY: json.dumps(capability, ensure_ascii=False, separators=(",", ":")),
         }
-        if stored_starts:
-            previous_latest = int(_meta(connection).get(LATEST_META_KEY) or 0)
-            previous_watch = int(_meta(connection).get(LAST_FILTER_META_KEY) or 0)
-            metadata[LATEST_META_KEY] = str(max([previous_latest, *stored_starts]))
-            metadata[LAST_FILTER_META_KEY] = str(max([previous_watch, *stored_watch_times]))
-        elif capability.get("state") != "supported":
-            metadata[LATEST_META_KEY] = "0"
+        if device_name:
+            metadata[DEVICE_NAME_META_KEY] = device_name
         current_meta = _meta(connection)
+        previous_watch = int(current_meta.get(LAST_FILTER_META_KEY) or 0)
+        watch_anchor_ms = max([previous_watch, *stored_watch_times])
+        _reconcile_inconsistent_watch_records(connection, watch_anchor_ms)
+        metadata[LATEST_META_KEY] = str(_latest_watch_record_start(connection))
+        if stored_starts or watch_anchor_ms > previous_watch:
+            metadata[LAST_FILTER_META_KEY] = str(watch_anchor_ms)
         mode = str(progress.get("mode") or "")
         resume_end_ms = _positive_int(progress.get("resume_end_ms"), 9_000_000_000_000)
         history_complete = progress.get("history_complete") is True

@@ -40,8 +40,7 @@ def _list(text):
         return []
 
 
-def pulse_arrhythmia_data(database):
-    """Huawei Health 脉搏波心律失常分析 records and beat details from the panel DB."""
+def _pulse_table_data(database, table):
     detections = []
     details = {}
     path = Path(database)
@@ -50,11 +49,11 @@ def pulse_arrhythmia_data(database):
     try:
         with closing(_open(path)) as db:
             if not db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pulse_arrhythmia'"
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
             ).fetchone():
                 return detections, details
             for ts, code, hr, detail_raw in db.execute(
-                    "SELECT start_ms, code, hr, detail_json FROM pulse_arrhythmia ORDER BY start_ms"):
+                    f"SELECT start_ms, code, hr, detail_json FROM {table} ORDER BY start_ms"):
                 detections.append({"time": ts, "value": hr, "code": code})
                 detail = _object(detail_raw)
                 if detail:
@@ -62,6 +61,27 @@ def pulse_arrhythmia_data(database):
     except sqlite3.DatabaseError as exc:
         logging.warning("Pulse arrhythmia unavailable: %s", exc)
     return detections, details
+
+
+def pulse_arrhythmia_data(database):
+    """Huawei Health 脉搏波心律失常分析 records and beat details from the panel DB."""
+    return _pulse_table_data(database, "pulse_arrhythmia")
+
+
+def pulse_arrhythmia_local_data(database):
+    """Pulse-wave records calculated by Health Panel from a directly connected wearable."""
+    return _pulse_table_data(database, "pulse_arrhythmia_local")
+
+
+def pulse_arrhythmia_snapshot(database):
+    """Select the newest pulse-wave source without mixing official and local conclusions."""
+    official, official_details = pulse_arrhythmia_data(database)
+    local, local_details = pulse_arrhythmia_local_data(database)
+    if local and (
+        not official or local[-1]["time"] >= official[-1]["time"]
+    ):
+        return local, local_details, "watch_independent_700004"
+    return official, official_details, "huawei_health"
 
 
 def pulse_arrhythmia_device(database):
@@ -91,6 +111,43 @@ def pulse_arrhythmia_device(database):
         if "huawei" in low or "honor" in low or "华为" in name or "荣耀" in name:
             return {"name": name, "kind": "wearable", "label": "穿戴设备"}
     return {"name": "", "kind": "wearable", "label": "穿戴设备"}
+
+
+def pulse_arrhythmia_local_device(database):
+    """Saved connected device identity for locally calculated pulse-wave records."""
+    name = ""
+    details = []
+    path = Path(database)
+    if path.is_file():
+        try:
+            with closing(_open(path)) as db:
+                if db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+                ).fetchone():
+                    row = db.execute(
+                        "SELECT value FROM sync_meta WHERE key=?",
+                        ("watch_pulse_arrhythmia_device_name",),
+                    ).fetchone()
+                    if row and isinstance(row[0], str):
+                        name = row[0].strip()[:80]
+                if not name and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pulse_arrhythmia_local'"
+                ).fetchone():
+                    details = [
+                        _object(row[0])
+                        for row in db.execute(
+                            "SELECT detail_json FROM pulse_arrhythmia_local ORDER BY start_ms DESC"
+                        )
+                    ]
+        except sqlite3.DatabaseError as exc:
+            logging.warning("Local pulse arrhythmia device unavailable: %s", exc)
+    if not name:
+        for detail in details:
+            value = detail.get("device_name")
+            if isinstance(value, str) and value.strip():
+                name = value.strip()[:80]
+                break
+    return {"name": name, "kind": "wearable", "label": "设备"}
 
 
 # CYCLE_CHECK_RRBEAN.TYPE_ARR values mapped to the panel's beat classes

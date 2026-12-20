@@ -160,6 +160,7 @@ internal object WatchPulseArrhythmiaProtocol {
     private const val PPG_SAMPLE_SPACING_MS = 40L
     private const val MAX_PPG_PACKETS = 300
     private const val MIN_VALID_TIMESTAMP_MS = 946_684_800_000L
+    private const val MAX_DETAIL_FUTURE_SKEW_MS = 5 * 60_000L
 
     fun parse(data: ByteArray): List<WatchPulseArrhythmiaRecord> {
         if (data.size < FILE_HEADER_BYTES + ENTRY_HEADER_BYTES) {
@@ -227,13 +228,27 @@ internal object WatchPulseArrhythmiaProtocol {
                 if (intervals.isNotEmpty()) {
                     val detail = data.copyOfRange(detailOffset, detailOffset + detailBytes)
                     val firstTimestampMs = detailTimestamp(detail, 0)
-                    val startMs = firstTimestampMs
-                        ?.takeIf { it in MIN_VALID_TIMESTAMP_MS..(System.currentTimeMillis() + 86_400_000L) }
-                        ?: (headerStartSeconds * 1000L)
+                    val headerStartMs = headerStartSeconds * 1000L
+                    // The entry header stores the measurement start as a UTC epoch. Some
+                    // WATCH Air files repeat the local wall clock in the PPG detail and
+                    // therefore shift it by the timezone offset. The header is authoritative;
+                    // only use the detail time as a fallback when the header is unavailable.
+                    val startMs = when {
+                        headerStartMs >= MIN_VALID_TIMESTAMP_MS -> headerStartMs
+                        firstTimestampMs != null &&
+                            firstTimestampMs in MIN_VALID_TIMESTAMP_MS..
+                            (System.currentTimeMillis() + MAX_DETAIL_FUTURE_SKEW_MS) ->
+                            firstTimestampMs
+                        else -> 0L
+                    }
                     if (startMs >= MIN_VALID_TIMESTAMP_MS) {
                         records += WatchPulseArrhythmiaRecord(
                             startMs = startMs,
-                            watchStartMs = headerStartSeconds * 1000L,
+                            watchStartMs = if (headerStartMs >= MIN_VALID_TIMESTAMP_MS) {
+                                headerStartMs
+                            } else {
+                                startMs
+                            },
                             intervalsMs = intervals,
                             waveClasses = classes,
                             amplitudes = ppgAmplitudes(detail, intervals),

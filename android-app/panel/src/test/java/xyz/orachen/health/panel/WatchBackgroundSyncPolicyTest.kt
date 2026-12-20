@@ -7,6 +7,49 @@ import org.junit.Test
 
 class WatchBackgroundSyncPolicyTest {
     @Test
+    fun doesNotPersistAnIntentionalServicePauseAsASyncFailure() {
+        assertFalse(
+            WatchBackgroundSyncPolicy.shouldPersistResult(
+                success = false,
+                serviceStopped = true,
+                continuingImmediately = false,
+            ),
+        )
+        assertFalse(
+            WatchBackgroundSyncPolicy.shouldPersistResult(
+                success = true,
+                serviceStopped = true,
+                continuingImmediately = false,
+            ),
+        )
+    }
+
+    @Test
+    fun waitsForAnImmediateContinuationBeforeShowingAFailure() {
+        assertFalse(
+            WatchBackgroundSyncPolicy.shouldPersistResult(
+                success = false,
+                serviceStopped = false,
+                continuingImmediately = true,
+            ),
+        )
+        assertTrue(
+            WatchBackgroundSyncPolicy.shouldPersistResult(
+                success = false,
+                serviceStopped = false,
+                continuingImmediately = false,
+            ),
+        )
+        assertTrue(
+            WatchBackgroundSyncPolicy.shouldPersistResult(
+                success = true,
+                serviceStopped = false,
+                continuingImmediately = true,
+            ),
+        )
+    }
+
+    @Test
     fun completedHealthRunWaitsOneRoutineTenMinuteInterval() {
         assertEquals(
             10L * 60_000L,

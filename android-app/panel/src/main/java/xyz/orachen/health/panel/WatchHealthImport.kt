@@ -56,10 +56,16 @@ internal object WatchHealthImport {
     fun intoPanel(context: android.content.Context, data: WatchFitnessData): String {
         if (data.isEmpty) return "手表未返回可保存到本应用的基础健康记录。"
         val database = File(context.noBackupFilesDir, "panel.sqlite")
+        val payload = JSONObject(data.toPayloadJson())
+        WatchDevicePreferences.device(context)
+            ?.name
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { payload.put("watch_device_name", it.take(80)) }
         val raw = panelPython(context).callAttr(
             "import_watch_health",
             database.path,
-            data.toPayloadJson(),
+            payload.toString(),
         ).toString()
         val result = JSONObject(raw)
         val counts = result.optJSONObject("counts")

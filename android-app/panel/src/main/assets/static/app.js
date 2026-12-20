@@ -6779,7 +6779,11 @@
   }
 
   function renderHeartResearchDetail(body, data) {
-    const cleanRows = rows => (rows || []).filter(row => row?.time != null && Number.isFinite(Number(row.time)) && row.value != null)
+    const newestPlausibleTime = Date.now() + 5 * 60 * 1000;
+    const cleanRows = rows => (rows || []).filter(row => row?.time != null
+      && Number.isFinite(Number(row.time))
+      && Number(row.time) <= newestPlausibleTime
+      && row.value != null)
       .slice().sort((a, b) => a.time - b.time);
     const sources = {
       research: {
@@ -12071,9 +12075,9 @@
     });
   }
 
-  const HR_ARRHYTHMIA_LABELS = {0: "未见心律异常", 4: "疑似房颤", 8: "疑似早搏"};
-  const HR_ARRHYTHMIA_COLORS = {0: "var(--apple-green)", 4: "var(--apple-red)", 8: "var(--apple-orange)"};
-  const HR_ARRHYTHMIA_CATEGORIES = [0, 8, 4];
+  const HR_ARRHYTHMIA_LABELS = {0: "未见心律异常", 1: "不规则心律", 4: "疑似房颤", 8: "疑似早搏"};
+  const HR_ARRHYTHMIA_COLORS = {0: "var(--apple-green)", 1: "var(--apple-yellow, #EAB620)", 4: "var(--apple-red)", 8: "var(--apple-orange)"};
+  const HR_ARRHYTHMIA_CATEGORIES = [0, 8, 4, 1];
 
   function heartRateArrhythmiaRows(data) {
     const source = data?.pulse_arrhythmia || {};
@@ -12161,9 +12165,25 @@
     return "穿戴设备";
   }
 
+  function heartRateArrhythmiaSource(data) {
+    const local = data?.pulse_arrhythmia?.source === "watch_independent_700004";
+    return {
+      local,
+      caption: local
+        ? "本软件算法 · 直接读取自穿戴设备"
+        : `华为运动健康 · ${heartRateArrhythmiaDevice(data)} PPG 自动测量`,
+      detail: local
+        ? "本软件按 RR 间期与心率规则独立计算，不代表华为运动健康结论，仅供参考。"
+        : "华为运动健康脉搏波心律失常分析结果，仅供参考。",
+      disclaimer: local
+        ? "结果由本软件根据穿戴设备原始脉搏波独立计算，仅供参考，不作为医疗诊断依据。"
+        : "脉搏波心律失常分析由穿戴设备 PPG 自动测量，结果仅供参考，不作为医疗诊断依据。",
+    };
+  }
+
   function renderHeartRateArrhythmiaCard(data) {
     const { rows } = heartRateArrhythmiaRows(data);
-    const deviceLabel = heartRateArrhythmiaDevice(data);
+    const source = heartRateArrhythmiaSource(data);
     const dateKey = time => new Date(time).toLocaleDateString("sv-SE");
     const timeKey = time => new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
     const dateTimeKey = time => new Date(time).toLocaleString("zh-CN", { hour12: false });
@@ -12173,7 +12193,7 @@
         <div class="card-header" style="margin-bottom:6px">
           <div>
             <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-teal)"></span>脉搏波心律失常分析</h3>
-            <p class="card-note">华为运动健康 · ${escapeHtml(deviceLabel)} PPG 自动测量</p>
+            <p class="card-note">${escapeHtml(source.caption)}</p>
           </div>
         </div>
         <p class="card-note">暂无脉搏波心律失常分析记录，同步华为运动健康数据后显示。</p>
@@ -12190,7 +12210,7 @@
     const header = `<div class="card-header" style="margin-bottom:6px;align-items:flex-start">
       <div>
         <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-teal)"></span>脉搏波心律失常分析</h3>
-        <p class="card-note">华为运动健康 · ${escapeHtml(deviceLabel)} PPG 自动测量</p>
+        <p class="card-note">${escapeHtml(source.caption)}</p>
       </div>
       <button type="button" class="mini-pill-btn heart-ppg-range-btn" data-ppg-range-btn aria-haspopup="dialog">${escapeHtml(range.start === range.end ? range.start : `${range.start} 至 ${range.end}`)} ⌄</button>
     </div>`;
@@ -12198,13 +12218,13 @@
       return `<div class="card" data-heart-rate-block="ppg" id="heart-rate-ppg">
         ${header}
         <p class="card-note" style="margin-top:10px">所选时间区间 ${escapeHtml(rangeLabel)} 内暂无测量记录。</p>
-        <p class="card-note" style="margin-top:8px">脉搏波心律失常分析由${escapeHtml(deviceLabel)} PPG 自动测量，结果仅供参考，不作为医疗诊断依据。</p>
+        <p class="card-note" style="margin-top:8px">${escapeHtml(source.disclaimer)}</p>
       </div>`;
     }
     const latest = rangeRows.at(-1);
     const latestLabel = HR_ARRHYTHMIA_LABELS[latest.code] || "分类待识别";
     const latestTone = HR_ARRHYTHMIA_COLORS[latest.code] || "var(--text-2)";
-    const counts = {0: 0, 4: 0, 8: 0};
+    const counts = {0: 0, 1: 0, 4: 0, 8: 0};
     let unknown = 0;
     for (const row of rangeRows) {
       if (row.code in counts) counts[row.code] += 1;
@@ -12223,7 +12243,7 @@
       bucketCount = Math.ceil(rangeDays / 7);
       bucketOf = row => Math.floor((new Date(row.time).setHours(0, 0, 0, 0) - +startDate) / 86400000 / 7);
     }
-    const buckets = Array.from({ length: bucketCount }, () => ({ 0: 0, 4: 0, 8: 0, total: 0 }));
+    const buckets = Array.from({ length: bucketCount }, () => ({ 0: 0, 1: 0, 4: 0, 8: 0, total: 0 }));
     for (const row of rangeRows) {
       const index = bucketOf(row);
       if (index < 0 || index >= bucketCount) continue;
@@ -12256,7 +12276,7 @@
         return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}"
           height="${Math.max(1, height).toFixed(1)}" rx="1.3" fill="${HR_ARRHYTHMIA_COLORS[code]}"/>`;
       }).join("");
-      return `<g data-slot="${index}" data-base-op="1" data-total="${bucket.total}" data-c0="${bucket[0] || 0}" data-c4="${bucket[4] || 0}" data-c8="${bucket[8] || 0}" data-label="${escapeHtml(bucketLabel(index))}">${rects}</g>`;
+      return `<g data-slot="${index}" data-base-op="1" data-total="${bucket.total}" data-c0="${bucket[0] || 0}" data-c1="${bucket[1] || 0}" data-c4="${bucket[4] || 0}" data-c8="${bucket[8] || 0}" data-label="${escapeHtml(bucketLabel(index))}">${rects}</g>`;
     }).join("");
     const grid = [maxTotal, maxTotal / 2, 0].map((value, index) => {
       const y = index === 0 ? top : index === 1 ? top + plotHeight / 2 : base;
@@ -12378,7 +12398,7 @@
       <div class="kv-list" style="margin-top:8px">${breakdown}</div>
       ${abnormalCard}
       <p class="card-note" style="margin-top:6px">异常占比 = 异常测量次数 ÷ 所选区间总测量次数：&lt;${thresholds.normalMax}% 多为偶发（常见范围），${thresholds.normalMax}%–${thresholds.attentionMax}% 建议关注，≥${thresholds.attentionMax}% 或检出疑似房颤建议咨询医生。长按上方提示文字可调整范围。</p>
-      <p class="card-note" style="margin-top:8px">脉搏波心律失常分析由${escapeHtml(deviceLabel)} PPG 自动测量，结果仅供参考，不作为医疗诊断依据。</p>
+      <p class="card-note" style="margin-top:8px">${escapeHtml(source.disclaimer)}</p>
     </div>`;
   }
 
@@ -12619,6 +12639,7 @@
     const box = $("heart-rate-ppg");
     if (!box) return;
     const { rows, details } = heartRateArrhythmiaRows(data);
+    const source = heartRateArrhythmiaSource(data);
     box.querySelectorAll("[data-ppg-toggle]").forEach(button => {
       button.onclick = () => {
         const list = box.querySelector("[data-ppg-list]");
@@ -12634,7 +12655,7 @@
       const label = HR_ARRHYTHMIA_LABELS[row.code] || "分类待识别";
       button.onclick = () => showHeartDetection(
         { ...row, value: row.value }, label, details[String(row.time)],
-        "华为运动健康脉搏波心律失常分析结果，仅供参考。"
+        source.detail
       );
     });
     const rangeBtn = box.querySelector("[data-ppg-range-btn]");
@@ -12694,7 +12715,7 @@
             el.classList.toggle("scrub-dim", index !== slot.index);
           });
           if (readout) {
-            readout.textContent = `${group.dataset.label} · 共 ${total} 次 · ${HR_ARRHYTHMIA_LABELS[0]} ${c0} · ${HR_ARRHYTHMIA_LABELS[8]} ${c8} · ${HR_ARRHYTHMIA_LABELS[4]} ${c4}`;
+            readout.textContent = `${group.dataset.label} · 共 ${total} 次 · ${HR_ARRHYTHMIA_LABELS[0]} ${c0} · ${HR_ARRHYTHMIA_LABELS[8]} ${c8} · ${HR_ARRHYTHMIA_LABELS[4]} ${c4} · ${HR_ARRHYTHMIA_LABELS[1]} ${group.dataset.c1 || 0}`;
           }
         },
         onReset: () => {

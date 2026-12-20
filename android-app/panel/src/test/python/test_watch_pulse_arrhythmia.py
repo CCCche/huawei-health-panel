@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from db import open_health_db
-from local_panel import watch_pulse_arrhythmia_sync_hint
+from local_panel import request, watch_pulse_arrhythmia_sync_hint
 from research import get_research
 from watch_health import import_watch_health
 from watch_pulse_arrhythmia import classify_rr
@@ -21,11 +21,12 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def payload(self, capability, records=None, progress=None):
+    def payload(self, capability, records=None, progress=None, device_name=None):
         return json.dumps(
             {
                 "source": "watch_independent_v1",
                 "captured_at_ms": self.now_ms,
+                "watch_device_name": device_name,
                 "pulse_arrhythmia_capability": capability,
                 "pulse_arrhythmia_records": records or [],
                 "pulse_arrhythmia_progress": progress,
@@ -86,6 +87,134 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
             intervals,
             research["local_details"][str(self.start_ms)]["intervals"],
         )
+
+    def test_heart_rate_card_uses_the_newest_direct_watch_records(self):
+        intervals = [800, 760, 820, 780, 800, 740, 800, 780]
+        import_watch_health(
+            self.database,
+            self.payload(
+                {
+                    "state": "supported",
+                    "reason_code": "ok",
+                    "message": "已确认支持",
+                    "checked_at_ms": self.now_ms,
+                },
+                [
+                    {
+                        "start_ms": self.start_ms,
+                        "watch_start_ms": self.start_ms,
+                        "intervals_ms": intervals,
+                        "wave_classes": [1] * len(intervals),
+                        "amplitudes": [1000] * len(intervals),
+                    }
+                ],
+                device_name="HUAWEI WATCH Air-80A",
+            ),
+        )
+
+        status, _, _, body = json.loads(request(
+            self.database,
+            "/api/v1/dashboard/metric",
+            "type=heart_rate",
+        ))
+        self.assertEqual(200, status)
+        pulse = json.loads(body)["pulse_arrhythmia"]
+        self.assertEqual("watch_independent_700004", pulse["source"])
+        self.assertEqual(self.start_ms, pulse["detections"][-1]["time"])
+        self.assertEqual("HUAWEI WATCH Air-80A", pulse["device"]["name"])
+        self.assertEqual("设备", pulse["device"]["label"])
+        self.assertIn("intervals", pulse["details"][str(self.start_ms)])
+
+    def test_file_header_time_wins_over_an_eight_hour_detail_clock_shift(self):
+        watch_time = self.now_ms - 20 * 60_000
+        shifted_time = watch_time + 8 * 3_600_000 + 688
+        intervals = [800, 760, 820, 780, 800, 740, 800, 780]
+        import_watch_health(
+            self.database,
+            self.payload(
+                {
+                    "state": "supported",
+                    "reason_code": "ok",
+                    "message": "已确认支持",
+                    "checked_at_ms": self.now_ms,
+                },
+                [
+                    {
+                        "start_ms": shifted_time,
+                        "watch_start_ms": watch_time,
+                        "intervals_ms": intervals,
+                        "wave_classes": [1] * len(intervals),
+                        "amplitudes": [1000] * len(intervals),
+                    }
+                ],
+            ),
+        )
+
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            rows = connection.execute(
+                "SELECT start_ms, detail_json FROM pulse_arrhythmia_local ORDER BY start_ms"
+            ).fetchall()
+            latest = connection.execute(
+                "SELECT value FROM sync_meta WHERE key = 'watch_pulse_arrhythmia_last_record_ms'"
+            ).fetchone()["value"]
+        self.assertEqual(1, len(rows))
+        self.assertEqual(watch_time, rows[0]["start_ms"])
+        self.assertEqual(watch_time, json.loads(rows[0]["detail_json"])["watch_start_ms"])
+        self.assertEqual(str(watch_time), latest)
+
+    def test_import_repairs_a_legacy_future_row_with_the_same_watch_cursor(self):
+        watch_time = self.now_ms - 20 * 60_000
+        shifted_time = watch_time + 8 * 3_600_000
+        intervals = [800, 760, 820, 780, 800, 740, 800, 780]
+        legacy_detail = json.dumps(
+            {
+                "source": "watch_independent_700004",
+                "intervals": intervals,
+                "classes": [1] * len(intervals),
+                "amplitudes": [1000] * len(intervals),
+            },
+            separators=(",", ":"),
+        )
+        with closing(open_health_db(self.database, readonly=False)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO pulse_arrhythmia_local(start_ms, code, hr, detail_json)
+                    VALUES (?, 0, 75.0, ?)
+                    """,
+                    (shifted_time, legacy_detail),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO sync_meta(key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    ("watch_pulse_arrhythmia_last_watch_time_ms", str(watch_time)),
+                )
+
+        import_watch_health(
+            self.database,
+            self.payload(
+                {
+                    "state": "supported",
+                    "reason_code": "no_records",
+                    "message": "支持读取，本次没有记录",
+                    "checked_at_ms": self.now_ms,
+                }
+            ),
+        )
+
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            rows = connection.execute(
+                "SELECT start_ms, detail_json FROM pulse_arrhythmia_local ORDER BY start_ms"
+            ).fetchall()
+            latest = connection.execute(
+                "SELECT value FROM sync_meta WHERE key = 'watch_pulse_arrhythmia_last_record_ms'"
+            ).fetchone()["value"]
+        self.assertEqual(1, len(rows))
+        self.assertEqual(watch_time, rows[0]["start_ms"])
+        self.assertEqual(watch_time, json.loads(rows[0]["detail_json"])["watch_start_ms"])
+        self.assertEqual(str(watch_time), latest)
 
     def test_unsupported_device_records_status_without_inventing_records(self):
         import_watch_health(
