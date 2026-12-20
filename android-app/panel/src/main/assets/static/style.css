@@ -4841,7 +4841,7 @@ html { overscroll-behavior-y: contain; }
 
 .watch-battery-indicator {
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
