@@ -74,6 +74,7 @@ class PanelActivity : AppCompatActivity() {
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var ai: AiController
     private lateinit var hc: HealthConnectController
+    private lateinit var updater: PanelUpdateController
     private var lastSyncRevision = -1
     private val watchSync: WatchConnectSyncController by lazy {
         WatchConnectSyncController(applicationContext) {
@@ -311,6 +312,24 @@ class PanelActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isDestroyed && !isFinishing && ::web.isInitialized) {
                     web.evaluateJavascript("window.__onHcEvent && window.__onHcEvent($event)", null)
+                }
+            }
+        }
+        updater = PanelUpdateController(
+            applicationContext,
+            { url ->
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }.onFailure { notifyUser("无法打开外部浏览器") }
+                    }
+                }
+            },
+        ) { event ->
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing && ::web.isInitialized) {
+                    web.evaluateJavascript("window.__onUpdateEvent && window.__onUpdateEvent($event)", null)
                 }
             }
         }
@@ -1296,6 +1315,25 @@ class PanelActivity : AppCompatActivity() {
         @JavascriptInterface
         fun hcWrite(mode: String): String = runCatching { hc.write(mode) }
             .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "写入失败") }.toString()
+
+        @JavascriptInterface
+        fun appUpdateState(): String = updater.state().toString()
+
+        @JavascriptInterface
+        fun appUpdateCheck(silent: Boolean): String = runCatching { updater.check(silent) }
+            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "检查更新失败") }.toString()
+
+        @JavascriptInterface
+        fun appUpdateSetAuto(enabled: Boolean): String = runCatching { updater.setAutoCheck(enabled) }
+            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "保存失败") }.toString()
+
+        @JavascriptInterface
+        fun appUpdateIgnore(tag: String): String = runCatching { updater.ignoreVersion(tag) }
+            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "保存失败") }.toString()
+
+        @JavascriptInterface
+        fun appUpdateOpenUrl(kind: String): String = runCatching { updater.openUrl(kind) }
+            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "无法打开链接") }.toString()
     }
 
     private fun handleLocalApi(path: String, uri: Uri): WebResourceResponse {
