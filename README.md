@@ -5,8 +5,8 @@
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
-    <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Required-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.6.15-orange.svg" alt="Version v1.6.15" /></a>
+    <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.0-orange.svg" alt="Version v1.7.0" /></a>
   </p>
 </div>
 
@@ -15,7 +15,7 @@
 </p>
 
 > [!IMPORTANT]
-> **使用前提：需要 Root 权限。** 自动读取本机「华为运动健康」数据库（`hihealth_003.db`）并恢复 SQLCipher 密钥需要设备已获取 **Root 权限**（Magisk / KernelSU / APatch）；未 Root 设备仅支持手动导入已准备好的本地数据库或全量解密 ZIP。
+> **自动读取本机数据库需要 Root 权限。** 自动读取本机「华为运动健康」数据库（`hihealth_003.db`）并恢复 SQLCipher 密钥需要设备已获取 **Root 权限**（Magisk / KernelSU / APatch）；未 Root 设备可使用穿戴设备互联，或手动导入已准备好的本地数据库或全量解密 ZIP。
 
 > [!NOTE]
 > **UI 现状说明：** 随着功能的日益完善以及多个分支 / PR 的持续合入，目前部分页面的 UI 界面会稍显混乱，存在视觉与交互不统一的情况。在接下来的 **1～2 个月内**，我们将着重优化并统一整体 UI 表现。
@@ -66,7 +66,7 @@ Health Panel 现支持通过可选的独立会话连接华为穿戴设备，在�
 ## 快速开始
 
 ### 1. 安装应用
-1. 下载 [Release APK](https://github.com/CCCche/huawei-health-panel/releases) 或自行编译调试包（`android-app/panel/build/outputs/apk/debug/panel-debug.apk`；调试包与发行版签名不同，切换安装需先卸载旧版）。
+1. 下载 [Release APK](https://github.com/CCCche/huawei-health-panel/releases) 或自行编译调试包（`android-app/panel/build/outputs/apk/debug/panel-debug.apk`；自行构建的签名可能与发行版不同，切换前请先备份数据）。
 2. 打开 **Health Panel**：已 Root 设备可直接点击同步自动解密导入，也可在「更多」中手动导入本地数据库或已解密的全量 ZIP。
 
 ### 2. 测试内置 MCP Server
@@ -126,6 +126,8 @@ cd android-app
 
 ## 隐私与安全声明
 
+- 默认启动时会访问 GitHub Releases API 检查更新，可在「更多」中关闭。
+
 - 仓库不包含任何个人健康数据库、凭据、密钥或真实个人域名。
 - 数据默认 100% 本地离线解析；地图轨迹仅放行高德公开瓦片域名（`autonavi.com`）。
 - Root 提权仅用于恢复本机数据库密钥，请仅在个人可控设备运行并妥善保管导出的明文 SQLite 与 MCP Token。
@@ -154,6 +156,13 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.0`（`versionCode = 90`）
+
+- 合入 [PR #4](https://github.com/CCCche/huawei-health-panel/pull/4)，支持直接连接华为穿戴设备。可在「健康数据来源」切换本地与互联数据，具体功能取决于设备支持情况。
+- 优化压力与情绪页面、睡眠作息展示和中文文案，调整顶部穿戴设备电量显示。
+- 新增启动时自动检查 GitHub 正式版，发现新版后可点击下载 APK 并手动安装。可在「更多」中关闭自动检查或随时手动检查。
+- 修复部分心搏间期数据导致同步失败的问题，改善穿戴设备会话过期后的重试和同步状态显示。
 
 ### `v1.6.1 – v1.6.15`（`versionCode = 89`）
 - **心脏健康研究与心率页增强**：解析 `Plugin_heartstudy_heart.db` 真实测量记录与报告；导入华为运动健康「脉搏波心律失常分析」；新增本软件独立 RR 间期心律分类算法（`IMPORT_SCHEMA = 10`）。
