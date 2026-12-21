@@ -368,10 +368,12 @@ def request(database, path, query):
                     return _reply(200, _ecg_record(database, int(record_id)))
                 return _reply(200, list_records(database, include_preview=True))
             if path == "/api/v1/dashboard/metric":
-                metric = arg("type", "")
+                metric = arg("type", "").strip().lower()
                 detail = get_metric_detail(database, metric, scope=arg("scope", "W"), end_date=arg("end"))
                 if metric == "heart_rate":
-                    detail["latest_ecg"] = next(iter(list_records(database, days=1, include_preview=True)["records"]), None)
+                    ecg = list_records(database, include_preview=True, limit=1)
+                    detail["has_ecg"] = ecg["available"]
+                    detail["latest_ecg"] = next(iter(ecg["records"]), None)
                     arrhythmia, arrhythmia_details = pulse_arrhythmia_data(database)
                     detail["pulse_arrhythmia"] = {
                         "detections": arrhythmia,

@@ -357,8 +357,10 @@ def classify_waveform(samples, sample_rate_hz):
     )
 
 
-def list_records(database, days=None, include_waveform=False, include_preview=False):
+def list_records(database, days=None, include_waveform=False, include_preview=False, *, limit=None):
     records = []
+    if limit is None:
+        limit = 20 if include_waveform else 500
     if Path(database).is_file():
         with closing(open_health_db(database, readonly=True)) as con:
             if _has_records(con):
@@ -366,7 +368,6 @@ def list_records(database, days=None, include_waveform=False, include_preview=Fa
                 if latest:
                     start = (date.fromisoformat(latest) - timedelta(days=days - 1)).isoformat() if days else ""
                     fields = _FIELDS + (", waveform_gz" if include_waveform or include_preview else "")
-                    limit = 20 if include_waveform else 500
                     for index, row in enumerate(con.execute(
                         f"SELECT {fields} FROM ecg_records WHERE date >= ? ORDER BY start_ms DESC LIMIT ?", (start, limit))):
                         preview = include_preview and index < 50
