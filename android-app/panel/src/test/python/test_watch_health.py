@@ -138,7 +138,7 @@ class WatchHealthImportTest(unittest.TestCase):
             self.assertEqual(55, day["stress_avg"])
             self.assertEqual(1, day["stress_count"])
             self.assertEqual(54, day["hrv_avg"])
-            self.assertEqual(32.1, day["skin_temp_baseline_delta"])
+            self.assertIsNone(day["skin_temp_baseline_delta"])
             self.assertEqual(36.8, day["temp_avg"])
             self.assertEqual(60, day["sleep_total_min"])
             self.assertEqual(30, day["sleep_deep_min"])

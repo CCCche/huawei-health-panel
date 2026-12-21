@@ -465,6 +465,20 @@ def _reconstruct_overnight_history(
     return out
 
 
+def _wrist_temperature_delta(value):
+    # Older wearable imports wrote Celsius samples (20–42 °C) into this column.
+    # The original measurements are already in vitals_points. Do not chart those
+    # duplicate values as overnight deviations or modify the imported database.
+    return None if isinstance(value, (int, float)) and 20 <= value <= 42 else value
+
+
+def _daily_record(row):
+    result = dict(row)
+    if "skin_temp_baseline_delta" in result:
+        result["skin_temp_baseline_delta"] = _wrist_temperature_delta(result["skin_temp_baseline_delta"])
+    return result
+
+
 def _compute_overnight_vitals(
     con,
     latest_night_row: dict[str, Any] | None,
@@ -472,6 +486,7 @@ def _compute_overnight_vitals(
 ) -> dict[str, Any] | None:
     if not latest_night_row and not daily_30d:
         return None
+    daily_30d = [_daily_record(row) for row in daily_30d]
     by_date = {r["date"]: r for r in daily_30d}
     target_date = (latest_night_row or {}).get("date") or (daily_30d[-1]["date"] if daily_30d else None)
     if not target_date:
@@ -589,9 +604,10 @@ def _compute_overnight_vitals(
         },
     ]
 
-    if d_row.get("skin_temp_baseline_delta") is not None:
-        specs.append({"key": "skin_temperature", "label": "夜间腕温", "metric": "skin_temperature",
-                      "val": d_row["skin_temp_baseline_delta"], "low": None, "high": None, "digits": 1, "unit": "°C"})
+    wrist_delta = _wrist_temperature_delta(d_row.get("skin_temp_baseline_delta"))
+    if wrist_delta is not None:
+        specs.append({"key": "skin_temperature", "label": "腕温基线偏差", "metric": "skin_temperature",
+                      "val": wrist_delta, "low": None, "high": None, "digits": 1, "unit": "°C"})
 
     items: list[dict[str, Any]] = []
     for sp in specs:
@@ -2014,13 +2030,10 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
         prev_end = str(end_d - dt.timedelta(days=days))
         prev_start = str(end_d - dt.timedelta(days=2 * days - 1))
 
-        cur_days = [
-            dict(r)
-            for r in con.execute(
-                "SELECT * FROM daily_summary WHERE date >= ? AND date <= ? ORDER BY date ASC;",
-                (cur_start, latest_date),
-            )
-        ]
+        cur_days = _fetch_daily_rows(con, cur_start, latest_date)
+        latest_skin = con.execute(
+            "SELECT value FROM vitals_points WHERE metric = 'skin_temperature' ORDER BY ts_ms DESC LIMIT 1"
+        ).fetchone()
         prev_days = [
             dict(r)
             for r in con.execute(
@@ -2068,7 +2081,7 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
             """
         ).fetchone()
         recent_14d = [
-            dict(r)
+            _daily_record(r)
             for r in con.execute(
                 "SELECT * FROM (SELECT * FROM daily_summary ORDER BY date DESC LIMIT 14) ORDER BY date ASC;"
             )
@@ -2195,6 +2208,7 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
         },
         "sync_status": sync_status,
         "latest_day": latest_day,
+        "latest_skin_temperature": latest_skin["value"] if latest_skin else None,
         "latest_night_sleep": latest_night_clean,
         "kpis": kpis,
         "daily_series": cur_days,
@@ -2277,7 +2291,7 @@ def get_day_detail(db_path: str | Path, date_str: str | None = None) -> dict[str
         "date": date_str,
         "prev_date": prev_row["d"] if prev_row else None,
         "next_date": next_row["d"] if next_row else None,
-        "daily": dict(daily_row) if daily_row else None,
+        "daily": _daily_record(daily_row) if daily_row else None,
         "sleep_sessions": sleeps,
         "vitals": dict(vitals),
         "workouts": workouts,
@@ -2671,6 +2685,7 @@ METRIC_TITLES = {
     "temperature": "温度",
     "body_temperature": "体温",
     "skin_temperature": "腕温",
+    "skin_temperature_absolute": "皮肤温度",
     "heart_rate": "心率",
     "resting_hr": "静息心率",
     "sleep": "睡眠",
@@ -2749,7 +2764,7 @@ def _build_highlight(
 
 def _fetch_daily_rows(con, start_str: str, end_str: str) -> list[dict[str, Any]]:
     return [
-        dict(r)
+        _daily_record(r)
         for r in con.execute(
             "SELECT * FROM daily_summary WHERE date >= ? AND date <= ? ORDER BY date ASC;",
             (start_str, end_str),
@@ -3087,36 +3102,55 @@ def get_metric_detail(
             "db_max_date": str(db_max_d),
         }
 
-        if mtype == "temperature":
+        if mtype in ("temperature", "skin_temperature_absolute"):
             days = _fetch_daily_rows(con, str(cur_start), str(anchor_end))
-            history = _fetch_daily_rows(con, str(anchor_end - dt.timedelta(days=30)),
-                                        str(anchor_end - dt.timedelta(days=1)))
-            prior_wrist = [row["skin_temp_baseline_delta"] for row in history
-                           if row.get("skin_temp_baseline_delta") is not None]
+            combined = mtype == "temperature"
+            if combined:
+                history = _fetch_daily_rows(con, str(anchor_end - dt.timedelta(days=30)),
+                                            str(anchor_end - dt.timedelta(days=1)))
+                prior_wrist = [row["skin_temp_baseline_delta"] for row in history
+                               if row.get("skin_temp_baseline_delta") is not None]
+                base_resp["typical_band"] = _pct_band(prior_wrist) if len(prior_wrist) >= 5 else None
 
             def average(rows, key):
                 values = [row[key] for row in rows if row.get(key) is not None]
                 return round(sum(values) / len(values), 2) if values else None
 
             if sc == "D":
-                body_points = []
+                points = {}
+                metrics = ("body_temperature", "skin_temperature") if combined else ("skin_temperature",)
                 for row in con.execute(
-                    "SELECT ts_iso, value FROM vitals_points WHERE metric='body_temperature' AND date=? ORDER BY ts_ms",
-                    (str(anchor_end),),
+                    "SELECT metric, ts_ms, ts_iso, value FROM vitals_points WHERE date=? AND metric IN (" +
+                    ",".join("?" for _ in metrics) + ") ORDER BY ts_ms", (str(anchor_end), *metrics),
                 ):
                     stamp = dt.datetime.fromisoformat(row["ts_iso"])
-                    body_points.append({"minute": stamp.hour * 60 + stamp.minute + stamp.second / 60,
-                                        "label": stamp.strftime("%H:%M"), "body": row["value"]})
-                base_resp.update(temperature_points=body_points,
-                                 daily_body=average(days, "temp_avg"),
-                                 daily_wrist=average(days, "skin_temp_baseline_delta"))
+                    point = points.setdefault(row["ts_ms"], {
+                        "minute": stamp.hour * 60 + stamp.minute + stamp.second / 60,
+                        "label": stamp.strftime("%H:%M"),
+                    })
+                    key = ("body" if row["metric"] == "body_temperature" else "skin") if combined else "value"
+                    point[key] = row["value"]
+                base_resp["temperature_points"] = list(points.values())
+                if combined:
+                    base_resp.update(daily_body=average(days, "temp_avg"),
+                                     daily_wrist=average(days, "skin_temp_baseline_delta"))
             else:
-                base_resp["temperature_points"] = [
-                    {"label": label, "tick": tick, "body": average(rows, "temp_avg"),
-                     "wrist": average(rows, "skin_temp_baseline_delta")}
-                    for _, tick, label, rows in _group_period_slots(days, cur_start, anchor_end, sc)
-                ]
-            base_resp["typical_band"] = _pct_band(prior_wrist) if len(prior_wrist) >= 5 else None
+                by_date = {row["date"]: row for row in days}
+                for day, value in con.execute(
+                    "SELECT date, AVG(value) FROM vitals_points WHERE metric='skin_temperature' "
+                    "AND date BETWEEN ? AND ? GROUP BY date", (str(cur_start), str(anchor_end)),
+                ):
+                    by_date.setdefault(day, {"date": day})["skin"] = value
+                points = []
+                for _, tick, label, rows in _group_period_slots(by_date.values(), cur_start, anchor_end, sc):
+                    point = {"label": label, "tick": tick}
+                    if combined:
+                        point.update(body=average(rows, "temp_avg"), skin=average(rows, "skin"),
+                                     wrist=average(rows, "skin_temp_baseline_delta"))
+                    else:
+                        point["value"] = average(rows, "skin")
+                    points.append(point)
+                base_resp["temperature_points"] = points
             return base_resp
 
         if mtype in ("body_temperature", "skin_temperature"):

@@ -1840,7 +1840,9 @@
         }, 250);
         mainContent.classList.add("ptr-spring-back");
         mainContent.style.transform = isMobileViewport() ? "translate3d(0, 44px, 0)" : "translate3d(0, 32px, 0)";
-        safetyTimer = setTimeout(resetIdle, 45000);
+        // A wearable transfer can exceed 45 seconds while still making progress.
+        // Its native connection controller owns the timeout and reports the result.
+        if (!localSyncState.independent) safetyTimer = setTimeout(resetIdle, 45000);
         if (!localSyncState.busy) {
           triggerLocalSync(false, "pull");
         }
@@ -1937,7 +1939,9 @@
   }
 
   function startSilentWatchSync() {
-    if (typeof window.__panelNative?.beginWatchConnectSync !== "function") {
+    if (silentWatchSyncActive) return;
+    const native = window.__panelNative;
+    if (typeof native?.beginWatchPullSync !== "function") {
       finishSilentWatchSync({ error: true, short_label: "同步失败" });
       return;
     }
@@ -1946,13 +1950,34 @@
     silentWatchSyncActive = true;
     clearTimeout(silentWatchSyncTimer);
     const startedAt = performance.now();
+    const initialVersion = readWatchConnectSyncState().version;
     ptrController?.setProgress(8, "正在连接设备");
-    window.__panelNative.beginWatchConnectSync();
-    const poll = () => {
+    try {
+      native.beginWatchPullSync();
+    } catch (_) {
+      finishSilentWatchSync({ error: true, short_label: "未能启动同步" });
+      return;
+    }
+    const poll = async () => {
       if (token !== silentWatchSyncToken) return;
       const state = readWatchConnectSyncState();
+      if (state.version <= initialVersion) {
+        if (performance.now() - startedAt >= 5000 &&
+            !["permission", "preparing", "connecting"].includes(state.phase)) {
+          finishSilentWatchSync({ error: true, short_label: "未能启动同步" });
+          return;
+        }
+        silentWatchSyncTimer = setTimeout(poll, 140);
+        return;
+      }
       if (state.phase === "success") {
-        finishSilentWatchSync({ error: false, short_label: "100%" });
+        ptrController?.setProgress(95, "正在刷新页面数据");
+        const result = await refreshDashboardAfterSync();
+        if (token !== silentWatchSyncToken) return;
+        try { native.recordWatchPullRefresh?.(result); } catch (_) {}
+        finishSilentWatchSync(result === "failed"
+          ? { error: true, short_label: "已同步，页面刷新失败" }
+          : { error: false, short_label: "100%" });
         return;
       }
       if (state.phase === "error") {
@@ -1960,21 +1985,23 @@
         renderSummarySyncFailure();
         return;
       }
+      if (state.phase === "idle" || state.phase === "cancelled") {
+        finishSilentWatchSync({ error: true, short_label: "同步已取消" });
+        return;
+      }
       if (state.phase === "choose") {
         window.__panelNative?.dismissWatchConnectSync?.();
         finishSilentWatchSync({ error: true, short_label: "请先绑定" });
         return;
       }
-      if (state.phase !== "idle") {
-        ptrController?.setProgress(
-          watchSyncPercent(state, startedAt, performance.now()),
-          deviceTerminology(
-            state.detail || state.headline || (
-              state.phase === "preparing" ? "正在准备连接" : "正在连接并同步"
-            ),
+      ptrController?.setProgress(
+        watchSyncPercent(state, startedAt, performance.now()),
+        deviceTerminology(
+          state.detail || state.headline || (
+            state.phase === "preparing" ? "正在准备连接" : "正在连接并同步"
           ),
-        );
-      }
+        ),
+      );
       silentWatchSyncTimer = setTimeout(poll, 140);
     };
     silentWatchSyncTimer = setTimeout(poll, 100);
@@ -4596,10 +4623,10 @@
   async function refreshDashboardAfterSync() {
     if (activeCt || restoringNavigation) {
       dashboardRefreshPending = true;
-      return;
+      return "deferred";
     }
     try {
-      if (!(await loadOverview(30, { afterSync: true }))) return;
+      if (!(await loadOverview(30, { afterSync: true }))) return "deferred";
       const route = navigationRoute;
       if (currentTab === "workouts") {
         await loadWorkouts(currentSportFilter, { skipDetail: route.view === "workout" || route.view === "overlay" });
@@ -4608,15 +4635,25 @@
       }
       if (activeCt || restoringNavigation) {
         dashboardRefreshPending = true;
-        return;
+        return "deferred";
       }
-      if (route !== navigationRoute) return;
+      if (route !== navigationRoute) return "deferred";
       if (allHealthOpen && overviewCache) renderAllHealthView(overviewCache);
       if (detailState) await fetchAndRenderMetricDetail({ keepDisplay: true });
       else if (proInsightsOpen) await fetchAndRenderProInsights();
       else if (route.view === "workout" && route.workoutId) await loadWorkoutDetail(route.workoutId);
-    } catch (_) {}
+      return "refreshed";
+    } catch (_) {
+      return "failed";
+    }
   }
+
+  window.__onWatchPanelForeground = function () {
+    // A fresh WebView already loads the overview during initialization.
+    if (overviewCache && localSyncState.independent && !silentWatchSyncActive && !sourceModeSwitching) {
+      return refreshDashboardAfterSync();
+    }
+  };
 
   window.__onLocalSyncStatus = function (st) {
     if (!st || typeof st !== "object") return;
@@ -8243,7 +8280,7 @@
   }
 
   function normalizeTemperatureMetric(metric) {
-    return metric === "body_temperature" || metric === "skin_temperature" ? "temperature" : metric;
+    return ["body_temperature", "skin_temperature", "skin_temperature_absolute"].includes(metric) ? "temperature" : metric;
   }
 
   function defaultMetricScope(metric) {
@@ -10918,7 +10955,7 @@
     const scope = data.scope || detailState.scope;
     const daily = scope === "D";
     const values = data.temperature_points || [];
-    const formatBody = (value) => Number.isFinite(value) ? `${fmtNum(value, 1)} °C` : "—";
+    const formatAbsolute = (value) => Number.isFinite(value) ? `${fmtNum(value, 1)} °C` : "—";
     const formatWrist = (value) => Number.isFinite(value) ? `${signedTemperature(value)} °C` : "—";
     renderWithGlassSegments(body, `
       <div id="temperature-scope-bar" class="scope-seg" role="group" aria-label="时间范围">
@@ -10933,7 +10970,8 @@
         </div>
         <div class="temperature-readouts">
           <div class="temperature-body"><span>体温</span><strong id="temperature-body">—</strong></div>
-          <div class="temperature-wrist"><span>腕温 · 基线偏差</span><strong id="temperature-wrist">—</strong></div>
+          <div class="temperature-skin"><span>皮肤温度</span><strong id="temperature-skin">—</strong></div>
+          <div class="temperature-wrist"><span>腕温基线偏差</span><strong id="temperature-wrist">—</strong></div>
         </div>
         <p class="card-note" id="temperature-label"></p>
         <div class="svg-chart-wrap" id="temperature-plot"></div>
@@ -10955,25 +10993,29 @@
     });
 
     const bodyReadout = $("temperature-body");
+    const skinReadout = $("temperature-skin");
     const wristReadout = $("temperature-wrist");
     const label = $("temperature-label");
     const bodyValues = values.map((p) => p.body).concat(daily ? [data.daily_body] : []).filter(Number.isFinite);
+    const skinValues = values.map((p) => p.skin).filter(Number.isFinite);
     const wristValues = values.map((p) => p.wrist).concat(daily ? [data.daily_wrist] : []).filter(Number.isFinite);
-    if (!bodyValues.length && !wristValues.length) {
-      label.textContent = "本周期暂无体温或腕温记录";
+    if (!bodyValues.length && !skinValues.length && !wristValues.length) {
+      label.textContent = "本周期暂无温度记录";
       return;
     }
 
     const width = 320, height = 188, left = 34, right = 284, top = 17, bottom = 162;
-    const warm = "var(--apple-orange)", cool = "var(--apple-purple)";
+    const warm = "var(--apple-orange)", skin = "var(--apple-teal)", cool = "var(--apple-purple)";
     const x = (point, index) => daily
       ? left + point.minute / 1440 * (right - left)
       : values.length === 1 ? (left + right) / 2 : left + index * (right - left) / (values.length - 1);
-    const bodyLow = Math.min(35.5, ...bodyValues), bodyHigh = Math.max(37.5, ...bodyValues);
+    const absoluteValues = bodyValues.concat(skinValues);
+    const absoluteLow = Math.min(35.5, ...absoluteValues), absoluteHigh = Math.max(37.5, ...absoluteValues);
+    const absoluteTone = bodyValues.length ? warm : skin;
     const band = data.typical_band || [];
     const wristLimit = Math.max(1, ...wristValues.concat(band).map(Math.abs));
     const scale = (low, high) => (value) => bottom - (value - low) / (high - low) * (bottom - top);
-    const yBody = scale(bodyLow, bodyHigh), yWrist = scale(-wristLimit, wristLimit);
+    const yAbsolute = scale(absoluteLow, absoluteHigh), yWrist = scale(-wristLimit, wristLimit);
     function series(key, y, color, dashed = false) {
       let path = "";
       let connected = false;
@@ -10999,20 +11041,21 @@
       ? [0, 360, 720, 1080, 1440].map((minute) => ({ px: x({ minute }), tick: `${minute / 60}时` }))
       : values.flatMap((point, index) => point.tick ? [{ px: x(point, index), tick: point.tick }] : []);
     const plot = $("temperature-plot");
-    plot.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="体温与腕温偏差叠加图">
-      <text x="2" y="10" fill="${warm}" font-size="9">°C</text>
-      <text x="316" y="10" fill="${cool}" text-anchor="end" font-size="9">Δ°C</text>
+    plot.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="体温、皮肤温度及腕温基线偏差">
+      ${absoluteValues.length ? `<text x="2" y="10" fill="${absoluteTone}" font-size="9">°C</text>` : ""}
+      ${wristValues.length ? `<text x="316" y="10" fill="${cool}" text-anchor="end" font-size="9">Δ°C</text>` : ""}
       ${wristValues.length && band.length ? `<rect x="${left}" y="${yWrist(band[1])}" width="${right - left}"
         height="${Math.max(1, yWrist(band[0]) - yWrist(band[1]))}" fill="${cool}" opacity=".12"/>` : ""}
       ${[0, .25, .5, .75, 1].map((fraction) => {
         const y = bottom - fraction * (bottom - top);
         return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="var(--border)"
           ${fraction === .5 && wristValues.length ? 'stroke-dasharray="4 3"' : ""}/>
-          <text x="2" y="${y + 3}" fill="${warm}" font-size="9">${fmtNum(bodyLow + (bodyHigh - bodyLow) * fraction, 1)}</text>
-          <text x="316" y="${y + 3}" fill="${cool}" text-anchor="end" font-size="9">${signedTemperature(wristLimit * (fraction * 2 - 1))}</text>`;
+          ${absoluteValues.length ? `<text x="2" y="${y + 3}" fill="${absoluteTone}" font-size="9">${fmtNum(absoluteLow + (absoluteHigh - absoluteLow) * fraction, 1)}</text>` : ""}
+          ${wristValues.length ? `<text x="316" y="${y + 3}" fill="${cool}" text-anchor="end" font-size="9">${signedTemperature(wristLimit * (fraction * 2 - 1))}</text>` : ""}`;
       }).join("")}
-      ${series("body", yBody, warm)}
-      ${daily && !values.length ? dailyLine(data.daily_body, yBody, warm, "body") : ""}
+      ${series("body", yAbsolute, warm)}
+      ${series("skin", yAbsolute, skin)}
+      ${daily && !values.some((point) => Number.isFinite(point.body)) ? dailyLine(data.daily_body, yAbsolute, warm, "body") : ""}
       ${daily ? dailyLine(data.daily_wrist, yWrist, cool, "wrist") : series("wrist", yWrist, cool, true)}
       <line id="temperature-cursor" y1="${top}" y2="${bottom}" stroke="var(--text-2)" opacity=".58" visibility="hidden"/>
       ${ticks.map(({px, tick}) => `<text x="${px}" y="180" text-anchor="middle" font-size="9" fill="var(--text-2)">${escapeHtml(tick)}</text>`).join("")}
@@ -11024,7 +11067,8 @@
       if (index === lastIndex) return;
       lastIndex = index;
       const point = values[index];
-      bodyReadout.textContent = formatBody(point?.body ?? (daily && !values.length ? data.daily_body : null));
+      bodyReadout.textContent = formatAbsolute(point?.body ?? (daily && !values.some((p) => Number.isFinite(p.body)) ? data.daily_body : null));
+      skinReadout.textContent = formatAbsolute(point?.skin);
       wristReadout.textContent = formatWrist(daily ? data.daily_wrist : point?.wrist);
       label.textContent = [point?.label || data.anchor_date, daily && wristValues.length ? "腕温虚线为当晚偏差" : ""].filter(Boolean).join(" · ");
       const cursor = $("temperature-cursor");
@@ -11044,7 +11088,7 @@
     }
     svg.onpointerdown = (event) => { svg.setPointerCapture(event.pointerId); scrub(event); };
     svg.onpointermove = (event) => { if (svg.hasPointerCapture(event.pointerId)) scrub(event); };
-    select(values.findLastIndex((point) => Number.isFinite(point.body) || Number.isFinite(point.wrist)), false);
+    select(values.findLastIndex((point) => [point.body, point.skin, point.wrist].some(Number.isFinite)), false);
   }
 
   function ecgPreview(samples) {
@@ -15264,7 +15308,8 @@
       { metric: "ecg", scope: "W", title: "心电图", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: "查看记录" },
       { metric: "temperature", scope: "W", title: "温度", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)",
         val: [latest.temp_last == null ? "" : `体温 ${fmtNum(latest.temp_last, 1)} °C`,
-          latest.skin_temp_baseline_delta == null ? "" : `腕温 ${signedTemperature(latest.skin_temp_baseline_delta)} °C`].filter(Boolean).join(" · ") || "体温与腕温" },
+          data.latest_skin_temperature == null ? "" : `皮肤 ${fmtNum(data.latest_skin_temperature, 1)} °C`,
+          latest.skin_temp_baseline_delta == null ? "" : `腕温偏差 ${signedTemperature(latest.skin_temp_baseline_delta)} °C`].filter(Boolean).join(" · ") || "体温、皮肤温度与腕温偏差" },
       { metric: "resting_hr", scope: "W", title: "静息心率", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hr_rest).value, 0)} 次/分` },
       { metric: "hrv", scope: "W", title: "心率变异性", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last).value, 1)} 毫秒` },
       { metric: "spo2", scope: "W", title: "血氧饱和度", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.spo2_avg).value, 1)}%` },

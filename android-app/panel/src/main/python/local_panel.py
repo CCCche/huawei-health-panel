@@ -54,6 +54,7 @@ _optional_tables = {
     "sample_point": "type_id start_time value merged",
 }
 _normalized_tables = {"daily_summary", "sleep_sessions", "workouts", "vitals_points"}
+_temperature_source_meta = "huawei_temperature_dictionary_v1"
 _source_modified_tables = (
     "hihealth_stat_day",
     "sample_point",
@@ -213,7 +214,14 @@ def import_snapshot(
                             "body_composition": extract_body_composition(source_db, timezone, now_ms, body_since),
                             "sync_meta": meta,
                         })
-                        vitals = extract_vitals(source_db, timezone, now_ms, min_mod_ms, hourly_start_ms)
+                        backfill_temperature = incremental and not target.execute(
+                            "SELECT 1 FROM sync_meta WHERE key = ?",
+                            (_temperature_source_meta,),
+                        ).fetchone()
+                        vitals = extract_vitals(
+                            source_db, timezone, now_ms, min_mod_ms, hourly_start_ms,
+                            backfill_temperature=backfill_temperature,
+                        )
                         check_cancel()
                         upsert_batch(target, {"vitals_points": vitals,
                                               "ecg_records": extract_ecg(source_db, timezone, now_ms)})
@@ -232,17 +240,21 @@ def import_snapshot(
                                 VALUES (?, ?, ?, ?)
                             """, extract_local_arrhythmia(source_db))
                         temperature_days = sorted({point["date"] for point in vitals
-                                                   if point["metric"] == "body_temperature"})
+                                                   if point["metric"] in ("body_temperature", "skin_temperature")})
                         temperature_summary = []
                         for day in temperature_days:
                             points = [row[0] for row in target.execute(
                                 "SELECT value FROM vitals_points WHERE metric='body_temperature' AND date=? ORDER BY ts_ms", (day,))]
+                            summary = {"date": day}
                             if points:
-                                temperature_summary.append({
-                                    "date": day, "temp_min": min(points), "temp_max": max(points),
-                                    "temp_avg": sum(points) / len(points), "temp_last": points[-1],
-                                })
-                        upsert_batch(target, {"daily_summary": temperature_summary, "synced_at_ms": now_ms})
+                                summary.update(temp_min=min(points), temp_max=max(points),
+                                               temp_avg=sum(points) / len(points), temp_last=points[-1])
+                            temperature_summary.append(summary)
+                        upsert_batch(target, {
+                            "daily_summary": temperature_summary,
+                            "sync_meta": {_temperature_source_meta: "1"},
+                            "synced_at_ms": now_ms,
+                        })
                         daily_total = target.execute("SELECT COUNT(*) FROM daily_summary;").fetchone()[0]
                         workouts_total = target.execute("SELECT COUNT(*) FROM workouts;").fetchone()[0]
                         _finalize(target)
