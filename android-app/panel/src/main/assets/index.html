@@ -45,7 +45,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=132">
+  <link rel="stylesheet" href="/static/style.css?v=133">
   <link rel="stylesheet" href="/static/ai-insight.css?v=4">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
@@ -557,6 +557,31 @@
             </button>
           </div>
 
+          <div class="card" id="more-update-card">
+            <div class="card-header">
+              <h2 class="card-title">版本与更新</h2>
+            </div>
+            <div class="settings-row settings-row-action">
+              <div>
+                <div class="row-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span>软件版本</span>
+                  <span id="app-update-badge" class="web-status">v1.6.15</span>
+                </div>
+                <div class="row-sub" id="app-update-summary">点击右侧检查是否有新版本发布</div>
+              </div>
+              <button class="liquid-pill pill-action-btn" id="app-update-check-btn" type="button">检查更新</button>
+            </div>
+            <div class="settings-row">
+              <div>
+                <div class="row-title">启动时自动检测更新</div>
+                <div class="row-sub">发现新版本时提示，无更新或网络异常时不弹窗打扰</div>
+              </div>
+              <button type="button" class="ios-switch-btn" id="app-update-auto-switch" role="switch" aria-checked="true" aria-label="启动时自动检测更新">
+                <span class="ios-switch is-on" aria-hidden="true"><span class="ios-switch-knob"></span></span>
+              </button>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-header">
               <h2 class="card-title">本地数据库统计</h2>
@@ -590,6 +615,18 @@
             <button type="button" class="glass-modal-close-btn" id="hc-close">完成</button>
           </div>
           <div class="ai-modal-scroll" id="hc-content"></div>
+        </div>
+      </dialog>
+      <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
+
+      <!-- 版本更新详情弹窗 -->
+      <dialog id="app-update-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="app-update-title">
+        <div class="glass-modal-surface">
+          <div class="glass-modal-header">
+            <h2 id="app-update-title" class="glass-modal-title">发现新版本</h2>
+            <button type="button" class="glass-modal-close-btn" id="app-update-close">稍后</button>
+          </div>
+          <div class="ai-modal-scroll" id="app-update-content"></div>
         </div>
       </dialog>
       <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
@@ -894,5 +931,6 @@
   <script src="/static/training-plan.js?v=2"></script>
   <script src="/static/health-connect.js?v=2"></script>
   <script src="/static/web-server.js?v=3"></script>
+  <script src="/static/app-update.js?v=1"></script>
 </body>
 </html>
