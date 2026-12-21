@@ -852,23 +852,24 @@ def _compact_sleep_stage_bars(raw_stages_json: str | None, max_items: int = 24) 
     return bars
 
 
-def _sleep_stage_clock_segs(raw_stages_json: str | None, bed_h: float | None = None) -> list[list[Any]]:
-    intervals = _merge_night_stage_intervals(raw_stages_json)
-    if not intervals:
+def _sleep_stage_clock_segs(
+    raw_stages_json: str | None, asleep_ms: int | None, tz: dt.timezone,
+    bed_h: float | None, wake_h: float | None,
+) -> list[list[Any]]:
+    if asleep_ms is None or bed_h is None or wake_h is None:
         return []
+    asleep_at = dt.datetime.fromtimestamp(asleep_ms / 1000.0, tz=tz)
+    midnight = asleep_at.replace(hour=0, minute=0, second=0, microsecond=0)
+    # The sleep clock labels early-morning hours on the previous evening's axis.
+    if asleep_at.hour < 18:
+        midnight -= dt.timedelta(days=1)
+    origin_ms = midnight.timestamp() * 1000
     segs: list[list[Any]] = []
-    for code, s_ms, e_ms in intervals:
-        s_h = _ms_to_sleep_hour(s_ms)
-        e_h = _ms_to_sleep_hour(e_ms)
-        if s_h is None or e_h is None:
+    for code, s_ms, e_ms in _merge_night_stage_intervals(raw_stages_json):
+        s_h = max(bed_h, round((s_ms - origin_ms) / 3_600_000, 2))
+        e_h = min(wake_h, round((e_ms - origin_ms) / 3_600_000, 2))
+        if e_h <= s_h:
             continue
-        if bed_h is not None and s_h < bed_h - 1.5:
-            s_h = round(s_h + 24.0, 2)
-            e_h = round(e_h + 24.0, 2)
-        if e_h < s_h:
-            e_h = round(e_h + 24.0, 2)
-        if e_h - s_h < 0.03:
-            e_h = round(s_h + 0.03, 2)
         if segs and segs[-1][0] == code and s_h - segs[-1][2] <= 0.03:
             segs[-1][2] = max(segs[-1][2], e_h)
         else:
@@ -1012,7 +1013,7 @@ def _compute_summary_highlights(
     return {
         "steps_pacing": steps_pacing,
         "active_energy_7d": _build_7d_highlight("calories_kcal", 1.0, 0, "千卡", "燃烧的活动能量"),
-        "distance_7d": _build_7d_highlight("distance_m", 1000.0, 2, "公里", "步行+跑步距离"),
+        "distance_7d": _build_7d_highlight("distance_m", 1000.0, 2, "公里", "距离"),
     }
 
 
@@ -2676,8 +2677,8 @@ METRIC_TITLES = {
     "steps": "步数",
     "active_energy": "活动能量",
     "basal_energy": "静息能量",
-    "distance": "步行+跑步距离",
-    "hrv": "心率变异性 (HRV)",
+    "distance": "距离",
+    "hrv": "心率变异性",
     "spo2": "血氧饱和度",
     "stress": "压力与心理状态",
     "activity": "健身记录",
@@ -2821,6 +2822,175 @@ def _hrv_val(r: dict[str, Any]) -> float | None:
     if v is None and r.get("hrv_min") is not None and r.get("hrv_max") is not None:
         v = (float(r["hrv_min"]) + float(r["hrv_max"])) / 2.0
     return float(v) if v is not None else None
+
+
+EMOTION_LEVELS = {1: "unpleasant", 2: "peace", 3: "pleasant"}
+
+
+def _emotion_counts():
+    return dict(total=0, pleasant=0, peace=0, unpleasant=0)
+
+
+def _sum_emotions(counts):
+    result = _emotion_counts()
+    for count in counts:
+        for key in result:
+            result[key] += count[key]
+    return result
+
+
+def _build_emotion_rhythm(hourly: list[dict[str, int]]) -> dict[str, Any]:
+    totals = _sum_emotions(hourly)
+    sample_count = totals["total"]
+    result = {
+        "days": 30,
+        "sample_count": sample_count,
+        "most_pleasant": None,
+        "most_unpleasant": None,
+        "hourly": [dict(count, hour=hour) for hour, count in enumerate(hourly)],
+    }
+    if not sample_count:
+        return result
+
+    windows = [(hour, _sum_emotions((hourly[hour], hourly[(hour + 1) % 24]))) for hour in range(24)]
+    threshold = max(4, sample_count * 0.015)
+    candidates = [(hour, count) for hour, count in windows if count["total"] >= threshold]
+    if not candidates:
+        candidates = [(hour, count) for hour, count in windows if count["total"] >= 1]
+
+    def best_window(key, eligible):
+        if not eligible:
+            return None
+        prior = totals[key] / sample_count
+
+        def score(count):
+            return (count[key] + 6 * prior) / (count["total"] + 6)
+
+        start, count = max(eligible, key=lambda item: (score(item[1]), item[1]["total"], -item[0]))
+        end = (start + 2) % 24
+        return {
+            "start_hour": start,
+            "end_hour": end,
+            "label": f"{start:02d}:00–{end:02d}:00",
+            "sample_count": count["total"],
+            "count": count[key],
+            "ratio_pct": round(100 * count[key] / count["total"], 1),
+        }
+
+    pleasant = best_window("pleasant", candidates)
+    result["most_pleasant"] = pleasant
+    result["most_unpleasant"] = best_window("unpleasant", [
+        (hour, count) for hour, count in candidates if hour != pleasant["start_hour"] and count["unpleasant"] > 0
+    ])
+    return result
+
+
+def _build_stress_detail(con, start, end, scope, days, comparison_days):
+    daily = scope == "D"
+    rhythm_start = end - dt.timedelta(days=29)
+    hourly = [_emotion_counts() for _ in range(24)]
+    daily_emotions = defaultdict(_emotion_counts)
+    emotion_points = []
+    for row in con.execute(
+        """SELECT date, ts_iso, value FROM vitals_points
+           WHERE metric = 'emotion_status' AND date BETWEEN ? AND ?
+             AND value IN (1, 2, 3)
+           ORDER BY ts_ms""",
+        (str(min(start, rhythm_start)), str(end)),
+    ):
+        date = dt.date.fromisoformat(row["date"])
+        # The importer stores both date and ts_iso in the panel's local time.
+        hour, minute, second = map(int, row["ts_iso"][11:19].split(":"))
+        level = EMOTION_LEVELS[row["value"]]
+        if date >= rhythm_start:
+            hourly[hour][level] += 1
+            hourly[hour]["total"] += 1
+        if date >= start:
+            daily_emotions[row["date"]][level] += 1
+            daily_emotions[row["date"]]["total"] += 1
+            if daily:
+                emotion_points.append({
+                    "minute": hour * 60 + minute + second / 60,
+                    "time": row["ts_iso"][11:16],
+                    "value": int(row["value"]),
+                })
+
+    # Keep summary-only snapshots usable when a day has no source points.
+    for row in days:
+        if row["date"] not in daily_emotions:
+            counts = {key: int(row.get(f"emotion_{key}_count") or 0) for key in EMOTION_LEVELS.values()}
+            daily_emotions[row["date"]] = dict(counts, total=sum(counts.values()))
+
+    stress_points = []
+    buckets = []
+    current = _avg([row.get("stress_avg") for row in days], 1)
+    previous = _avg([row.get("stress_avg") for row in comparison_days], 1)
+    if daily:
+        hourly_stress = defaultdict(list)
+        for row in con.execute(
+            "SELECT ts_iso, value FROM vitals_points WHERE date = ? AND metric = 'stress' ORDER BY ts_ms",
+            (str(end),),
+        ):
+            hour, minute, second = map(int, row["ts_iso"][11:19].split(":"))
+            hourly_stress[hour].append(row["value"])
+            stress_points.append({
+                "minute": hour * 60 + minute + second / 60,
+                "time": row["ts_iso"][11:16],
+                "value": row["value"],
+            })
+        if stress_points:
+            current = _avg([point["value"] for point in stress_points], 1)
+        for hour in range(24):
+            values = hourly_stress[hour]
+            buckets.append({
+                "key": f"{hour:02d}",
+                "tick": f"{hour}时" if hour % 6 == 0 else "",
+                "scrub_title": f"{end} {hour:02d}:00 – {hour:02d}:59",
+                "min": round(min(values), 1) if values else None,
+                "max": round(max(values), 1) if values else None,
+                "avg": _avg(values, 1),
+                "count": len(values),
+            })
+    else:
+        # Supply every date to the shared grouping so points on days without
+        # a summary are assigned to their usual daily, weekly or monthly slot.
+        days_by_date = {row["date"]: row for row in days}
+        chart_days = [days_by_date.get(date, {"date": date}) for date in sorted(days_by_date.keys() | daily_emotions.keys())]
+        for key, tick, label, rows in _group_period_slots(chart_days, start, end, scope):
+            averages = [row["stress_avg"] for row in rows if row.get("stress_avg") is not None]
+            minimums = [row["stress_min"] for row in rows if row.get("stress_min") is not None]
+            maximums = [row["stress_max"] for row in rows if row.get("stress_max") is not None]
+            buckets.append({
+                "key": key,
+                "tick": tick,
+                "scrub_title": label,
+                "min": round(min(minimums or averages), 0) if minimums or averages else None,
+                "max": round(max(maximums or averages), 0) if maximums or averages else None,
+                "avg": _avg(averages, 1),
+                "emotion": _sum_emotions(daily_emotions[row["date"]] for row in rows),
+            })
+
+    labels = ("当日均值", "近 7 天均值") if daily else ("本期均值", "上期均值")
+    bars = [
+        {"label": label, "display": f"{value:g} 分", "pct": max(0, min(100, value)), "color": color}
+        for label, value, color in zip(labels, (current, previous), ("#AF52DE", "muted"))
+        if value is not None
+    ]
+    result = {
+        "hero": {"kicker": "压力均值" if daily else "本期均值",
+                 "primary": f"{current:g}" if current is not None else "-", "unit": "分",
+                 "range_label": _fmt_range_date_label(start, end, scope)},
+        "stress_average": current,
+        "emotion": _sum_emotions(daily_emotions.values()),
+        "emotion_rhythm_30d": _build_emotion_rhythm(hourly),
+        "buckets": buckets,
+        "highlights": [{"title": "压力负荷水平", "bars": bars}] if bars else [],
+    }
+    if daily:
+        result.update(emotion_points=emotion_points, stress_points=stress_points,
+                      stress_latest=stress_points[-1] if stress_points else None,
+                      hourly_available=bool(stress_points))
+    return result
 
 
 def get_metric_detail(
@@ -3091,6 +3261,7 @@ def get_metric_detail(
                     "range_label": base_resp["range_label"],
                 },
                 "week_strip": week_strip,
+                "week_label": _fmt_range_date_label(wk_mon, wk_sun, "W"),
                 "prev_week_end": str(wk_mon - dt.timedelta(days=1)) if wk_mon > db_min_d else None,
                 "next_week_end": str(min(db_max_d, wk_mon + dt.timedelta(days=13))) if wk_sun < db_max_d else None,
                 "rings": {
@@ -3114,6 +3285,10 @@ def get_metric_detail(
         # Fetch window rows and comparison rows
         cur_days = _fetch_daily_rows(con, str(cur_start), str(anchor_end))
         comp_days = _fetch_daily_rows(con, str(comp_start), str(comp_end))
+
+        if mtype == "stress":
+            base_resp.update(_build_stress_detail(con, cur_start, anchor_end, sc, cur_days, comp_days))
+            return base_resp
 
         # ------------------------------------------------------------------
         # Special Case: Sleep (D hypnogram + W/M/6M/Y stage/duration bars)
@@ -3355,10 +3530,13 @@ def get_metric_detail(
                     "count": len(valid),
                 }
                 if sc in ("W", "M"):
-                    ns_slot = night_by_date.get(key)
+                    ns_slot = night_by_date.get(key) or {}
+                    day = valid[0] if valid else {}
+                    asleep_iso = day.get("sleep_fall_asleep_iso") or ns_slot.get("start_iso")
                     b_entry["stage_segs"] = _sleep_stage_clock_segs(
-                        ns_slot.get("stages_json") if ns_slot else None,
-                        avg_bed_slot,
+                        ns_slot.get("stages_json"),
+                        _parse_iso_ms(asleep_iso) or ns_slot.get("start_ms"),
+                        _infer_tz(ns_slot, [day]), avg_bed_slot, avg_wake_slot,
                     )
                 buckets.append(b_entry)
 
@@ -3396,7 +3574,7 @@ def get_metric_detail(
             sub_metrics = [
                 {"label": "平均入睡 / 起床", "value": f"{avg_bed_hm} – {avg_wake_hm}" if avg_bed_all is not None else "-"},
                 {"label": "平均深睡时长", "value": _fmt_hm_cn(_avg([r.get("sleep_deep_min") for r in cur_days], 1))},
-                {"label": "平均快速眼动 (REM)", "value": _fmt_hm_cn(_avg([r.get("sleep_rem_min") for r in cur_days], 1))},
+                {"label": "平均快速眼动", "value": _fmt_hm_cn(_avg([r.get("sleep_rem_min") for r in cur_days], 1))},
                 {"label": "平均睡眠评分", "value": f"{_avg([r.get('sleep_score') for r in cur_days], 1) or '-'} 分"},
                 {"label": "达到 8 小时天数", "value": f"{sum(1 for v in cur_slp_vals if v >= 480)} / {len(cur_slp_vals)} 天"},
             ]
@@ -3510,7 +3688,7 @@ def get_metric_detail(
                     sub_hint = f"有氧适能水平：{lvl_text}"
                 base_resp.update({
                     "hero": {
-                        "kicker": "最大摄氧量 (VO₂ Max)",
+                        "kicker": "最大摄氧量",
                         "primary": f"{hero_val:.1f}" if hero_val is not None else "-",
                         "unit": "mL/kg·min",
                         "range_label": sub_hint,
@@ -3573,10 +3751,10 @@ def get_metric_detail(
                     ))
                 sub_metrics = [
                     {"label": "训练状态评估", "value": st_lbl},
-                    {"label": "体能指数 (Fitness 42d)", "value": f"{ctl_v}"},
-                    {"label": "疲劳指数 (Fatigue 7d)", "value": f"{atl_v}"},
+                    {"label": "体能指数", "value": f"{ctl_v}"},
+                    {"label": "疲劳指数", "value": f"{atl_v}"},
                     {"label": "近 7 天负荷 / 28 天周均", "value": f"{int(round(l7 or 0))} / {int(round(l28w or 0))}"},
-                    {"label": "急慢性负荷比 (ACWR)", "value": f"{acwr_v}"},
+                    {"label": "急慢性负荷比", "value": f"{acwr_v}"},
                 ]
                 records = [
                     {
@@ -3591,7 +3769,7 @@ def get_metric_detail(
                 hero_sub = f"体能 {ctl_v} · 疲劳 {atl_v} · 7天负荷 {int(round(l7 or 0))}" if cur_pt else base_resp["range_label"]
                 base_resp.update({
                     "hero": {
-                        "kicker": "训练状态指数 (TSB)",
+                        "kicker": "训练指数",
                         "primary": hero_primary,
                         "unit": "分",
                         "range_label": hero_sub,
@@ -3659,7 +3837,7 @@ def get_metric_detail(
             ]
             base_resp.update({
                 "hero": {
-                    "kicker": "跑步能力指数 (RAI)",
+                    "kicker": "跑步指数",
                     "primary": f"{hero_val:.1f}" if hero_val is not None else "-",
                     "unit": "分",
                     "range_label": f"最近更新 {latest_pt['date']} · {tier_text}" if (latest_pt and not win_pts) else base_resp["range_label"],
@@ -3731,7 +3909,7 @@ def get_metric_detail(
                         highlights.append(_build_highlight(
                             f"与近 7 天平均{'距离' if is_dist else '活动能量'}对比",
                             f"{anchor_end.month}/{anchor_end.day}",
-                            f"当日{'步行+跑步距离 ' if is_dist else '消耗活动能量 '}{c_disp}，较近 7 天均值{'增加' if diff >= 0 else '减少'} {abs(diff):g} {unit_str}。",
+                            f"当日{'距离 ' if is_dist else '消耗活动能量 '}{c_disp}，较近 7 天均值{'增加' if diff >= 0 else '减少'} {abs(diff):g} {unit_str}。",
                             float(tot_val), prev7, "当日", "近 7 天均值", c_disp, p_disp, accent,
                         ))
                     sub_metrics = (
@@ -3839,7 +4017,7 @@ def get_metric_detail(
                     ))
                 rec_src = _fetch_daily_rows(con, str(anchor_end - dt.timedelta(days=13)), str(anchor_end)) if sc == "D" else cur_days
                 records = [
-                    {"time": r["date"], "label": "每日静息能量 (BMR)", "value": f"{int(round(r['basal_metabolism_kcal'])):,} 千卡"}
+                    {"time": r["date"], "label": "每日静息能量", "value": f"{int(round(r['basal_metabolism_kcal'])):,} 千卡"}
                     for r in reversed(rec_src)
                     if r.get("basal_metabolism_kcal") is not None
                 ]
@@ -3911,7 +4089,7 @@ def get_metric_detail(
             return base_resp
 
         # ------------------------------------------------------------------
-        # Day Scope (D) for heart_rate, hrv, spo2, stress, steps
+        # Day Scope (D) for heart_rate, hrv, spo2, steps
         # ------------------------------------------------------------------
         if sc == "D":
             d_row = cur_days[-1] if cur_days else {}
@@ -3981,12 +4159,11 @@ def get_metric_detail(
                 })
                 return base_resp
 
-            # heart_rate / hrv / spo2 / stress single-day vitals
+            # heart_rate / hrv / spo2 single-day vitals
             vital_metric_map = {
                 "heart_rate": "heart_rate",
                 "hrv": "hrv_rmssd",
                 "spo2": "spo2",
-                "stress": "stress",
             }
             vm = vital_metric_map[mtype]
             all_vals: list[float] = []
@@ -4063,6 +4240,7 @@ def get_metric_detail(
                     "hourly_available": hourly_available,
                     "buckets": buckets,
                     "hr_series": hr_series,
+                    "resting_hr": cur_rest,
                     "rest_ref": round(float(cur_rest), 1) if cur_rest is not None else None,
                     "highlights": highlights,
                     "sub_metrics": sub_metrics,
@@ -4150,46 +4328,8 @@ def get_metric_detail(
                 })
                 return base_resp
 
-            # stress Single Day (+ emotion distribution)
-            avg_st = round(sum(all_vals) / len(all_vals), 1) if all_vals else d_row.get("stress_avg")
-            prev7_st = _avg([r.get("stress_avg") for r in comp_days if r.get("stress_avg") is not None], 1)
-            emo_tot = int(d_row.get("emotion_total_count") or 0)
-            emo_peace = int(d_row.get("emotion_peace_count") or 0)
-            emo_pleas = int(d_row.get("emotion_pleasant_count") or 0)
-            emo_unpl = int(d_row.get("emotion_unpleasant_count") or 0)
-            peace_pct = round(100.0 * emo_peace / emo_tot, 1) if emo_tot > 0 else None
-            highlights = []
-            if avg_st is not None:
-                highlights.append(_build_highlight(
-                    "压力负荷水平",
-                    f"平和情绪 {peace_pct}%" if peace_pct is not None else "压力评分",
-                    f"当日平均压力 {avg_st} 分（1–29 放松 · 30–59 正常 · 60–79 偏高）。",
-                    float(avg_st),
-                    prev7_st,
-                    "当日均值",
-                    "近 7 天均值",
-                    f"{avg_st} 分",
-                    f"{prev7_st} 分" if prev7_st is not None else "-",
-                    "#AF52DE",
-                ))
-            sub_metrics = [
-                {"label": "压力极值区间", "value": f"{int(round(min(all_vals)))}–{int(round(max(all_vals)))} 分" if all_vals else (f"{d_row.get('stress_min') or '-'}–{d_row.get('stress_max') or '-'} 分")},
-                {"label": "心理状态分布", "value": f"平和 {emo_peace} · 愉悦 {emo_pleas} · 不悦 {emo_unpl}" if emo_tot > 0 else "-"},
-                {"label": "采样记录条数", "value": f"{len(all_vals) or (d_row.get('stress_count') or 0)} 条"},
-            ]
-            base_resp.update({
-                "hero": {"kicker": "平均压力值", "primary": f"{avg_st}" if avg_st is not None else "-", "unit": "分", "range_label": base_resp["range_label"]},
-                "emotion": {"total": emo_tot, "peace": emo_peace, "pleasant": emo_pleas, "unpleasant": emo_unpl},
-                "hourly_available": hourly_available,
-                "buckets": buckets,
-                "highlights": highlights,
-                "sub_metrics": sub_metrics,
-                "records": raw_records[:60],
-            })
-            return base_resp
-
         # ------------------------------------------------------------------
-        # Multi-Day Scopes (W / M / 6M / Y) for heart_rate, hrv, spo2, stress, steps
+        # Multi-Day Scopes (W / M / 6M / Y) for heart_rate, hrv, spo2, steps
         # ------------------------------------------------------------------
         slots = _group_period_slots(cur_days, cur_start, anchor_end, sc)
         is_macro = sc in ("6M", "Y")
@@ -4425,63 +4565,6 @@ def get_metric_detail(
             })
             return base_resp
 
-        # stress Multi-Day (+ emotion)
-        buckets = []
-        for key, tick, scrub, rs in slots:
-            mins = [float(r["stress_min"]) for r in rs if r.get("stress_min") is not None]
-            maxs = [float(r["stress_max"]) for r in rs if r.get("stress_max") is not None]
-            avgs = [float(r["stress_avg"]) for r in rs if r.get("stress_avg") is not None]
-            buckets.append({
-                "key": key,
-                "tick": tick,
-                "scrub_title": scrub,
-                "min": round(min(mins), 0) if mins else (round(min(avgs), 0) if avgs else None),
-                "max": round(max(maxs), 0) if maxs else (round(max(avgs), 0) if avgs else None),
-                "avg": round(sum(avgs) / len(avgs), 1) if avgs else None,
-            })
-
-        cur_avgs = [float(r["stress_avg"]) for r in cur_days if r.get("stress_avg") is not None]
-        cur_avg = _avg(cur_avgs, 1)
-        prev_avg = _avg([r.get("stress_avg") for r in comp_days if r.get("stress_avg") is not None], 1)
-        emo_tot = sum(int(r.get("emotion_total_count") or 0) for r in cur_days)
-        emo_peace = sum(int(r.get("emotion_peace_count") or 0) for r in cur_days)
-        emo_pleas = sum(int(r.get("emotion_pleasant_count") or 0) for r in cur_days)
-        emo_unpl = sum(int(r.get("emotion_unpleasant_count") or 0) for r in cur_days)
-        peace_pct = round(100.0 * emo_peace / emo_tot, 1) if emo_tot > 0 else None
-
-        highlights = []
-        if cur_avg is not None:
-            highlights.append(_build_highlight(
-                "压力与心理平衡",
-                f"平和情绪 {peace_pct}%" if peace_pct is not None else "压力均值",
-                f"本周期平均压力 {cur_avg} 分，积极与平和情绪占比较稳。",
-                cur_avg,
-                prev_avg,
-                "本周期均值",
-                "上一周期均值",
-                f"{cur_avg} 分",
-                f"{prev_avg} 分" if prev_avg is not None else "-",
-                "#AF52DE",
-            ))
-        sub_metrics = [
-            {"label": "平均压力值", "value": f"{cur_avg} 分" if cur_avg is not None else "-"},
-            {"label": "平和情绪比例", "value": f"{peace_pct}%" if peace_pct is not None else "-"},
-            {"label": "情绪样本分布", "value": f"平和 {emo_peace} · 愉悦 {emo_pleas} · 不悦 {emo_unpl}" if emo_tot > 0 else "-"},
-        ]
-        records = [
-            {"time": r["date"], "label": f"区间 {round(r['stress_min'])}–{round(r['stress_max'])} 分" if r.get("stress_min") is not None else "日均压力", "value": f"{round(r['stress_avg'], 1)} 分"}
-            for r in reversed(cur_days)
-            if r.get("stress_avg") is not None
-        ]
-        base_resp.update({
-            "hero": {"kicker": "平均压力评分", "primary": f"{cur_avg}" if cur_avg is not None else "-", "unit": "分", "range_label": base_resp["range_label"]},
-            "emotion": {"total": emo_tot, "peace": emo_peace, "pleasant": emo_pleas, "unpleasant": emo_unpl},
-            "buckets": buckets,
-            "highlights": highlights,
-            "sub_metrics": sub_metrics,
-            "records": records[:60],
-        })
-        return base_resp
     finally:
         con.close()
 
