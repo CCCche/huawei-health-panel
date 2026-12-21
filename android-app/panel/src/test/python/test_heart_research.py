@@ -111,7 +111,8 @@ class HeartResearchTest(unittest.TestCase):
     def test_local_rr_classifier(self):
         self.assertEqual(classify_rr([800] * 10)[0], 0)
         self.assertEqual(classify_rr([800] * 5 + [600, 1000] + [800] * 5)[0], 8)
-        self.assertEqual(classify_rr([500, 520])[0], None)
+        self.assertEqual(classify_rr([500, 520]), (None, None, None))
+        self.assertEqual(classify_rr([]), (None, None, None))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = sqlite3.connect(root / "hihealth.db")
@@ -125,6 +126,14 @@ class HeartResearchTest(unittest.TestCase):
             })
             source.execute("INSERT INTO sample_point_health VALUES (0, 2200, 1000, 1)")
             source.execute("INSERT INTO sample_sequence VALUES (0, 700004, 1000, ?)", (meta,))
+            # Missing or too-short RR sequence should be skipped cleanly without unpacking error.
+            source.execute("INSERT INTO sample_point_health VALUES (0, 2200, 2000, 1)")
+            source.execute("INSERT INTO sample_point_health VALUES (0, 2200, 3000, 4)")
+            short_raw = b"".join(value.to_bytes(2, "little") for value in [500, 520])
+            source.execute(
+                "INSERT INTO sample_sequence VALUES (0, 700004, 3000, ?)",
+                (json.dumps({"rriArray": short_raw.hex(), "rriArrayLen": 2}),),
+            )
             source.commit()
             rows = extract_local_arrhythmia(source)
             source.close()

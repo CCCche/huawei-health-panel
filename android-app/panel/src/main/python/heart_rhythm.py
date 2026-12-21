@@ -21,11 +21,11 @@ def classify_rr(intervals):
     values = [float(v) for v in intervals
               if isinstance(v, (int, float)) and math.isfinite(v) and 240 <= v <= 2400]
     if len(values) < 8:
-        return None, None
+        return None, None, None
     sorted_rr = sorted(values)
     median_rr = _quantile(sorted_rr, 0.50)
     if median_rr <= 0:
-        return None, None
+        return None, None, None
     q10 = _quantile(sorted_rr, 0.10)
     q90 = _quantile(sorted_rr, 0.90)
     mean_rr = sum(values) / len(values)
