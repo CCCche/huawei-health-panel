@@ -26,6 +26,56 @@ class TemperatureEcgTest(unittest.TestCase):
         self.assertEqual(code, 200, body)
         return json.loads(body) if mime == "application/json" else body
 
+    def test_daily_resting_heart_rate_is_only_from_the_selected_day(self):
+        with closing(open_health_db(self.panel)) as conn:
+            upsert_batch(conn, {"daily_summary": [
+                {"date": "2026-11-24", "hr_rest": 57.5, "hr_avg": 69},
+                {"date": "2026-11-25", "hr_avg": 70},
+            ]})
+        day = self.get("metric", "type=heart_rate&scope=D&end=2026-11-24")
+        self.assertEqual(day["resting_hr"], 57.5)
+        missing = self.get("metric", "type=heart_rate&scope=D&end=2026-11-25")
+        self.assertIsNone(missing["resting_hr"])
+        self.assertNotIn("resting_hr", self.get("metric", "type=heart_rate&scope=W"))
+
+    def test_heart_rate_ecg_availability_is_independent_of_scope_and_selected_date(self):
+        with closing(open_health_db(self.panel)) as conn:
+            upsert_batch(conn, {"daily_summary": [{"date": "2026-11-24", "hr_rest": 58}]})
+        day_query = "type=heart_rate&scope=D&end=2026-11-24"
+        empty = self.get("metric", day_query)
+        self.assertIs(empty["has_ecg"], False)
+        self.assertIsNone(empty["latest_ecg"])
+
+        with closing(open_health_db(self.panel)) as conn, conn:
+            conn.execute("DROP TABLE ecg_records")
+        self.assertIs(self.get("metric", day_query)["has_ecg"], False)
+
+        old = self.start - timedelta(days=45)
+        start_ms = int(old.timestamp() * 1000)
+        with closing(open_health_db(self.panel)) as conn:
+            upsert_batch(conn, {"ecg_records": [{
+                "start_ms": start_ms, "end_ms": start_ms + 30000, "date": old.date().isoformat(),
+                "start_iso": old.isoformat(), "classification": "合成测试记录",
+            }]})
+        for query in (day_query, "type=heart_rate&scope=W&end=2026-11-24"):
+            with self.subTest(query=query):
+                detail = self.get("metric", query)
+                self.assertIs(detail["has_ecg"], True)
+                self.assertEqual(detail["latest_ecg"]["start_ms"], start_ms)
+                self.assertNotIn("waveform_mv", detail["latest_ecg"])
+
+    def test_metric_display_names_use_chinese_titles(self):
+        with closing(open_health_db(self.panel)) as conn:
+            upsert_batch(conn, {"daily_summary": [{"date": "2026-11-24", "distance_m": 2800}]})
+        for metric, title in {
+            "distance": "距离", "hrv": "心率变异性", "spo2": "血氧饱和度",
+            "vo2max": "最大摄氧量", "training_index": "训练指数", "running_index": "跑步指数",
+        }.items():
+            with self.subTest(metric=metric):
+                detail = self.get("metric", f"type={metric}&scope=W&end=2026-11-24")
+                self.assertEqual(detail["title"], title)
+                self.assertNotRegex(detail.get("hero", {}).get("kicker", ""), r"[（(][A-Za-z]")
+
     def test_documented_body_temperature_survives_raw_snapshot_import(self):
         original = self.directory / "original.sqlite"
         start_ms = int(self.start.timestamp() * 1000)

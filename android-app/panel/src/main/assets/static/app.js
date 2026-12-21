@@ -330,7 +330,7 @@
       ["basal_energy", "W"],
       ["distance", "D"],
       ["resting_hr", "W"],
-      ["stress", "W"],
+      ["stress", "D"],
       ["temperature", "W"],
     ].forEach(([m, s]) => queueMetricPreload(m, s, { endDate: "" }));
 
@@ -405,28 +405,146 @@
   ];
 
   const METRIC_META = {
-    body_composition: { title: "身体测量数据", colorVar: "var(--apple-teal)", hexLight: "#14B8A6", hexDark: "#2DD4BF" },
+    body_composition: { title: "身体测量数据", colorVar: "var(--body-weight)" },
     temperature: { title: "温度" },
     ecg: { title: "心电图" },
     ecg_record: { title: "心电图记录" },
 
-    heart_rate: { title: "心率", colorVar: "var(--apple-red)", hexLight: "#FF2D55", hexDark: "#FF375F" },
-    resting_hr: { title: "静息心率", colorVar: "var(--apple-red)", hexLight: "#FF2D55", hexDark: "#FF375F" },
-    hrv: { title: "心率变异性", colorVar: "var(--apple-green)", hexLight: "#28CD41", hexDark: "#30D158" },
-    steps: { title: "步数", colorVar: "var(--apple-orange)", hexLight: "#FF9500", hexDark: "#FF9F0A" },
-    active_energy: { title: "活动能量", colorVar: "var(--apple-red)", hexLight: "#FF3B30", hexDark: "#FF453A" },
-    basal_energy: { title: "静息能量", colorVar: "var(--apple-orange)", hexLight: "#FF6B00", hexDark: "#FF9F0A" },
-    distance: { title: "步行+跑步距离", colorVar: "var(--apple-orange)", hexLight: "#FF6B00", hexDark: "#FF9F0A" },
-    sleep: { title: "睡眠", colorVar: "var(--apple-indigo)", hexLight: "#5856D6", hexDark: "#5E5CE6" },
-    spo2: { title: "血氧饱和度", colorVar: "var(--apple-teal)", hexLight: "#30B0C7", hexDark: "#64D2FF" },
-    stress: { title: "压力与心理状态", colorVar: "var(--apple-purple)", hexLight: "#AF52DE", hexDark: "#BF5AF2" },
-    activity: { title: "健身记录", colorVar: "var(--ring-move)", hexLight: "#FA114F", hexDark: "#FA114F" },
-    vo2max: { title: "最大摄氧量", colorVar: "var(--apple-red)", hexLight: "#FF3B30", hexDark: "#FF453A" },
-    training_index: { title: "训练指数", colorVar: "var(--apple-blue)", hexLight: "#007AFF", hexDark: "#0A84FF" },
-    running_index: { title: "跑步指数", colorVar: "var(--apple-green)", hexLight: "#28CD41", hexDark: "#30D158" },
+    heart_rate: { title: "心率", colorVar: "var(--apple-red)" },
+    resting_hr: { title: "静息心率", colorVar: "var(--apple-red)" },
+    hrv: { title: "心率变异性", colorVar: "var(--apple-green)" },
+    steps: { title: "步数", colorVar: "var(--apple-orange)" },
+    active_energy: { title: "活动能量", colorVar: "var(--apple-activity-red)" },
+    basal_energy: { title: "静息能量", colorVar: "var(--apple-vivid-orange)" },
+    distance: { title: "距离", colorVar: "var(--apple-vivid-orange)" },
+    sleep: { title: "睡眠", colorVar: "var(--apple-indigo)" },
+    spo2: { title: "血氧饱和度", colorVar: "var(--apple-teal)" },
+    stress: { title: "压力与心理状态", colorVar: "var(--apple-purple)" },
+    activity: { title: "健身记录", colorVar: "var(--ring-move)" },
+    vo2max: { title: "最大摄氧量", colorVar: "var(--apple-red)" },
+    training_index: { title: "训练指数", colorVar: "var(--apple-blue)" },
+    running_index: { title: "跑步指数", colorVar: "var(--apple-green)" },
   };
 
+  function snapshotLabelColor(color) {
+    const token = /^var\(--((?:apple|ring)-[a-z-]+)\)$/.exec(color)?.[1];
+    return token ? `var(--label-${token}, ${color})` : color;
+  }
+
   const $ = (id) => document.getElementById(id);
+
+  const glassSegmentSelector = ".scope-seg, .segmented-control, .sleep-mode-seg, .mini-pill-seg, .posture-seg, .chip-seg, .fitness-week-grid";
+  const glassSegmentActive = ':scope > button:is(.active, [aria-selected="true"], [aria-pressed="true"])';
+
+  function syncGlassSegThumb(container, animate = true) {
+    const active = container.querySelector(glassSegmentActive);
+    const thumb = container.querySelector(":scope > .seg-thumb");
+    if (!thumb) return;
+    const width = active?.offsetWidth || 0;
+    thumb.hidden = !width;
+    if (!width) return;
+    const transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+    if (thumb.style.width === `${width}px` && thumb.style.transform === transform) return;
+    if (!animate || !thumb.style.width) thumb.style.transition = "none";
+    thumb.style.width = `${width}px`;
+    thumb.style.transform = transform;
+    if (thumb.style.transition) {
+      // Commit the starting position before enabling transitions.
+      thumb.getBoundingClientRect();
+      thumb.style.removeProperty("transition");
+    }
+  }
+
+  const glassSegmentResize = new ResizeObserver((entries) => {
+    for (const { target } of entries) syncGlassSegThumb(target, false);
+  });
+
+  function initGlassSegmented(root) {
+    const containers = root.matches?.(glassSegmentSelector) ? [root] : [];
+    containers.push(...root.querySelectorAll(glassSegmentSelector));
+    for (const container of containers) {
+      glassSegmentResize.observe(container);
+      if (container.classList.contains("glass-segment")) continue;
+      container.classList.add("glass-segment");
+      const thumb = document.createElement("span");
+      thumb.className = "seg-thumb";
+      thumb.setAttribute("aria-hidden", "true");
+      container.prepend(thumb);
+      syncGlassSegThumb(container, false);
+    }
+  }
+
+  function selectGlassSegment(container, selected) {
+    for (const button of container.querySelectorAll(":scope > button")) {
+      const active = button === selected;
+      button.classList.toggle("active", active);
+      if (button.getAttribute("aria-pressed") !== String(active)) button.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  // Restore the visible thumb position before changing selection in a rebuilt card.
+  function renderWithGlassSegments(root, markup, selector) {
+    const previous = [...root.querySelectorAll(selector)].map((segment) => {
+      const thumb = segment.querySelector(":scope > .seg-thumb");
+      const style = thumb && !thumb.hidden ? getComputedStyle(thumb) : null;
+      return { segment, thumb, width: style?.width, transform: style?.transform };
+    });
+    const focused = document.activeElement;
+    root.innerHTML = markup;
+    [...root.querySelectorAll(selector)].forEach((replacement, index) => {
+      if (!previous[index]) return;
+      const { segment, thumb, width, transform } = previous[index];
+      const oldButtons = [...segment.querySelectorAll(":scope > button")];
+      const newButtons = [...replacement.querySelectorAll(":scope > button")];
+      if (oldButtons.length !== newButtons.length || oldButtons.some((button, i) =>
+        button.textContent !== newButtons[i].textContent ||
+        Object.entries(button.dataset).some(([key, value]) => newButtons[i].dataset[key] !== value))) return;
+      const selected = newButtons.indexOf(replacement.querySelector(glassSegmentActive));
+      replacement.replaceWith(segment);
+      for (const [i, button] of oldButtons.entries()) {
+        button.disabled = newButtons[i].disabled;
+        if (button.innerHTML !== newButtons[i].innerHTML) button.innerHTML = newButtons[i].innerHTML;
+      }
+      selectGlassSegment(segment, oldButtons[selected]);
+      if (width && transform && selected >= 0) {
+        thumb.style.transition = "none";
+        thumb.style.width = width;
+        thumb.style.transform = transform;
+        thumb.getBoundingClientRect();
+        thumb.style.removeProperty("transition");
+      }
+      syncGlassSegThumb(segment);
+      if (oldButtons.includes(focused)) focused.focus({ preventScroll: true });
+    });
+  }
+
+  initGlassSegmented(document);
+  new MutationObserver((records) => {
+    const changed = new Set();
+    for (const record of records) {
+      const container = record.target.matches?.(glassSegmentSelector)
+        ? record.target : record.target.parentElement;
+      if (container?.matches(glassSegmentSelector)) changed.add(container);
+      for (const node of record.addedNodes) {
+        if (node instanceof HTMLElement && node.isConnected) initGlassSegmented(node);
+      }
+      for (const node of record.removedNodes) {
+        if (!(node instanceof HTMLElement) || node.isConnected) continue;
+        if (node.matches(".glass-segment")) glassSegmentResize.unobserve(node);
+        node.querySelectorAll(".glass-segment").forEach((segment) => glassSegmentResize.unobserve(segment));
+      }
+    }
+    for (const container of changed) {
+      if (container.isConnected) syncGlassSegThumb(container);
+    }
+  }).observe(document.body, {
+    subtree: true, childList: true, attributes: true,
+    attributeFilter: ["class", "aria-selected", "aria-pressed"],
+  });
+
+  window.addEventListener("resize", () => {
+    document.querySelectorAll(".glass-segment").forEach((segment) => syncGlassSegThumb(segment, false));
+  }, { passive: true });
   const isMobileViewport = () => window.innerWidth < 960;
   const isNarrowPhone = () => window.innerWidth < 640;
 
@@ -456,7 +574,7 @@
           green: "#30D158",
           blue: "#0A84FF",
           indigo: "#5E5CE6",
-          deep: "#6366F1",
+          deep: "var(--apple-indigo)",
           lightSleep: "#3B82F6",
           rem: "#5AC8FA",
           awake: "#FF785A",
@@ -485,7 +603,7 @@
           green: "#28CD41",
           blue: "#007AFF",
           indigo: "#5856D6",
-          deep: "#4338CA",
+          deep: "var(--apple-indigo)",
           lightSleep: "#007AFF",
           rem: "#32ADE6",
           awake: "#FF6B4A",
@@ -522,7 +640,9 @@
     if (lbl) lbl.textContent = theme === "dark" ? "浅色外观" : "深色外观";
 
     document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.themeVal === theme);
+      const selected = b.dataset.themeVal === theme;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-pressed", String(selected));
     });
 
     invalidateViewRenderCaches({ clearData: false });
@@ -601,6 +721,15 @@
       minimumFractionDigits: digits,
       maximumFractionDigits: digits,
     });
+  }
+
+  function sleepScoreDisplay(data, row) {
+    const score = data.latest_night_sleep?.sleep_score ?? row?.sleep_score ?? data.kpis?.sleep_score?.current;
+    return score == null ? "—" : `${fmtNum(score, 0)} 分`;
+  }
+
+  function sleepScoreSubtitle(data, row) {
+    return `睡眠评分 ${sleepScoreDisplay(data, row)}`;
   }
 
   function fmtMinHm(min) {
@@ -900,7 +1029,9 @@
     $("app-shell").classList.remove("hidden");
     const theme = getTheme();
     document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.themeVal === theme);
+      const selected = b.dataset.themeVal === theme;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-pressed", String(selected));
     });
     const lbl = $("sidebar-theme-label");
     if (lbl) lbl.textContent = theme === "dark" ? "浅色外观" : "深色外观";
@@ -1220,7 +1351,9 @@
   function renderLocalSyncUI() {
     document.querySelectorAll("#more-autosync-segmented .seg-btn").forEach((b) => {
       const want = localSyncState.auto_sync_on_open ? "1" : "0";
-      b.classList.toggle("active", b.dataset.autosyncVal === want);
+      const selected = b.dataset.autosyncVal === want;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-pressed", String(selected));
       b.disabled = Boolean(localSyncState.busy);
     });
 
@@ -2925,8 +3058,7 @@
     body.innerHTML = `
       <div class="section-head"><h2>测量统计</h2></div>
       <div class="card apple-chart-card">
-        <div class="scope-seg has-thumb" role="group" aria-label="测量统计周期">
-          <div class="seg-thumb" data-heart-scope-thumb style="--seg-count:5;--seg-idx:0" aria-hidden="true"></div>
+        <div class="scope-seg" role="group" aria-label="测量统计周期">
           ${scopes.map((title, index) => `<button type="button" class="scope-btn" data-heart-scope="${index}">${title}</button>`).join("")}
         </div>
         <input class="ios-date-input" type="date" aria-label="统计日期" ${latest ? `value="${dateKey(latest.time)}" max="${dateKey(latest.time)}" min="${dateKey(rows[0].time)}"` : "disabled"}>
@@ -2934,8 +3066,7 @@
       </div>
       <div class="section-head"><h2>检测记录</h2></div>
       <div class="card grouped-card">
-        <div class="scope-seg has-thumb" style="grid-template-columns: repeat(2, minmax(0, 1fr))" role="group" aria-label="检测记录类型">
-          <div class="seg-thumb" data-heart-mode-thumb style="--seg-count:2;--seg-idx:0" aria-hidden="true"></div>
+        <div class="scope-seg" style="grid-template-columns: repeat(2, minmax(0, 1fr))" role="group" aria-label="检测记录类型">
           <button type="button" class="scope-btn" data-heart-mode="automatic">自动测量</button>
           <button type="button" class="scope-btn" data-heart-mode="reports">筛查报告</button>
         </div>
@@ -2962,8 +3093,6 @@
       const abnormal = selected.filter(row => row.code === 4 || row.code === 8).length;
       const normal = selected.filter(row => row.code === 0).length;
       const unknown = selected.length - normal - abnormal;
-      body.querySelector("[data-heart-scope-thumb]").style.setProperty("--seg-idx", scope);
-      body.querySelector("[data-heart-mode-thumb]").style.setProperty("--seg-idx", mode === "automatic" ? 0 : 1);
       body.querySelectorAll("[data-heart-scope], [data-heart-mode]").forEach(button => {
         const active = button.dataset.heartMode ? button.dataset.heartMode === mode : Number(button.dataset.heartScope) === scope;
         button.classList.toggle("active", active);
@@ -3130,9 +3259,7 @@
   };
   const ResearchUI = {
     segmentMarkup(options, selected, label) {
-      const index = Math.max(0, options.findIndex(item => item.id === selected));
-      return `<div class="scope-seg has-thumb research-segment" role="group" aria-label="${escapeHtml(label)}">
-        <div class="seg-thumb" style="--seg-count:${options.length};--seg-idx:${index}" aria-hidden="true"></div>
+      return `<div class="scope-seg research-segment" role="group" aria-label="${escapeHtml(label)}">
         ${options.map(({id,label}) => `<button type="button" class="scope-btn ${id === selected ? "active" : ""}"
           data-research-option="${escapeHtml(id)}" aria-pressed="${id === selected}">${escapeHtml(label)}</button>`).join("")}
         </div>`;
@@ -3140,13 +3267,9 @@
     bindSegment(element, onChange) {
       if (!element) return;
       const buttons = [...element.querySelectorAll("[data-research-option]")];
-      for (const [index, button] of buttons.entries()) button.onclick = () => {
+      for (const button of buttons) button.onclick = () => {
         if (button.classList.contains("active")) return;
-        element.querySelector(".seg-thumb").style.setProperty("--seg-idx", index);
-        buttons.forEach(item => {
-          item.classList.toggle("active", item === button);
-          item.setAttribute("aria-pressed", String(item === button));
-        });
+        selectGlassSegment(element, button);
         onChange(button.dataset.researchOption);
       };
     },
@@ -3691,7 +3814,7 @@
   }
 
   function defaultMetricScope(metric) {
-    return metric === "activity" || metric === "sleep" || metric === "active_energy" || metric === "distance"
+    return metric === "activity" || metric === "sleep" || metric === "stress" || metric === "active_energy" || metric === "distance"
       ? "D"
       : metric === "vo2max" || metric === "running_index"
         ? "6M"
@@ -3745,6 +3868,7 @@
       fromTab: opts.fromTab || currentTab,
       scrollY: window.scrollY || 0,
       sleepMode: initSleepMode,
+      stressMode: "emotion",
       ecgId: opts.ecgId || null,
       bodyCompId: opts.bodyCompId || null,
       hrMode: getHrChartMode(),
@@ -3958,6 +4082,11 @@
   // Micro SVG Visualizers for Summary Cards
   // -----------------------------------------------------------------------
 
+  function ringStrokeOffset(ratio, circumference) {
+    const fraction = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+    return (circumference * (1 - fraction)).toFixed(1);
+  }
+
   function renderActivityRingsSvg(moveRatio, exRatio, standRatio, sizeClass = "rings-svg") {
     const rings = [
       { r: 47, ratio: moveRatio, color: "var(--ring-move)", delay: 0 },
@@ -3966,15 +4095,14 @@
     ];
     const parts = rings.map((rg) => {
       const circ = 2 * Math.PI * rg.r;
-      const clamped = Math.max(0, Math.min(1, Number.isFinite(rg.ratio) ? rg.ratio : 0));
-      const offset = circ * (1 - clamped);
+      const offset = ringStrokeOffset(rg.ratio, circ);
       return `
         <circle cx="58" cy="58" r="${rg.r}" fill="none" stroke="var(--ring-track)" stroke-width="9.5"/>
         <circle class="ring-fg" cx="58" cy="58" r="${rg.r}" fill="none" stroke="${rg.color}" stroke-width="9.5"
           stroke-linecap="round"
           stroke-dasharray="${circ.toFixed(1)}"
-          stroke-dashoffset="${offset.toFixed(1)}"
-          style="--circ:${circ.toFixed(1)};--target-offset:${offset.toFixed(1)};--ring-delay:${rg.delay}ms"
+          stroke-dashoffset="${offset}"
+          style="--circ:${circ.toFixed(1)};--target-offset:${offset};--ring-delay:${rg.delay}ms"
           transform="rotate(-90 58 58)"/>
       `;
     });
@@ -3989,13 +4117,12 @@
     ];
     const parts = rings.map((rg) => {
       const circ = 2 * Math.PI * rg.r;
-      const clamped = Math.max(0, Math.min(1, Number.isFinite(rg.ratio) ? rg.ratio : 0));
-      const offset = circ * (1 - clamped);
+      const offset = ringStrokeOffset(rg.ratio, circ);
       return `
         <circle cx="16" cy="16" r="${rg.r}" fill="none" stroke="var(--ring-track)" stroke-width="${rg.sw}"/>
         <circle class="ring-fg" cx="16" cy="16" r="${rg.r}" fill="none" stroke="${rg.color}" stroke-width="${rg.sw}"
-          stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-          style="--circ:${circ.toFixed(1)};--target-offset:${offset.toFixed(1)};--ring-delay:${rg.delay}ms"
+          stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset}"
+          style="--circ:${circ.toFixed(1)};--target-offset:${offset};--ring-delay:${rg.delay}ms"
           transform="rotate(-90 16 16)"/>
       `;
     });
@@ -4512,8 +4639,8 @@
     body.innerHTML = `
       <div class="ti-live-grid">
         <div class="ti-live-tile">
-          <div class="ti-live-lbl">训练指数 (TSB)</div>
-          <div class="ti-live-val" style="color:var(--apple-blue)">${tsb != null ? `${tsb >= 0 ? "+" : ""}${fmtNum(tsb, 1)}` : "-"} 分</div>
+          <div class="ti-live-lbl">训练指数</div>
+          <div class="ti-live-val">${tsb != null ? `${tsb >= 0 ? "+" : ""}${fmtNum(tsb, 1)}` : "-"} 分</div>
         </div>
         <div class="ti-live-tile">
           <div class="ti-live-lbl">当前训练状态</div>
@@ -4524,14 +4651,14 @@
           <div class="ti-live-val" style="font-size:16px;">${ctl != null ? fmtNum(ctl, 1) : "-"} / ${atl != null ? fmtNum(atl, 1) : "-"}</div>
         </div>
         <div class="ti-live-tile">
-          <div class="ti-live-lbl">负荷比 (ACWR)</div>
-          <div class="ti-live-val" style="color:var(--apple-green)">${acwr != null ? fmtNum(acwr, 2) : "-"}</div>
+          <div class="ti-live-lbl">负荷比</div>
+          <div class="ti-live-val">${acwr != null ? fmtNum(acwr, 2) : "-"}</div>
         </div>
       </div>
 
       <div class="ti-section">
         <div class="ti-section-head">
-          <span class="ti-section-title">训练指数 (TSB · Training Stress Balance)</span>
+          <span class="ti-section-title">训练指数</span>
           <span class="ti-section-tag">TSB = CTL − ATL</span>
         </div>
         <p class="ti-section-desc">衡量当前竞技状态与疲劳储备的净差值：正值代表疲劳消退、身体处于轻盈待发状态；适度负值说明正在有效叠加训练刺激。</p>
@@ -4540,15 +4667,15 @@
 
       <div class="ti-section">
         <div class="ti-section-head">
-          <span class="ti-section-title">体能指数 (CTL) 与疲劳指数 (ATL)</span>
+          <span class="ti-section-title">体能指数 与疲劳指数</span>
           <span class="ti-section-tag">42 天 / 7 天 EMA</span>
         </div>
-        <p class="ti-section-desc"><strong>体能指数 (CTL)</strong> 反映过去约 42 天指数加权积累的有氧与肌耐力底座，提升稳健且消退较慢；<strong>疲劳指数 (ATL)</strong> 反映近 7 天的急性负荷压力，对近期高强度训练或连续休息敏感。</p>
+        <p class="ti-section-desc"><strong>体能指数</strong> 反映过去约 42 天指数加权积累的有氧与肌耐力底座，提升稳健且消退较慢；<strong>疲劳指数</strong> 反映近 7 天的急性负荷压力，对近期高强度训练或连续休息敏感。</p>
       </div>
 
       <div class="ti-section">
         <div class="ti-section-head">
-          <span class="ti-section-title">急慢性负荷比 (ACWR)</span>
+          <span class="ti-section-title">急慢性负荷比</span>
           <span class="ti-section-tag">7日 / 28日</span>
         </div>
         <p class="ti-section-desc">对比最近 1 周与近 4 周周均负荷的增长速率，用于预警短期突击加量带来的伤病风险。</p>
@@ -4602,9 +4729,9 @@
     gridEl.innerHTML = cards
       .map(
         (c, idx) => `
-      <div class="metric-card stagger-card" style="--card-idx:${idx}" data-idx="${idx}" data-metric="${escapeHtml(c.metric)}" data-scope="${escapeHtml(c.scope || "")}" role="button" tabindex="0">
+      <div class="metric-card stagger-card" style="--card-idx:${idx};--metric-label:${c.color}" data-idx="${idx}" data-metric="${escapeHtml(c.metric)}" data-scope="${escapeHtml(c.scope || "")}" role="button" tabindex="0">
         <div class="metric-card-head">
-          <span class="metric-title" style="color:${c.color}">
+          <span class="metric-title">
             <span class="metric-icon-inline">${appleCategoryIconSvg(c.metric)}</span>
             ${escapeHtml(c.title)}
             ${c.metric === "training_index" ? infoIconBtnHtml("training_index", "查看训练指数说明") : ""}
@@ -4792,23 +4919,21 @@
         metric: "active_energy",
         scope: "W",
         title: "活动能量",
-        color: p.dark ? "#FF453A" : "#FF3B30",
-        hex: p.dark ? "#FF453A" : "#FF3B30",
+        color: METRIC_META.active_energy.colorVar,
         dateTxt: "过去7天 ›",
         stmt: ae.text || "过去 7 天活动能量消耗趋势。",
-        chartHtml: drawAvg7HighlightSvg(ae, p.dark ? "#FF453A" : "#FF3B30", "千卡"),
+        chartHtml: drawAvg7HighlightSvg(ae, METRIC_META.active_energy.colorVar, "千卡"),
         footLeft: ae.avg != null ? `日均 ${fmtNum(ae.avg, 0)} 千卡` : "",
         footRight: ae.today_val != null ? `今天 ${fmtNum(ae.today_val, 0)} 千卡` : "",
       },
       {
         metric: "distance",
         scope: "W",
-        title: "步行+跑步距离",
-        color: p.dark ? "#FF9F0A" : "#FF6B00",
-        hex: p.dark ? "#FF9F0A" : "#FF6B00",
+        title: "距离",
+        color: METRIC_META.distance.colorVar,
         dateTxt: "过去7天 ›",
         stmt: ds.text || "过去 7 天每日步行与跑步距离。",
-        chartHtml: drawAvg7HighlightSvg(ds, p.dark ? "#FF9F0A" : "#FF6B00", "公里"),
+        chartHtml: drawAvg7HighlightSvg(ds, METRIC_META.distance.colorVar, "公里"),
         footLeft: ds.avg != null ? `日均 ${fmtNum(ds.avg, 1)} 公里` : "",
         footRight: ds.today_val != null ? `今天 ${fmtNum(ds.today_val, 2)} 公里` : "",
       },
@@ -4817,7 +4942,6 @@
         scope: "D",
         title: "步数",
         color: "var(--apple-orange)",
-        hex: p.orange,
         dateTxt: `${fmtRelDate(sp.date || refDate, refDate)} ›`,
         stmt: sp.headline ? `${sp.headline} ${sp.text || ""}` : (sp.text || "今日步数积累曲线对比。"),
         chartHtml: drawStepsPacingHighlightSvg(sp, p.orange),
@@ -4888,21 +5012,21 @@
         metric: "active_energy",
         scope: "D",
         title: "活动能量",
-        color: p.dark ? "#FF453A" : "#FF3B30",
+        color: METRIC_META.active_energy.colorVar,
         dateLabel: fmtRelDate(aePick.row?.date, refDate),
         subTop: "",
         valueHtml: fmtSplitValHtml(fmtNum(aePick.value, 0), "千卡"),
-        svg: renderAppleBarsMiniSvg(days14.map((d) => d.calories_kcal), p.dark ? "#FF453A" : "#FF3B30"),
+        svg: renderAppleBarsMiniSvg(days14.map((d) => d.calories_kcal), METRIC_META.active_energy.colorVar),
       },
       {
         metric: "basal_energy",
         scope: "W",
         title: "静息能量",
-        color: p.dark ? "#FF9F0A" : "#FF6B00",
+        color: METRIC_META.basal_energy.colorVar,
         dateLabel: fmtRelDate(bePick.row?.date, refDate),
         subTop: "",
         valueHtml: fmtSplitValHtml(fmtNum(bePick.value, 0), "千卡"),
-        svg: renderAppleBarsMiniSvg(days14.map((d) => d.basal_metabolism_kcal), p.dark ? "#FF9F0A" : "#FF6B00"),
+        svg: renderAppleBarsMiniSvg(days14.map((d) => d.basal_metabolism_kcal), METRIC_META.basal_energy.colorVar),
       },
       {
         metric: "steps",
@@ -4917,12 +5041,12 @@
       {
         metric: "distance",
         scope: "D",
-        title: "步行+跑步距离",
-        color: p.dark ? "#FF9F0A" : "#FF6B00",
+        title: "距离",
+        color: METRIC_META.distance.colorVar,
         dateLabel: fmtRelDate(distPick.row?.date, refDate),
         subTop: "",
         valueHtml: fmtSplitValHtml(distPick.value != null ? fmtNum(distPick.value / 1000, 2) : "-", "公里"),
-        svg: renderAppleBarsMiniSvg(days14.map((d) => (d.distance_m != null ? d.distance_m / 1000 : null)), p.dark ? "#FF9F0A" : "#FF6B00"),
+        svg: renderAppleBarsMiniSvg(days14.map((d) => (d.distance_m != null ? d.distance_m / 1000 : null)), METRIC_META.distance.colorVar),
       },
       {
         metric: "heart_rate",
@@ -4947,7 +5071,7 @@
       {
         metric: "hrv",
         scope: "W",
-        title: "心率变异性 (HRV)",
+        title: "心率变异性",
         color: "var(--apple-green)",
         dateLabel: fmtRelDate(hrvPick.row?.date, refDate),
         subTop: "",
@@ -4960,7 +5084,7 @@
         title: "睡眠",
         color: "var(--apple-indigo)",
         dateLabel: fmtRelDate(data.latest_night_sleep?.date || slpPick.row?.date, refDate),
-        subTop: "睡眠时间",
+        subTop: sleepScoreSubtitle(data, slpPick.row),
         valueHtml: fmtSplitHmHtml(data.latest_night_sleep?.total_sleep_min ?? slpPick.value),
         svg: renderAppleSleepMiniHypnoSvg(data.latest_night_stages, days14),
       },
@@ -4976,7 +5100,7 @@
       },
       {
         metric: "stress",
-        scope: "W",
+        scope: "D",
         title: "压力与心理状态",
         color: "var(--apple-purple)",
         dateLabel: fmtRelDate(stressPick.row?.date, refDate),
@@ -5020,7 +5144,7 @@
       {
         metric: "running_index",
         scope: "6M",
-        title: "跑步指数 (RAI)",
+        title: "跑步指数",
         color: "var(--apple-green)",
         dateLabel: fmtRelDate(rInfo.date, refDate),
         subTop: rInfo.tier || "",
@@ -5035,9 +5159,9 @@
         ${list
           .map(
             (c) => `
-          <div class="ah-card" data-metric="${c.metric}" data-scope="${c.scope}" role="button" tabindex="0">
+          <div class="ah-card" style="--metric-label:${c.color}" data-metric="${c.metric}" data-scope="${c.scope}" role="button" tabindex="0">
             <div class="ah-card-head">
-              <span class="metric-title" style="color:${c.color}">
+              <span class="metric-title">
                 <span class="metric-icon-inline">${appleCategoryIconSvg(c.metric)}</span>
                 ${escapeHtml(c.title)}
                 ${c.metric === "training_index" ? infoIconBtnHtml("training_index", "查看训练指数说明") : ""}
@@ -5119,7 +5243,7 @@
     const browseVal = $("browse-readiness-val");
     const rd = data?.readiness;
     if (browseVal) {
-      browseVal.textContent = rd?.score != null ? `${rd.score} 分 ›` : "›";
+      browseVal.textContent = rd?.score != null ? `${rd.score} 分` : "";
     }
     if (!card) return;
 
@@ -5174,13 +5298,11 @@
       { id: "sleep", label: "睡眠与关联" },
       { id: "aerobic", label: "有氧效率" },
     ];
-    const curIdx = Math.max(0, tabs.findIndex((t) => t.id === proInsightsTab));
 
     if (body.dataset.mountedPro !== "1" || !$("pro-tab-content")) {
       body.innerHTML = `
-        <div id="pro-seg-bar" class="scope-seg pro-seg has-thumb" role="tablist" aria-label="专业分析维度">
-          <div id="pro-seg-thumb" class="seg-thumb" style="--seg-count:3;--seg-idx:${curIdx}"></div>
-          ${tabs.map((t) => `<button class="scope-btn ${proInsightsTab === t.id ? "active" : ""}" data-ptab="${t.id}" type="button">${t.label}</button>`).join("")}
+        <div id="pro-seg-bar" class="scope-seg pro-seg" role="group" aria-label="专业分析维度">
+          ${tabs.map((t) => `<button class="scope-btn ${proInsightsTab === t.id ? "active" : ""}" data-ptab="${t.id}" aria-pressed="${proInsightsTab === t.id}" type="button">${t.label}</button>`).join("")}
         </div>
         <div id="pro-tab-content" class="detail-body"></div>
       `;
@@ -5189,19 +5311,14 @@
         b.addEventListener("click", () => {
           if (proInsightsTab === b.dataset.ptab) return;
           proInsightsTab = b.dataset.ptab;
-          const idx = Math.max(0, tabs.findIndex((t) => t.id === proInsightsTab));
-          const thumb = $("pro-seg-thumb");
-          if (thumb) thumb.style.setProperty("--seg-idx", String(idx));
-          body.querySelectorAll("#pro-seg-bar .scope-btn").forEach((x) => x.classList.toggle("active", x === b));
+          selectGlassSegment($("pro-seg-bar"), b);
           if (proInsightsCache) {
             renderProTabContent($("pro-tab-content"), proInsightsCache, p, true);
           }
         });
       });
     } else {
-      const thumb = $("pro-seg-thumb");
-      if (thumb) thumb.style.setProperty("--seg-idx", String(curIdx));
-      body.querySelectorAll("#pro-seg-bar .scope-btn").forEach((x) => x.classList.toggle("active", x.dataset.ptab === proInsightsTab));
+      selectGlassSegment($("pro-seg-bar"), body.querySelector(`[data-ptab="${proInsightsTab}"]`));
     }
 
     renderProTabContent($("pro-tab-content"), data, p, false);
@@ -5211,6 +5328,7 @@
   function renderProTabContent(container, data, p, animate) {
     if (!container) return;
     proInsightsRenderedTab = proInsightsTab;
+    container.dataset.insightsTab = proInsightsTab;
     if (proInsightsTab === "sleep") {
       renderProSleepTab(container, data, p);
     } else if (proInsightsTab === "aerobic") {
@@ -5440,7 +5558,7 @@
                   (f) => `
                 <div class="kv-row">
                   <span class="kv-k">${escapeHtml(f.label)}</span>
-                  <span class="kv-v">${escapeHtml(f.display)}${f.delta ? ` <span class="kv-meta-muted">· ${escapeHtml(f.delta)}</span>` : ""} <strong style="color:${f.color};margin-left:6px;">${escapeHtml(f.score)}</strong></span>
+                  <span class="kv-v">${escapeHtml(f.display)}${f.delta ? ` <span class="kv-meta-muted">· ${escapeHtml(f.delta)}</span>` : ""} <strong style="margin-left:6px;">${escapeHtml(f.score)}</strong></span>
                 </div>
               `
                 )
@@ -5517,8 +5635,8 @@
       );
     }
 
-    container.innerHTML = `
-      <div class="card">
+    renderWithGlassSegments(container, `
+      <div class="card readiness-detail-card">
         <div class="card-header" style="margin-bottom:4px;">
           <h3 class="card-title"><span id="pro-readiness-dot" class="dot-badge" style="background:${rd.color || p.green}"></span>准备度</h3>
           <span id="pro-readiness-date" class="card-note">${escapeHtml(rd.date || "-")}</span>
@@ -5529,31 +5647,31 @@
           <span id="pro-readiness-status" class="pro-hero-status" style="color:${rd.color || p.green}">${escapeHtml(rd.status || "")}</span>
         </div>
         <div id="pro-readiness-chart-wrap" class="svg-chart-wrap">
-          ${drawReadinessTrendSvg(rd.trend_14d || [], rd.color || p.green, p)}
+          ${drawReadinessTrendSvg(rd.trend_14d || [], "var(--apple-green)", p)}
         </div>
         ${renderInlineDisclosureHtml("生理构成与建议", factors.length ? `${factors.length} 项指标` : "", readinessDetailHtml)}
       </div>
 
-      <div class="card">
+      <div class="card intensity-detail-card">
         <div class="card-header" style="margin-bottom:6px;">
           <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-orange)"></span>80/20 强度分布</h3>
-          <div class="mini-pill-seg">
-            <button class="mini-pill-btn ${polarWindow === "30d" ? "active" : ""}" data-pol="30d" type="button">30天</button>
-            <button class="mini-pill-btn ${polarWindow === "90d" ? "active" : ""}" data-pol="90d" type="button">90天</button>
+          <div class="mini-pill-seg" role="group" aria-label="强度分布周期">
+            <button class="mini-pill-btn ${polarWindow === "30d" ? "active" : ""}" data-pol="30d" aria-pressed="${polarWindow === "30d"}" type="button">30天</button>
+            <button class="mini-pill-btn ${polarWindow === "90d" ? "active" : ""}" data-pol="90d" aria-pressed="${polarWindow === "90d"}" type="button">90天</button>
           </div>
         </div>
         <div class="apple-stat-strip">
           <div>
-            <div class="apple-stat-lbl">低强度 (Z1–2)</div>
-            <div class="apple-stat-val" style="color:#30D158">${fmtNum(pol.low_pct, 1)}%</div>
+            <div class="apple-stat-lbl">低强度 · Z1–2</div>
+            <div class="apple-stat-val">${fmtNum(pol.low_pct, 1)}%</div>
           </div>
           <div>
-            <div class="apple-stat-lbl">灰区 (Z3)</div>
-            <div class="apple-stat-val" style="color:#FF9F0A">${fmtNum(pol.mid_pct, 1)}%</div>
+            <div class="apple-stat-lbl">灰区 · Z3</div>
+            <div class="apple-stat-val">${fmtNum(pol.mid_pct, 1)}%</div>
           </div>
           <div>
-            <div class="apple-stat-lbl">高强度 (Z4–5)</div>
-            <div class="apple-stat-val" style="color:#FF375F">${fmtNum(pol.high_pct, 1)}%</div>
+            <div class="apple-stat-lbl">高强度 · Z4–5</div>
+            <div class="apple-stat-val">${fmtNum(pol.high_pct, 1)}%</div>
           </div>
         </div>
         <div class="polar-bar">
@@ -5567,9 +5685,9 @@
       <div class="card heatmap-card">
         <div class="card-header" style="margin-bottom:6px;">
           <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-green)"></span>训练日历</h3>
-          <div class="mini-pill-seg">
-            <button class="mini-pill-btn ${heatmapSpan === "26w" ? "active" : ""}" data-hspan="26w" type="button">6个月</button>
-            <button class="mini-pill-btn ${heatmapSpan === "52w" ? "active" : ""}" data-hspan="52w" type="button">全年</button>
+          <div class="mini-pill-seg" role="group" aria-label="训练日历周期">
+            <button class="mini-pill-btn ${heatmapSpan === "26w" ? "active" : ""}" data-hspan="26w" aria-pressed="${heatmapSpan === "26w"}" type="button">6个月</button>
+            <button class="mini-pill-btn ${heatmapSpan === "52w" ? "active" : ""}" data-hspan="52w" aria-pressed="${heatmapSpan === "52w"}" type="button">全年</button>
           </div>
         </div>
         <div class="apple-stat-strip">
@@ -5602,21 +5720,23 @@
       </div>
 
       ${weeklySectionHtml}
-    `;
+    `, ".mini-pill-seg");
 
     bindAppleDisclosures(container);
     bindReadinessTrendScrub($("pro-readiness-chart-wrap"), rd.trend_14d || [], rd, p);
     container.querySelectorAll("[data-pol]").forEach((b) => {
-      b.addEventListener("click", () => {
+      b.onclick = () => {
+        if (polarWindow === b.dataset.pol) return;
         polarWindow = b.dataset.pol;
         renderProLoadTab(container, data, getThemePalette());
-      });
+      };
     });
     container.querySelectorAll("[data-hspan]").forEach((b) => {
-      b.addEventListener("click", () => {
+      b.onclick = () => {
+        if (heatmapSpan === b.dataset.hspan) return;
         heatmapSpan = b.dataset.hspan;
         renderProLoadTab(container, data, getThemePalette());
-      });
+      };
     });
     $("heatmap-readout").onclick=e=>{const row=e.target.closest("[data-load-session]");if(row)switchTab("workouts",{openDetailId:Number(row.dataset.loadSession),originEl:row});};
     const sportStats = new Map();
@@ -5754,8 +5874,8 @@
         </div>
         <div class="apple-stat-strip cols-2">
           <div>
-            <div class="apple-stat-lbl">规律性 (SRI)</div>
-            <div class="apple-stat-val" style="color:var(--apple-indigo)">${sr.sri_score ?? "-"}<span class="unit-sm">分</span></div>
+            <div class="apple-stat-lbl">作息规律性</div>
+            <div class="apple-stat-val">${sr.sri_score ?? "-"}<span class="unit-sm">分</span></div>
           </div>
           <div>
             <div class="apple-stat-lbl">14 日睡眠债</div>
@@ -5834,7 +5954,6 @@
             ? recentRuns
                 .map((r) => {
                   const dec = r.decoupling_pct;
-                  const decCol = dec == null ? p.text2 : (dec <= 5 ? p.green : (dec <= 8 ? p.orange : p.red));
                   return `
                   <button class="aerobic-run-row" data-wid="${r.workout_id}" type="button">
                     <div>
@@ -5843,7 +5962,7 @@
                     </div>
                     <div style="text-align:right;">
                       <div style="font-weight:700;font-size:14px;font-variant-numeric:tabular-nums;">EF ${r.ef}</div>
-                      <div class="grouped-meta" style="color:${decCol};font-weight:600;">${dec != null ? `解耦 ${dec > 0 ? "+" : ""}${dec}%` : "详情"} ›</div>
+                      <div class="grouped-meta" style="font-weight:600;">${dec != null ? `解耦 ${dec > 0 ? "+" : ""}${dec}%` : "详情"} ›</div>
                     </div>
                   </button>
                 `;
@@ -5857,13 +5976,13 @@
     container.innerHTML = `
       <div class="card">
         <div class="card-header" style="margin-bottom:6px;">
-          <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-green)"></span>有氧效率 (EF)</h3>
+          <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-green)"></span>有氧效率</h3>
           ${lab.ef_30d_avg != null ? `<span class="card-note">30日均 ${lab.ef_30d_avg}</span>` : ""}
         </div>
         <div class="apple-stat-strip">
           <div>
             <div class="apple-stat-lbl">最近 EF</div>
-            <div class="apple-stat-val" style="color:var(--apple-green)">${lab.latest_ef ?? "-"}</div>
+            <div class="apple-stat-val">${lab.latest_ef ?? "-"}</div>
           </div>
           <div>
             <div class="apple-stat-lbl">30日变化</div>
@@ -5907,7 +6026,7 @@
     Object.assign(heroRingsEl.dataset, {metric: "activity", scope: "D", endDate: refDate});
     heroRingsEl.innerHTML = `
       <div class="hero-top">
-        <span class="hero-cat" style="color:var(--apple-red)">
+        <span class="hero-cat" style="color:var(--ring-move)">
           <span class="cat-dot" style="background:rgba(255,45,85,0.12);color:var(--apple-red)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 10 10"/></svg>
           </span>
@@ -5921,15 +6040,15 @@
         </div>
         <div class="rings-legend">
           <div class="ring-stat-row">
-            <span class="ring-lbl"><span class="ring-swatch" style="background:var(--ring-move)"></span>活动</span>
+            <span class="ring-lbl" style="color:var(--ring-move)"><span class="ring-swatch" style="background:var(--ring-move)"></span>活动</span>
             <span class="ring-val">${fmtNum(cal, 0)} <span class="ring-goal">/ ${fmtNum(calGoal, 0)} 千卡</span></span>
           </div>
           <div class="ring-stat-row">
-            <span class="ring-lbl"><span class="ring-swatch" style="background:var(--ring-ex)"></span>锻炼</span>
+            <span class="ring-lbl" style="color:var(--ring-ex)"><span class="ring-swatch" style="background:var(--ring-ex)"></span>锻炼</span>
             <span class="ring-val">${fmtNum(exMin, 0)} <span class="ring-goal">/ ${exGoal} 分钟</span></span>
           </div>
           <div class="ring-stat-row">
-            <span class="ring-lbl"><span class="ring-swatch" style="background:var(--ring-stand)"></span>活跃</span>
+            <span class="ring-lbl" style="color:var(--ring-stand)"><span class="ring-swatch" style="background:var(--ring-stand)"></span>活跃</span>
             <span class="ring-val">${fmtNum(actHrs, 0)} <span class="ring-goal">/ ${actGoal} 小时</span></span>
           </div>
         </div>
@@ -5938,6 +6057,7 @@
     heroRingsEl.onclick = () => openMetricDetail("activity", { scope: "D", endDate: refDate, fromTab: "summary" }, heroRingsEl);
 
     // Hero 2: Sleep Card
+    const slpPick = pickLatestValid(daysDesc, (d) => d.sleep_total_min);
     const slp = data.latest_night_sleep || {};
     const slpDate = slp.date || refDate;
     const totalSlp = slp.total_sleep_min ?? latest.sleep_total_min;
@@ -5946,7 +6066,6 @@
     const remM = Number(slp.rem_min ?? latest.sleep_rem_min ?? 0);
     const awakeM = Number(slp.awake_min ?? latest.sleep_awake_min ?? 0);
     const stageSum = Math.max(deepM + lightM + remM + awakeM, 1);
-    const slpScore = slp.sleep_score ?? latest.sleep_score;
     const slpHrv = slp.avg_hrv ?? pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last).value;
 
     const heroSleepEl = $("hero-sleep-card");
@@ -5964,9 +6083,9 @@
       <div class="sleep-hero-main">
         <div>
           <div class="sleep-big">${fmtMinHm(totalSlp)}</div>
-          <div class="card-note">${slp.start_iso ? `${slp.start_iso.slice(11, 16)} 入睡 ~ ${slp.end_iso?.slice(11, 16) || ""}` : "睡眠时长"}</div>
+          <div class="sleep-hero-time">${slp.start_iso ? `${slp.start_iso.slice(11, 16)} ~ ${slp.end_iso?.slice(11, 16) || ""}` : "睡眠时长"}</div>
         </div>
-        <span class="sleep-score-pill">评分 ${fmtNum(slpScore, 0)}</span>
+        <span class="sleep-score-pill"><span>睡眠评分</span> ${sleepScoreDisplay(data, slpPick.row)}</span>
       </div>
       <div class="stage-pill-bar">
         <div class="stage-seg" style="width:${((deepM / stageSum) * 100).toFixed(1)}%;background:var(--apple-deep)"></div>
@@ -5978,7 +6097,7 @@
         <span>深睡 ${fmtNum(deepM, 0)}m</span>
         <span>核心 ${fmtNum(lightM, 0)}m</span>
         <span>REM ${fmtNum(remM, 0)}m</span>
-        ${slpHrv != null ? `<span style="color:var(--apple-green);font-weight:600;">夜间 HRV ${fmtNum(slpHrv, 0)} ms</span>` : ""}
+        ${slpHrv != null ? `<span>夜间 HRV ${fmtNum(slpHrv, 0)} ms</span>` : ""}
       </div>
     `;
     heroSleepEl.onclick = () => openMetricDetail("sleep", { scope: "D", endDate: slpDate, fromTab: "summary" }, heroSleepEl);
@@ -6033,7 +6152,6 @@
     // Pinned Health Metric Cards (calm mixed typography + Apple micro-charts)
     const hrPick = pickLatestValid(daysDesc, (d) => d.hr_last ?? d.hr_avg ?? d.hr_rest);
     const hrvPick = pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last);
-    const slpPick = pickLatestValid(daysDesc, (d) => d.sleep_total_min);
     const stepPick = pickLatestValid(daysDesc, (d) => d.steps);
     const spo2Pick = pickLatestValid(daysDesc, (d) => d.spo2_avg);
     const stressPick = pickLatestValid(daysDesc, (d) => d.stress_avg);
@@ -6060,7 +6178,7 @@
       {
         metric: "hrv",
         scope: "W",
-        title: "心率变异性 (HRV)",
+        title: "心率变异性",
         color: "var(--apple-green)",
         dateLabel: fmtRelDate(hrvPick.row?.date, refDate),
         valueHtml: fmtSplitValHtml(fmtNum(hrvPick.value, 0), "毫秒"),
@@ -6084,7 +6202,7 @@
         color: "var(--apple-indigo)",
         dateLabel: fmtRelDate(data.latest_night_sleep?.date || slpPick.row?.date, refDate),
         valueHtml: fmtSplitHmHtml(data.latest_night_sleep?.total_sleep_min ?? slpPick.value),
-        sub: `深睡均值 ${fmtNum(kpis.sleep_deep_min?.current, 0)} 分钟`,
+        sub: sleepScoreSubtitle(data, slpPick.row),
         svg: renderAppleSleepMiniHypnoSvg(data.latest_night_stages, days14),
       },
       {
@@ -6099,7 +6217,7 @@
       },
       {
         metric: "stress",
-        scope: "W",
+        scope: "D",
         title: "压力与心理状态",
         color: "var(--apple-purple)",
         dateLabel: fmtRelDate(stressPick.row?.date, refDate),
@@ -6250,7 +6368,7 @@
       {
         metric: "running_index",
         scope: "6M",
-        title: "跑步指数 (RAI)",
+        title: "跑步指数",
         color: "var(--apple-green)",
         dateLabel: fmtRelDate(rInfo.date, refDate),
         value: rInfo.latest != null ? fmtNum(rInfo.latest, 1) : "-",
@@ -6279,7 +6397,7 @@
               <div class="trend-card interactive-card" data-metric="${t.metric}" role="button" tabindex="0">
                 <div class="trend-arrow-badge ${t.sentiment}">${arrow}</div>
                 <div class="trend-info">
-                  <div class="trend-title">${escapeHtml(t.label)}</div>
+                  <div class="trend-title" style="color:${METRIC_META[t.metric]?.colorVar || "var(--apple-blue)"}">${escapeHtml(t.label)}</div>
                   <div class="trend-main">${escapeHtml(t.display_7d)}</div>
                   <div class="trend-sub">${escapeHtml(cmpTxt)}</div>
                 </div>
@@ -6304,30 +6422,9 @@
       return;
     }
 
-    recBox.innerHTML = recWos
-      .map(
-        (w) => `
-      <button class="grouped-row" data-wid="${w.workout_id}" type="button">
-        <div class="grouped-row-left">
-          <div class="wo-sport-badge">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="5" r="2"/><path d="M7 21l3-6 2.5 1.5L15 21"/><path d="M6 12l4-3 3 2 4-3"/></svg>
-          </div>
-          <div>
-            <div class="grouped-title">
-              <span>${escapeHtml(w.sport_name)}</span>
-              ${w.has_gps ? '<span class="gps-pill">GPS</span>' : ""}
-            </div>
-            <div class="grouped-sub">${escapeHtml(w.date)} · ${escapeHtml((w.start_iso || "").slice(11, 16))}${w.pace_avg_s_per_km ? " · " + fmtWorkoutPace(w, w.pace_avg_s_per_km) : ""}</div>
-          </div>
-        </div>
-        <div class="grouped-row-right">
-          <div class="grouped-val">${w.distance_m ? (w.distance_m / 1000).toFixed(2) + " km" : fmtDurationSec(w.duration_s)}</div>
-          <div class="grouped-meta">${fmtDurationSec(w.duration_s)}${w.hr_avg ? " · " + fmtNum(w.hr_avg, 0) + " bpm" : ""} ›</div>
-        </div>
-      </button>
-    `
-      )
-      .join("");
+    recBox.innerHTML = recWos.map((workout) => groupedWorkoutRow(workout,
+      workout.distance_m ? `${(workout.distance_m / 1000).toFixed(2)} km` : fmtDurationSec(workout.duration_s)
+    )).join("");
 
     recBox.querySelectorAll(".grouped-row").forEach((b) => {
       b.addEventListener("click", () => {
@@ -6358,6 +6455,12 @@
     return "";
   }
 
+  function setScrubKicker(text, isSelection = false) {
+    const kicker = $("scrub-kicker");
+    kicker.textContent = text;
+    kicker.classList.toggle("scrub-selection-date", isSelection);
+  }
+
   function syncSleepBreakdownSlot(data, p) {
     const brSlot = $("md-sleep-breakdown-slot");
     if (!brSlot) return;
@@ -6375,8 +6478,8 @@
     const values = data.temperature_points || [];
     const formatBody = (value) => Number.isFinite(value) ? `${fmtNum(value, 1)} °C` : "—";
     const formatWrist = (value) => Number.isFinite(value) ? `${signedTemperature(value)} °C` : "—";
-    body.innerHTML = `
-      <div class="scope-seg" role="group" aria-label="时间范围">
+    renderWithGlassSegments(body, `
+      <div id="temperature-scope-bar" class="scope-seg" role="group" aria-label="时间范围">
         ${SCOPE_LABELS.map((item) => `<button class="scope-btn ${scope === item.id ? "active" : ""}" type="button"
           aria-pressed="${scope === item.id}" data-temp-scope="${item.id}">${item.label}</button>`).join("")}
       </div>
@@ -6393,10 +6496,11 @@
         <p class="card-note" id="temperature-label"></p>
         <div class="svg-chart-wrap" id="temperature-plot"></div>
       </div>
-    `;
+    `, "#temperature-scope-bar");
     body.querySelectorAll("[data-temp-scope]").forEach((button) => {
       button.onclick = () => {
         if (detailState.scope === button.dataset.tempScope) return;
+        selectGlassSegment($("temperature-scope-bar"), button);
         detailState.scope = button.dataset.tempScope;
         fetchAndRenderMetricDetail();
       };
@@ -7233,7 +7337,7 @@
       metric: "body_composition", scope: "W", title: meta.title, color: meta.colorVar,
       dateLabel: fmtRelDate(summary.date, data.window?.end_date), value, unit,
       valueHtml: fmtSplitValHtml(value, unit), sub: labels.join(" · "), subTop: labels.join(" · "),
-      svg: renderAppleHollowLineMiniSvg(summary.series, getTheme() === "dark" ? meta.hexDark : meta.hexLight, 14),
+      svg: renderAppleHollowLineMiniSvg(summary.series, meta.colorVar, 14),
     };
   }
 
@@ -7245,7 +7349,7 @@
       const amount = card.querySelector(".metric-num-row, .ah-val-row");
       if (amount) amount.innerHTML = fmtSplitValHtml(value, unit);
       const groupedValue = card.querySelector(".grouped-val");
-      if (groupedValue) groupedValue.textContent = `${value} ${unit} ›`;
+      if (groupedValue) groupedValue.textContent = `${value} ${unit}`;
     });
   }
 
@@ -7412,6 +7516,7 @@
   ];
 
   function renderBodyTrendChart(container, data, unit, series) {
+    container.closest(".bc-trend-card").style.setProperty("--metric-label", series.color);
     const displayUnit = series.key === "body_fat_pct" ? "%" : unit;
     const points = [...data.trend_history].reverse().filter((row) => row[series.key] != null).map((row) => ({
       ...row, value: displayUnit === "%" ? row[series.key] : bodyMassValue(row[series.key], unit),
@@ -7562,7 +7667,7 @@
     const unit = bodyWeightUnit();
     const delta = bodyDeltaHtml(data.previous?.weight_delta_kg, unit, 2);
     const seriesKey = detailState?.bodyTrendKey || "weight_kg";
-    body.innerHTML = `
+    renderWithGlassSegments(body, `
       <div class="bc-detail">
         <div class="bc-toolbar">
           <button type="button" class="liquid-pill bc-control bc-history" data-bc-action="history" aria-haspopup="dialog">
@@ -7572,7 +7677,7 @@
             <time datetime="${escapeHtml(record.ts_iso)}">${escapeHtml(bodyMeasurementDate(record.ts_iso))}</time>
             <span aria-hidden="true">⌄</span>
           </button>
-          <div class="liquid-pill scope-seg bc-unit-switch" role="group" aria-label="重量单位">
+          <div class="scope-seg bc-unit-switch" role="group" aria-label="重量单位">
             ${["斤", "kg"].map((option) => `<button type="button" class="scope-btn ${unit === option ? "active" : ""}"
               aria-pressed="${unit === option}" data-bc-unit="${option}">${option}</button>`).join("")}
           </div>
@@ -7606,7 +7711,7 @@
           </div>
           <div class="bc-trend-content"></div>
         </section>
-      </div>`;
+      </div>`, ".bc-unit-switch, .bc-trend-switch");
     body.querySelector('[data-bc-action="history"]').onclick = () => openBodyMeasurementHistory(data, unit);
     body.querySelector('[data-bc-action="previous"]').onclick = () => selectBodyMeasurement(data.previous.start_ms, "previous");
     body.querySelector('[data-bc-action="next"]').onclick = () => selectBodyMeasurement(data.next_start_ms, "next");
@@ -7629,10 +7734,7 @@
       button.onclick = () => {
         const key = button.dataset.bcSeries;
         if (detailState) detailState.bodyTrendKey = key;
-        seriesButtons.forEach((item) => {
-          item.classList.toggle("active", item === button);
-          item.setAttribute("aria-pressed", item === button);
-        });
+        selectGlassSegment(button.parentElement, button);
         showSeries(key);
       };
     });
@@ -7672,10 +7774,13 @@
       renderTemperatureDetail(body, data);
       return;
     }
+    const recentEcg = data?.latest_ecg;
+    const showEcg = data?.metric === "heart_rate" && data.has_ecg !== false
+      && (data.has_ecg === true || Boolean(recentEcg));
     if (!data || data.empty) {
       body.removeAttribute("data-mounted-metric");
       body.innerHTML = '<div class="card"><div class="card-note">暂无可用健康数据。</div></div>';
-      if (data?.metric === "heart_rate") {
+      if (showEcg) {
         const button = document.createElement("button");
         button.className = "liquid-pill pill-action-btn";
         button.textContent = "查看心电图记录";
@@ -7691,29 +7796,27 @@
     }
 
     const meta = METRIC_META[data.metric] || METRIC_META.heart_rate;
+    const labelColor = meta.colorVar;
     const p = getThemePalette();
     const isSleep = data.metric === "sleep";
+    const isStress = data.metric === "stress";
     const isHrMetric = data.metric === "heart_rate";
-    const recentEcg = data.latest_ecg;
-    const ecgEntry = isHrMetric ? `<div class="card">
+    const ecgEntry = showEcg ? `<div class="card">
       <button type="button" id="heart-detail-ecg" class="grouped-row ecg-link">
         <span><strong>心电图</strong><small>${recentEcg
           ? escapeHtml(`${recentEcg.classification} · ${recentEcg.date}${recentEcg.avg_hr == null ? "" : ` · ${fmtNum(recentEcg.avg_hr, 0)} 次/分`}`)
-          : "暂无心电图记录"}</small></span>
+          : "查看已同步的心电图"}</small></span>
         <span class="ecg-row-meta">${ecgPreview(recentEcg?.preview_mv)}<span class="grouped-val">查看记录 ›</span></span>
       </button>
     </div>` : "";
     const isTrainingIdx = data.metric === "training_index";
-    const curScopeIdx = Math.max(0, SCOPE_LABELS.findIndex((s) => s.id === data.scope));
-    const curSleepModeIdx = detailState?.sleepMode === "summary" ? 1 : 0;
-    const curHrModeIdx = detailState?.hrMode === "line" ? 1 : 0;
 
     const statusBadge = data.baseline?.status
       ? `<span class="status-pill" style="color:${p.green}">${escapeHtml(data.baseline.status)}</span>`
       : data.classification?.label
         ? `<span class="status-pill" style="color:${escapeHtml(data.classification.color || p.green)}">${escapeHtml(data.classification.label)}</span>`
         : data.hero?.score != null
-          ? `<span class="status-pill" style="color:${p.indigo}">睡眠评分 ${fmtNum(data.hero.score, 0)}</span>`
+          ? `<span class="status-pill sleep-score-badge"><span>睡眠评分</span>${fmtNum(data.hero.score, 0)}</span>`
           : "";
 
     const fallbackNote =
@@ -7725,7 +7828,7 @@
     const nextPrimaryText = data.hero?.primary || "-";
     if (detailState) detailState.prevPrimaryText = nextPrimaryText;
 
-    const isMounted = body.dataset.mountedMetric === data.metric && Boolean($("detail-chart-card")) && Boolean($("scope-seg-thumb"));
+    const isMounted = body.dataset.mountedMetric === data.metric && Boolean($("detail-chart-card")) && Boolean($("detail-scope-bar"));
     const lowerAnimCls = isMounted ? (navDir === "resize" ? "" : "chart-crossfade") : "stagger-card";
     let cardSeq = 1;
 
@@ -7745,7 +7848,7 @@
               (n) => `
             <div class="nap-row">
               <div>
-                <div style="font-weight:700;font-size:14px;">${escapeHtml(n.label || "零星小睡")}</div>
+                <div class="nap-label">${escapeHtml(n.label || "零星小睡")}</div>
                 <div class="nap-time">${n.start_iso ? `${escapeHtml(n.start_iso.slice(11, 16))} – ${escapeHtml((n.end_iso || "").slice(11, 16))}` : "日间小睡汇总"}</div>
               </div>
               <div class="nap-dur">${fmtNum(n.duration_min, 0)} 分钟</div>
@@ -7759,8 +7862,9 @@
 
     const emotionHtml =
       data.metric === "stress" && data.emotion && data.emotion.total > 0
-        ? renderEmotionBreakdownCard(data.emotion, p, cardSeq++, lowerAnimCls)
+        ? renderEmotionBreakdownCard(data.emotion, cardSeq++, lowerAnimCls)
         : "";
+    const rhythmHtml = isStress ? renderEmotionRhythmCard(data.emotion_rhythm_30d, cardSeq++, lowerAnimCls) : "";
 
     const racePredHtml =
       data.metric === "running_index" && (data.race_predictions || []).length > 0
@@ -7791,19 +7895,19 @@
 
     const highlightsHtml = (data.highlights || []).length
       ? `
-        <div class="highlights-section-title">亮点</div>
+        ${isStress ? "" : '<div class="highlights-section-title">亮点</div>'}
         ${data.highlights
           .map(
             (h) => `
-          <div class="highlight-card ${lowerAnimCls}" style="--card-idx:${cardSeq++}">
-            <div class="highlight-top">
-              <span class="highlight-badge" style="color:${meta.colorVar}">
+          <div class="${isStress ? "card stress-load-card" : "highlight-card"} ${lowerAnimCls}" style="--card-idx:${cardSeq++}">
+            ${isStress ? `<h3 class="card-title">${escapeHtml(h.title)}</h3>` : `<div class="highlight-top">
+              <span class="highlight-badge" style="color:${labelColor}">
                 <span class="dot-badge" style="background:${meta.colorVar}"></span>
                 ${escapeHtml(h.title)}
               </span>
               <span class="card-note">${escapeHtml(h.badge || "")}</span>
             </div>
-            <p class="highlight-insight">${escapeHtml(h.insight)}</p>
+            ${h.insight ? `<p class="highlight-insight">${escapeHtml(h.insight)}</p>` : ""}`}
             <div class="hl-bars">
               ${(h.bars || [])
                 .map(
@@ -7828,7 +7932,7 @@
       `
       : "";
 
-    const subMetricsHtml = (data.sub_metrics || []).length
+    const subMetricsHtml = !isStress && (data.sub_metrics || []).length
       ? `
         <div class="card ${lowerAnimCls}" style="--card-idx:${cardSeq++}">
           <div class="card-header" style="margin-bottom:6px;"><h3 class="card-title">相关生理细节</h3></div>
@@ -7839,90 +7943,70 @@
       `
       : "";
 
-    const records = data.records || [];
-    const recordsHtml = `${data.source_points?.length ? `<details class="card metric-samples" id="metric-source-records">
-        <summary>查看 ${data.source_points.length} 条采样记录</summary>
-        <div class="source-scroll"></div>
-      </details>` : ""}
-      <div class="${lowerAnimCls}" style="--card-idx:${cardSeq++}">
-        <button id="toggle-all-data-btn" class="all-data-btn" type="button">
-          <span>查看本期记录</span>
-          <span class="card-note">${records.length} 条记录 <span class="chev-rot">▾</span></span>
-        </button>
-        <div id="all-data-drawer" class="accordion-drawer">
-          <div class="accordion-inner">
-            <div class="card all-data-list" style="margin-top:0;">
-              <div class="kv-list"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
+    const stressMode = detailState?.stressMode || "emotion";
     if (!isMounted) {
       const scopeHtml = `
-        <div id="detail-scope-bar" class="scope-seg has-thumb" role="tablist" aria-label="时间颗粒度">
-          <div id="scope-seg-thumb" class="seg-thumb" style="--seg-count:5;--seg-idx:${curScopeIdx}"></div>
-          ${SCOPE_LABELS.map((s) => `<button class="scope-btn ${data.scope === s.id ? "active" : ""}" data-scope="${s.id}" type="button">${s.label}</button>`).join("")}
+        <div id="detail-scope-bar" class="scope-seg" role="group" aria-label="时间颗粒度">
+          ${SCOPE_LABELS.map((s) => `<button class="scope-btn ${data.scope === s.id ? "active" : ""}" data-scope="${s.id}" aria-pressed="${data.scope === s.id}" type="button">${s.label}</button>`).join("")}
         </div>
       `;
 
       const chartModeToggleHtml = isSleep
         ? `
-          <div id="sleep-mode-seg" class="sleep-mode-seg has-thumb">
-            <div id="sleep-mode-thumb" class="seg-thumb" style="--seg-count:2;--seg-idx:${curSleepModeIdx}"></div>
-            <button class="seg-btn ${detailState?.sleepMode !== "summary" ? "active" : ""}" data-smode="stages" type="button">${data.scope === "D" ? "阶段分布" : "作息时间"}</button>
-            <button class="seg-btn ${detailState?.sleepMode === "summary" ? "active" : ""}" data-smode="summary" type="button">${data.scope === "D" ? "各阶段时长占比" : "时长构成"}</button>
+          <div id="sleep-mode-seg" class="sleep-mode-seg" role="group" aria-label="睡眠图表视图">
+            <button class="seg-btn ${detailState?.sleepMode !== "summary" ? "active" : ""}" data-smode="stages" aria-pressed="${detailState?.sleepMode !== "summary"}" type="button">${data.scope === "D" ? "阶段分布" : "作息时间"}</button>
+            <button class="seg-btn ${detailState?.sleepMode === "summary" ? "active" : ""}" data-smode="summary" aria-pressed="${detailState?.sleepMode === "summary"}" type="button">${data.scope === "D" ? "各阶段时长占比" : "时长构成"}</button>
           </div>
         `
         : isHrMetric
           ? `
-            <div id="hr-mode-seg" class="sleep-mode-seg has-thumb">
-              <div id="hr-mode-thumb" class="seg-thumb" style="--seg-count:2;--seg-idx:${curHrModeIdx}"></div>
-              <button class="seg-btn ${detailState?.hrMode !== "line" ? "active" : ""}" data-hrmode="range" type="button">范围胶囊</button>
-              <button class="seg-btn ${detailState?.hrMode === "line" ? "active" : ""}" data-hrmode="line" type="button">折线视图</button>
+            <div id="hr-mode-seg" class="sleep-mode-seg" role="group" aria-label="心率图表视图">
+              <button class="seg-btn ${detailState?.hrMode !== "line" ? "active" : ""}" data-hrmode="range" aria-pressed="${detailState?.hrMode !== "line"}" type="button">范围胶囊</button>
+              <button class="seg-btn ${detailState?.hrMode === "line" ? "active" : ""}" data-hrmode="line" aria-pressed="${detailState?.hrMode === "line"}" type="button">折线视图</button>
             </div>
           `
-          : "";
+          : isStress ? `
+            <div id="stress-mode-seg" class="sleep-mode-seg" role="group" aria-label="情绪与压力图表">
+              <button class="seg-btn ${stressMode === "emotion" ? "active" : ""}" aria-pressed="${stressMode === "emotion"}" data-stress-mode="emotion" type="button">情绪</button>
+              <button class="seg-btn ${stressMode === "stress" ? "active" : ""}" aria-pressed="${stressMode === "stress"}" data-stress-mode="stress" type="button">压力</button>
+            </div>`
+            : "";
 
       const showBreakdown = isSleep && data.scope === "D" && detailState?.sleepMode !== "summary";
       const chartCardHtml = `
-        <div id="detail-chart-card" class="apple-chart-card stagger-card" style="--card-idx:0">
+        <div id="detail-chart-card" class="apple-chart-card stagger-card metric-chart-card ${isStress ? "stress-chart-card" : ""}" style="--card-idx:0;--metric-label:${labelColor}">
           <div id="md-period-stepper" class="period-stepper">
             <button id="md-prev-btn" class="stepper-arrow" type="button" aria-label="上一周期" ${data.prev_end ? "" : "disabled"}>‹</button>
             <div id="md-stepper-label" class="stepper-label">${escapeHtml(data.range_label || "")}</div>
             <button id="md-next-btn" class="stepper-arrow" type="button" aria-label="下一周期" ${data.next_end ? "" : "disabled"}>›</button>
           </div>
-          <div id="md-scrub-hero" class="scrub-hero">
+          ${isStress ? '<div id="stress-hero" class="stress-hero"></div>' : `<div id="md-scrub-hero" class="scrub-hero">
             <div class="scrub-kicker-row">
               <span id="scrub-kicker" class="scrub-kicker">${escapeHtml(data.hero?.kicker || "")}</span>
               ${isTrainingIdx ? infoIconBtnHtml("training_index", "查看训练指数说明") : ""}
             </div>
             <div class="scrub-main-row">
-              <span id="scrub-value" class="scrub-value" style="color:${meta.colorVar}">${escapeHtml(nextPrimaryText)}</span>
+              <span id="scrub-value" class="scrub-value">${escapeHtml(nextPrimaryText)}</span>
               <span id="scrub-unit" class="scrub-unit">${escapeHtml(data.hero?.unit || "")}</span>
             </div>
             <div class="scrub-sub-row">
               <span id="scrub-sub">${escapeHtml(getDefaultHeroSub(data))}</span>
               <span id="scrub-badges">${statusBadge}${fallbackNote}</span>
             </div>
-          </div>
+          </div>`}
           <div id="apple-svg-wrap" class="svg-chart-wrap"></div>
           <div id="md-sleep-mode-slot">${chartModeToggleHtml}</div>
           <div id="md-sleep-breakdown-slot">${showBreakdown ? renderSleepStageBreakdownHtml(data.sleep_detail, p) : ""}</div>
         </div>
       `;
 
-      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body">${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}</div>`;
+      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body" style="--metric-label:${labelColor}">${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}</div>`;
       body.dataset.mountedMetric = data.metric;
 
       body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((b) => {
         b.addEventListener("click", () => {
           if (!detailState || detailState.scope === b.dataset.scope) return;
-          const nextIdx = Math.max(0, SCOPE_LABELS.findIndex((s) => s.id === b.dataset.scope));
-          const sThumb = $("scope-seg-thumb");
-          if (sThumb) sThumb.style.setProperty("--seg-idx", String(nextIdx));
-          body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((x) => x.classList.toggle("active", x === b));
+          selectGlassSegment($("detail-scope-bar"), b);
           detailState.scope = b.dataset.scope;
           detailState.pendingDir = "crossfade";
           fetchAndRenderMetricDetail();
@@ -7956,10 +8040,7 @@
         b.addEventListener("click", () => {
           if (!detailState || detailState.sleepMode === b.dataset.smode) return;
           detailState.sleepMode = b.dataset.smode;
-          const nextIdx = detailState.sleepMode === "summary" ? 1 : 0;
-          const mThumb = $("sleep-mode-thumb");
-          if (mThumb) mThumb.style.setProperty("--seg-idx", String(nextIdx));
-          body.querySelectorAll("#sleep-mode-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+          selectGlassSegment($("sleep-mode-seg"), b);
           if (detailDataCache) {
             const themePal = getThemePalette();
             syncSleepBreakdownSlot(detailDataCache, themePal);
@@ -7969,14 +8050,22 @@
         });
       });
 
+      body.querySelectorAll("[data-stress-mode]").forEach((button) => {
+        button.onclick = () => {
+          if (!detailState || detailState.stressMode === button.dataset.stressMode || !detailDataCache) return;
+          detailState.stressMode = button.dataset.stressMode;
+          selectGlassSegment(button.parentElement, button);
+          const wrap = $("apple-svg-wrap");
+          drawStressChart(wrap, detailDataCache);
+          triggerChartMotion(wrap, "chart-crossfade");
+        };
+      });
+
       body.querySelectorAll("#hr-mode-seg .seg-btn").forEach((b) => {
         b.addEventListener("click", () => {
           if (!detailState || detailState.hrMode === b.dataset.hrmode) return;
           detailState.hrMode = setHrChartMode(b.dataset.hrmode);
-          const nextIdx = detailState.hrMode === "line" ? 1 : 0;
-          const hThumb = $("hr-mode-thumb");
-          if (hThumb) hThumb.style.setProperty("--seg-idx", String(nextIdx));
-          body.querySelectorAll("#hr-mode-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+          selectGlassSegment($("hr-mode-seg"), b);
           triggerHapticTick(4);
           if (detailDataCache) {
             drawDetailSvgChart($("apple-svg-wrap"), detailDataCache, getThemePalette());
@@ -7986,9 +8075,7 @@
       });
     } else {
       // Persistent Shell: keep #detail-scope-bar & #sleep-mode-seg intact to prevent double animation!
-      const sThumb = $("scope-seg-thumb");
-      if (sThumb) sThumb.style.setProperty("--seg-idx", String(curScopeIdx));
-      body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((x) => x.classList.toggle("active", x.dataset.scope === data.scope));
+      selectGlassSegment($("detail-scope-bar"), body.querySelector(`[data-scope="${data.scope}"]`));
 
       const prevB = $("md-prev-btn");
       const nextB = $("md-next-btn");
@@ -7997,41 +8084,32 @@
       if (nextB) nextB.disabled = !data.next_end;
       if (lbl) lbl.textContent = data.range_label || "";
 
-      $("scrub-kicker").textContent = data.hero?.kicker || "";
-      $("scrub-unit").textContent = data.hero?.unit || "";
-      $("scrub-sub").textContent = getDefaultHeroSub(data);
-      const badgesEl = $("scrub-badges");
-      if (badgesEl) badgesEl.innerHTML = `${statusBadge}${fallbackNote}`;
+      if (!isStress) {
+        setScrubKicker(data.hero?.kicker || "");
+        $("scrub-unit").textContent = data.hero?.unit || "";
+        $("scrub-sub").textContent = getDefaultHeroSub(data);
+        const badgesEl = $("scrub-badges");
+        if (badgesEl) badgesEl.innerHTML = `${statusBadge}${fallbackNote}`;
 
-      const valEl = $("scrub-value");
-      if (valEl) {
-        valEl.style.color = meta.colorVar;
-        if (navDir !== "resize" && prevPrimaryText && prevPrimaryText !== nextPrimaryText) {
-          animateHeroNumber(valEl, prevPrimaryText, nextPrimaryText, 340);
-        } else {
-          valEl.textContent = nextPrimaryText;
+        const valEl = $("scrub-value");
+        if (valEl) {
+          if (navDir !== "resize" && prevPrimaryText && prevPrimaryText !== nextPrimaryText) {
+            animateHeroNumber(valEl, prevPrimaryText, nextPrimaryText, 340);
+          } else {
+            valEl.textContent = nextPrimaryText;
+          }
         }
       }
 
       if (isSleep) {
-        const mThumb = $("sleep-mode-thumb");
-        if (mThumb) mThumb.style.setProperty("--seg-idx", String(curSleepModeIdx));
         const stBtn = body.querySelector('#sleep-mode-seg .seg-btn[data-smode="stages"]');
         const suBtn = body.querySelector('#sleep-mode-seg .seg-btn[data-smode="summary"]');
-        if (stBtn) {
-          stBtn.textContent = data.scope === "D" ? "阶段分布" : "作息时间";
-          stBtn.classList.toggle("active", detailState?.sleepMode !== "summary");
-        }
-        if (suBtn) {
-          suBtn.textContent = data.scope === "D" ? "各阶段时长占比" : "时长构成";
-          suBtn.classList.toggle("active", detailState?.sleepMode === "summary");
-        }
+        if (stBtn) stBtn.textContent = data.scope === "D" ? "阶段分布" : "作息时间";
+        if (suBtn) suBtn.textContent = data.scope === "D" ? "各阶段时长占比" : "时长构成";
+        selectGlassSegment($("sleep-mode-seg"), detailState?.sleepMode === "summary" ? suBtn : stBtn);
       } else if (isHrMetric) {
-        const hThumb = $("hr-mode-thumb");
-        if (hThumb) hThumb.style.setProperty("--seg-idx", String(curHrModeIdx));
-        body.querySelectorAll("#hr-mode-seg .seg-btn").forEach((x) => {
-          x.classList.toggle("active", x.dataset.hrmode === (detailState?.hrMode === "line" ? "line" : "range"));
-        });
+        const mode = detailState?.hrMode === "line" ? "line" : "range";
+        selectGlassSegment($("hr-mode-seg"), body.querySelector(`[data-hrmode="${mode}"]`));
       }
 
       if (navDir !== "resize") {
@@ -8039,33 +8117,12 @@
       }
       const lowerStack = $("detail-lower-stack");
       if (lowerStack && navDir !== "resize") {
-        lowerStack.innerHTML = `${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${subMetricsHtml}${recordsHtml}`;
+        lowerStack.innerHTML = `${ecgEntry}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}`;
       }
     }
 
     const ecgLink = $("heart-detail-ecg");
     if (ecgLink) ecgLink.onclick = () => openMetricDetail("ecg", { fromTab: detailState?.fromTab });
-    if (navDir !== "resize") {
-      const sourceDetails = $("metric-source-records");
-      if (sourceDetails) sourceDetails.ontoggle = () => {
-        if (!sourceDetails.open) return;
-        sourceDetails.querySelector(".source-scroll").innerHTML = (data.source_points||[]).map(r=>`<div class="kv-row"><span>${escapeHtml(r.ts_iso.slice(11,19))}</span><strong>${fmtNum(r.value,1)} ${escapeHtml(r.unit)}</strong></div>`).join("");
-        sourceDetails.ontoggle = null;
-      };
-      const toggleAllBtn = $("toggle-all-data-btn");
-      if (toggleAllBtn) {
-        toggleAllBtn.addEventListener("click", () => {
-          const dr = $("all-data-drawer");
-          if (dr?.classList.toggle("open")) {
-            const list = dr.querySelector(".kv-list");
-            if (!list.firstElementChild) list.innerHTML = records.length
-                    ? records.map((r) => `<div class="kv-row"><span class="kv-k">${escapeHtml(r.time)} · ${escapeHtml(r.label)}</span><span class="kv-v">${escapeHtml(r.value)}</span></div>`).join("")
-                    : '<div class="card-note">当前周期暂无原始采样记录</div>';
-          }
-          toggleAllBtn.classList.toggle("open");
-        });
-      }
-    }
 
     // Draw the SVG chart & apply directional micro-motion on navigation
     const wrapEl = $("apple-svg-wrap");
@@ -8094,7 +8151,7 @@
             (s) => `
           <div class="stage-legend-item">
             <span class="ring-swatch" style="background:${s.c}"></span>
-            <span><b>${fmtNum(s.m, 0)}m</b> <span class="card-note">${s.lbl} (${Math.round((s.m / tot) * 100)}%)</span></span>
+            <span><b>${fmtNum(s.m, 0)}m</b> <span class="stage-label">${s.lbl}</span> <span class="card-note">(${Math.round((s.m / tot) * 100)}%)</span></span>
           </div>
         `
           )
@@ -8103,29 +8160,319 @@
     `;
   }
 
-  function renderEmotionBreakdownCard(emo, p, cardIdx = 1, animCls = "stagger-card") {
-    const tot = Math.max(emo.total || 0, 1);
-    const pct = (v) => ((Number(v || 0) / tot) * 100).toFixed(1);
-    return `
-      <div class="card ${animCls}" style="--card-idx:${cardIdx}">
-        <div class="card-header" style="margin-bottom:4px;">
-          <h3 class="card-title">心理状态分布</h3>
-          <span class="card-note">共 ${fmtNum(emo.total)} 次情绪检测</span>
-        </div>
-        <div class="emo-bar-wrap">
-          <div class="emo-pill-track">
-            <div style="width:${pct(emo.pleasant)}%;background:${p.green}"></div>
-            <div style="width:${pct(emo.peace)}%;background:${p.teal}"></div>
-            <div style="width:${pct(emo.unpleasant)}%;background:${p.purple}"></div>
-          </div>
-          <div hidden class="sleep-hero-foot">
-            <span><span class="ring-swatch" style="display:inline-block;background:${p.green};margin-right:4px"></span>愉悦 ${pct(emo.pleasant)}% (${emo.pleasant})</span>
-            <span><span class="ring-swatch" style="display:inline-block;background:${p.teal};margin-right:4px"></span>平和 ${pct(emo.peace)}% (${emo.peace})</span>
-            <span><span class="ring-swatch" style="display:inline-block;background:${p.purple};margin-right:4px"></span>低落/不悦 ${pct(emo.unpleasant)}% (${emo.unpleasant})</span>
-          </div>
-        </div>
+  const EMOTION_SERIES = [
+    { key: "pleasant", value: 3, label: "愉悦", color: "var(--emotion-pleasant)" },
+    { key: "peace", value: 2, label: "平静", color: "var(--emotion-peace)" },
+    { key: "unpleasant", value: 1, label: "不愉悦", color: "var(--emotion-unpleasant)" },
+  ];
+
+  const STRESS_LEVELS = [
+    { min: 1, label: "放松", color: "var(--stress-relaxed)" },
+    { min: 30, label: "正常", color: "var(--emotion-peace)" },
+    { min: 60, label: "中等", color: "var(--stress-medium)" },
+    { min: 80, label: "偏高", color: "var(--stress-high)" },
+  ];
+
+  function stressLevel(value) {
+    if (value == null || value < 1 || value > 100) return null;
+    let match = STRESS_LEVELS[0];
+    for (const level of STRESS_LEVELS) {
+      if (value < level.min) break;
+      match = level;
+    }
+    return match;
+  }
+
+  function dominantEmotion(emo) {
+    return emo?.total
+      ? EMOTION_SERIES.reduce((best, series) => emo[series.key] > emo[best.key] ? series : best)
+      : null;
+  }
+
+  function emotionPercent(emo, key) {
+    return emo?.total ? 100 * Number(emo[key] || 0) / emo.total : 0;
+  }
+
+  function formatStressValue(value) {
+    return value == null ? "—" : fmtNum(value, Number.isInteger(value) ? 0 : 1);
+  }
+
+  function stressLegendDot(series) {
+    return `<span class="stress-swatch" style="background:${series.color}" aria-hidden="true"></span>`;
+  }
+
+  function drawStressChart(wrap, data) {
+    const daily = data.scope === "D";
+    const mood = detailState?.stressMode !== "stress";
+    const lanes = daily && mood;
+    const series = mood ? EMOTION_SERIES : STRESS_LEVELS;
+    const title = mood ? (lanes ? "情绪时间分布" : "各周期情绪占比") : "压力趋势";
+    const raw = (mood ? data.emotion_points : data.stress_points) || [];
+    const buckets = data.buckets || [];
+    const latestEmotion = raw.at(-1);
+    const moodStatus = lanes ? series.find((item) => item.value === latestEmotion?.value) : dominantEmotion(data.emotion);
+    const describeStress = (value) => [`${formatStressValue(value)} 分`, stressLevel(value)?.label].filter(Boolean).join(" · ");
+    const readout = (label, value, time) => {
+      const level = stressLevel(value);
+      return `<div class="stress-readout">
+        <div><strong>${formatStressValue(value)}</strong><span>${level?.label || ""}</span></div>
+        <span class="stress-readout-label"><span style="color:${level?.color || "var(--text-2)"}">${label}</span>${time ? ` ${escapeHtml(time)}` : ""}</span>
+      </div>`;
+    };
+    $("stress-hero").innerHTML = mood
+      ? `<div class="stress-readout">
+          <div><strong class="stress-emotion-name">${moodStatus?.label || "—"}</strong>${moodStatus ? stressLegendDot(moodStatus) : ""}</div>
+          <span class="stress-readout-label"><span style="color:${moodStatus?.color || "var(--text-2)"}">${lanes
+            ? (latestEmotion ? "最新值" : "暂无情绪采样") : "占比最高情绪"}</span>${lanes
+            ? (latestEmotion ? ` ${escapeHtml(latestEmotion.time)}` : "")
+            : ` · ${fmtNum(data.emotion?.total || 0)} 条记录`}</span>
+        </div>`
+      : readout(daily ? "压力均值" : "本期均值", data.stress_average)
+        + (daily ? readout("最新值", data.stress_latest?.value, data.stress_latest?.time) : "");
+
+    const width = Math.max(288, wrap.clientWidth || 340);
+    const height = isNarrowPhone() ? 214 : 238;
+    const left = 4;
+    const right = width - (lanes ? 3 : 36);
+    const top = 9;
+    const bottom = height - 25;
+    const plotHeight = bottom - top;
+    const plotWidth = right - left;
+    const slotWidth = plotWidth / Math.max(1, buckets.length);
+    const xAt = (fraction) => left + fraction * plotWidth;
+    const yAt = (value) => bottom - Math.max(0, Math.min(100, value)) * plotHeight / 100;
+    const gridValues = lanes ? [0, 100 / 3, 200 / 3, 100] : [0, 25, 50, 75, 100];
+    const horizontalGrid = gridValues.map((value) => {
+      const y = yAt(value);
+      return `<path d="M${left} ${y}H${right}" class="stress-chart-grid"/>${lanes ? "" :
+        `<text x="${right + 7}" y="${y + 4}">${value}${mood ? "%" : ""}</text>`}`;
+    }).join("");
+    const verticalGrid = daily
+      ? [0, 6, 12, 18, 24].map((hour) => {
+          const x = xAt(hour / 24);
+          return `<path d="M${x} ${top}V${bottom}" class="stress-chart-grid ${hour > 0 && hour < 24 ? "dashed" : ""}"/>
+            ${hour < 24 ? `<text x="${x + (hour ? 0 : 1)}" y="${height - 6}" text-anchor="${hour ? "middle" : "start"}">${String(hour).padStart(2, "0")}:00</text>` : ""}`;
+        }).join("")
+      : buckets.map((bucket, index) => bucket.tick ? `<text x="${left + (index + .5) * slotWidth}"
+          y="${height - 6}" text-anchor="middle">${escapeHtml(bucket.tick)}</text>` : "").join("");
+    const hasPoints = daily ? raw.length > 0 : buckets.some((bucket) => mood ? bucket.emotion?.total : bucket.avg != null);
+    const chartId = `stress-plot-${svgUid++}`;
+    const dailySlotWidth = plotWidth / 48;
+    const barWidth = daily
+      ? (lanes ? 4.5 : Math.max(3, Math.min(6.5, dailySlotWidth * .62)))
+      : Math.min(19, slotWidth * .57);
+    const bars = [];
+    const slots = [];
+
+    const addStressBar = (x, value) => {
+      const y = yAt(value);
+      const color = stressLevel(value)?.color || "var(--text-3)";
+      if (value > 0) bars.push(`<rect x="${x - barWidth / 2}" y="${y}" width="${barWidth}"
+        height="${bottom - y}" rx="${barWidth / 2}" fill="${color}"/>`);
+      else bars.push(`<path d="M${x - barWidth / 2} ${bottom}h${barWidth}" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`);
+    };
+    if (daily && lanes) {
+      const sorted = [...raw].sort((a, b) => a.minute - b.minute);
+      const laneSegments = [];
+      sorted.forEach((point) => {
+        const emotion = series.find((item) => item.value === point.value);
+        if (!emotion) return;
+        const x = xAt(point.minute / 1440);
+        const prev = laneSegments.at(-1);
+        const closeEnough = prev
+          && prev.emotion.value === emotion.value
+          && (point.minute - prev.endMinute <= 45 || (x - prev.endX) <= barWidth + 2.5);
+        if (closeEnough) {
+          prev.endMinute = point.minute;
+          prev.endX = x;
+        } else {
+          laneSegments.push({ emotion, startMinute: point.minute, endMinute: point.minute, startX: x, endX: x });
+        }
+        slots.push({ x, label: point.time, detail: emotion.label });
+      });
+      laneSegments.forEach((seg) => {
+        const y = top + (series.indexOf(seg.emotion) + .5) * plotHeight / 3;
+        const segW = Math.max(barWidth, (seg.endX - seg.startX) + barWidth);
+        bars.push(`<rect x="${(seg.startX - barWidth / 2).toFixed(2)}" y="${(y - 13).toFixed(2)}" width="${segW.toFixed(2)}" height="26"
+          rx="${(barWidth / 2).toFixed(2)}" fill="${seg.emotion.color}"/>`);
+      });
+    } else if (daily) {
+      // Bucket raw stress samples into 48 uniform 30-min slots so bar widths & gaps are strictly uniform
+      const halfHourBuckets = new Map();
+      raw.forEach((point) => {
+        const slotIdx = Math.min(47, Math.max(0, Math.floor(point.minute / 30)));
+        let bucket = halfHourBuckets.get(slotIdx);
+        if (!bucket) {
+          bucket = { slotIdx, sum: 0, count: 0, lastTime: point.time, lastMinute: point.minute };
+          halfHourBuckets.set(slotIdx, bucket);
+        }
+        bucket.sum += point.value;
+        bucket.count += 1;
+        if (point.minute >= bucket.lastMinute) {
+          bucket.lastMinute = point.minute;
+          bucket.lastTime = point.time;
+        }
+      });
+      [...halfHourBuckets.values()].sort((a, b) => a.slotIdx - b.slotIdx).forEach((bucket) => {
+        const avgVal = bucket.sum / bucket.count;
+        const x = left + (bucket.slotIdx + .5) * dailySlotWidth;
+        addStressBar(x, avgVal);
+        slots.push({ x, label: bucket.lastTime, detail: describeStress(avgVal) });
+      });
+    } else {
+      buckets.forEach((bucket, index) => {
+        const x = left + (index + .5) * slotWidth;
+        const emotion = bucket.emotion;
+        let detail = "暂无记录";
+        if (mood && emotion?.total) {
+          const clipId = `${chartId}-${index}`;
+          const rectangle = `x="${x - barWidth / 2}" width="${barWidth}"`;
+          let y = top;
+          const segments = series.map((item) => {
+            const size = emotionPercent(emotion, item.key) * plotHeight / 100;
+            const rect = size > 0 ? `<rect ${rectangle} y="${y}" height="${size}" fill="${item.color}"/>` : "";
+            y += size;
+            return rect;
+          }).join("");
+          bars.push(`<clipPath id="${clipId}"><rect ${rectangle} y="${top}" height="${plotHeight}" rx="${barWidth / 2}"/></clipPath>
+            <g clip-path="url(#${clipId})">${segments}</g>`);
+          detail = series.map((item) => `${item.label} ${Math.round(emotionPercent(emotion, item.key))}%`).join(" · ");
+        } else if (!mood && bucket.avg != null) {
+          addStressBar(x, bucket.avg);
+          detail = describeStress(bucket.avg);
+        }
+        slots.push({ x, label: bucket.scrub_title, detail });
+      });
+    }
+
+    wrap.innerHTML = `<svg class="apple-svg-chart stress-plot" viewBox="0 0 ${width} ${height}" role="img"
+        aria-label="${title}" ${hasPoints ? 'tabindex="0"' : ""}>
+        <defs><clipPath id="${chartId}"><rect x="${left - 2}" y="${top}" width="${plotWidth + 4}" height="${plotHeight + 2}"/></clipPath></defs>
+        <rect width="${width}" height="${height}" fill="transparent"/>
+        ${horizontalGrid}${verticalGrid}
+        <g clip-path="url(#${chartId})">${bars.join("")}</g>
+        <path class="stress-plot-cursor" visibility="hidden"/>
+        ${hasPoints ? "" : `<text class="stress-plot-empty" x="${(left + right) / 2}" y="${(top + bottom) / 2}"
+          text-anchor="middle">${daily ? "当日" : "本期"}暂无${mood ? "情绪" : "压力"}采样</text>`}
+      </svg>
+      <div class="stress-plot-readout" aria-live="polite"></div>
+      <div class="stress-legend">${series.map((item) => `<span>${stressLegendDot(item)}${item.label}</span>`).join("")}</div>`;
+    if (!hasPoints) return;
+
+    const svg = wrap.querySelector(".stress-plot");
+    const cursor = svg.querySelector(".stress-plot-cursor");
+    const caption = wrap.querySelector(".stress-plot-readout");
+    let selected = -1;
+    const select = (index) => {
+      if (index === selected) return;
+      selected = index;
+      const slot = slots[index];
+      cursor.setAttribute("visibility", slot ? "visible" : "hidden");
+      if (slot) cursor.setAttribute("d", `M${slot.x} ${top}V${bottom}`);
+      caption.textContent = slot ? `${slot.label}  ·  ${slot.detail}` : "";
+    };
+    const pick = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const x = (clientX - rect.left) * width / rect.width;
+      const { index } = slots.reduce((best, slot, index) => {
+        const distance = Math.abs(slot.x - x);
+        return distance < best.distance ? { index, distance } : best;
+      }, { index: -1, distance: Infinity });
+      select(index);
+    };
+    bindChartScrubGesture(svg, pick, (event) => {
+      if (event.type === "pointercancel" || (event.type === "pointerleave" && event.pointerType !== "touch")) select(-1);
+    }, { tapToPick: true });
+    svg.oncontextmenu = (event) => event.preventDefault();
+    svg.onblur = () => select(-1);
+    svg.onkeydown = (event) => {
+      if (event.key === "Escape") select(-1);
+      else if (event.key === "ArrowLeft") select(Math.max(0, selected - 1));
+      else if (event.key === "ArrowRight") select(Math.min(slots.length - 1, selected + 1));
+      else return;
+      event.preventDefault();
+    };
+  }
+
+  function renderEmotionBreakdownCard(emo, cardIdx, animCls) {
+    const dom = dominantEmotion(emo);
+    const positiveCount = EMOTION_SERIES.filter((item) => emotionPercent(emo, item.key) > 0).length;
+    let offset = 0;
+    const segments = EMOTION_SERIES.map((item) => {
+      const size = emotionPercent(emo, item.key);
+      if (size <= 0) return "";
+      const gap = positiveCount <= 1 ? 0 : Math.min(3.3, size * .8);
+      const ring = `<circle cx="64" cy="64" r="50" pathLength="100" stroke="${item.color}"
+        stroke-dasharray="${(size - gap).toFixed(3)} 100" stroke-dashoffset="${(-offset - gap / 2).toFixed(3)}"/>`;
+      offset += size;
+      return ring;
+    }).join("");
+    return `<section class="card stress-analysis-card ${animCls}" style="--card-idx:${cardIdx}">
+      <h3 class="card-title">情绪占比</h3>
+      <div class="bc-comp-body stress-comp-body">
+        <svg class="bc-donut" viewBox="0 0 128 128" role="img" aria-label="情绪占比环形图">
+          <g transform="rotate(-90 64 64)" fill="none" stroke-width="9" stroke-linecap="round">
+            <circle cx="64" cy="64" r="50" stroke="var(--border)"/>
+            ${segments}
+          </g>
+          <text x="64" y="59" class="bc-donut-caption">占比最高</text>
+          <text x="64" y="77" class="bc-donut-total">${dom?.label || "—"}</text>
+        </svg>
+        <dl class="bc-comp-legend stress-comp-legend">${EMOTION_SERIES.map((item) => `<div>
+          <dt>${stressLegendDot(item)}${item.label}</dt><dd>${fmtNum(emotionPercent(emo, item.key), 1)}%</dd>
+        </div>`).join("")}</dl>
       </div>
-    `;
+    </section>`;
+  }
+
+  function renderEmotionRhythmCard(rhythm, cardIdx, animCls) {
+    const sections = [
+      { label: "最愉悦时间段", period: rhythm?.most_pleasant, series: EMOTION_SERIES[0], radius: 76 },
+      { label: "最不愉悦时间段", period: rhythm?.most_unpleasant, series: EMOTION_SERIES[2], radius: 63 },
+    ];
+    const dialPoint = (hour, radius) => {
+      const angle = hour * Math.PI / 12;
+      return [108 + radius * Math.sin(angle), 108 - radius * Math.cos(angle)].map((v) => Number(v.toFixed(2)));
+    };
+    const ticks = Array.from({ length: 24 }, (_, hour) => {
+      const major = hour % 6 === 0;
+      const [x, y] = dialPoint(hour, 99);
+      return `<path d="M${dialPoint(hour, major ? 83 : 87).join(" ")}L${dialPoint(hour, 91).join(" ")}"
+        class="emotion-clock-tick ${major ? "major" : ""}"/>${major
+        ? `<text x="${x}" y="${y + 3.5}" text-anchor="middle">${String(hour).padStart(2, "0")}</text>` : ""}`;
+    }).join("");
+    const arcs = sections.map(({ period, series, radius }) => {
+      if (!period) return "";
+      const { start_hour: start, end_hour: end } = period;
+      const first = dialPoint(start, radius), last = dialPoint(end, radius);
+      const mid = dialPoint(start + ((end - start + 24) % 24) / 2, 45);
+      return `<g style="color:${series.color}">
+        <path d="M${first.join(" ")}A${radius} ${radius} 0 0 1 ${last.join(" ")}" class="emotion-clock-arc"/>
+        <circle cx="${first[0]}" cy="${first[1]}" r="1.7" class="emotion-clock-endpoint"/>
+        <circle cx="${last[0]}" cy="${last[1]}" r="1.7" class="emotion-clock-endpoint"/>
+        <path d="M108 108L${mid.join(" ")}" class="emotion-clock-hand"/>
+      </g>`;
+    }).join("");
+    return `<section class="card emotion-rhythm-card ${animCls}" style="--card-idx:${cardIdx}">
+      <h3 class="card-title">近 30 天情绪节律</h3>
+      ${rhythm?.sample_count ? `<div class="emotion-rhythm-body">
+        <svg class="emotion-clock" viewBox="0 0 216 216" aria-hidden="true">
+          <circle cx="108" cy="108" r="76" class="emotion-clock-ring"/>
+          <circle cx="108" cy="108" r="63" class="emotion-clock-ring"/>
+          <circle cx="108" cy="108" r="44" class="emotion-clock-inner"/>
+          ${ticks}${arcs}<circle cx="108" cy="108" r="5" class="emotion-clock-hub"/>
+          <circle cx="108" cy="108" r="2" fill="var(--text-2)"/>
+        </svg>
+        <div class="emotion-rhythm-legend">
+          ${sections.map(({ label, period, series }) => `<div class="emotion-rhythm-row">
+            <div>${stressLegendDot(series)}${label}</div>
+            <strong>${period ? escapeHtml(period.label) : "暂无可识别时段"}</strong>
+            ${period ? `<small>${series.label}占 ${fmtNum(period.ratio_pct, 1)}% · ${fmtNum(period.count)} / ${fmtNum(period.sample_count)} 条</small>` : ""}
+          </div>`).join("")}
+          <p class="card-note">近 30 天共 ${fmtNum(rhythm.sample_count)} 条情绪记录</p>
+        </div>
+      </div>` : '<p class="card-note">这 30 天内暂无情绪采样，积累记录后即可查看。</p>'}
+    </section>`;
   }
 
   // -----------------------------------------------------------------------
@@ -8203,7 +8550,7 @@
     return d;
   }
 
-  function bindChartScrubGesture(svgEl, onPickX, onReset) {
+  function bindChartScrubGesture(svgEl, onPickX, onReset, { tapToPick = false } = {}) {
     let active = false;
     let touchMode = "idle";
     let startX = 0;
@@ -8265,11 +8612,12 @@
 
     const endScrub = (e) => {
       clearHold();
+      if (tapToPick && touchMode === "pending" && e.type === "pointerup") onPickX(e.clientX, "touch");
       const wasActive = active;
       active = false;
       touchMode = "idle";
       if (e.pointerType !== "touch" || wasActive) {
-        onReset();
+        onReset(e);
       }
     };
 
@@ -8301,7 +8649,7 @@
         g.classList.remove("scrub-glow-hit", "scrub-glow-dim");
         g.setAttribute("opacity", g.dataset.baseOp || "0.28");
       });
-      $("scrub-kicker").textContent = defaultHero.kicker;
+      setScrubKicker(defaultHero.kicker);
       $("scrub-value").textContent = defaultHero.primary;
       $("scrub-unit").textContent = defaultHero.unit;
       $("scrub-sub").textContent = defaultHero.sub;
@@ -8354,7 +8702,7 @@
       const chosen=best.bucket?.date || best.bucket?.end_date || best.bucket?.end || best.bucket?.key;
       if(detailState && /^\d{4}-\d{2}-\d{2}$/.test(chosen)) detailState.endDate=chosen;
       const readout = onScrubSlot(best);
-      $("scrub-kicker").textContent = readout.kicker;
+      setScrubKicker(readout.kicker, true);
       $("scrub-value").textContent = readout.primary;
       $("scrub-unit").textContent = readout.unit;
       const sub=$("scrub-sub");
@@ -8376,10 +8724,6 @@
     buckets.forEach((b) => {
       if (b.bed_h != null) allH.push(Number(b.bed_h));
       if (b.wake_h != null) allH.push(Number(b.wake_h));
-      (b.stage_segs || []).forEach((seg) => {
-        if (seg[1] != null) allH.push(Number(seg[1]));
-        if (seg[2] != null) allH.push(Number(seg[2]));
-      });
     });
 
     if (!allH.length) {
@@ -8438,15 +8782,14 @@
       const staggerMs = Math.min(240, Math.round((i / Math.max(n, 1)) * 200));
       slotZones.push({ index: i, cx, bucket: b });
 
+      if (b.bed_h == null || b.wake_h == null) return;
+      const yTop = mapY(b.bed_h);
+      const yBot = mapY(b.wake_h);
+      const spanH = Math.max(6, yBot - yTop);
+      const xL = cx - barW / 2;
+      const rad = Math.min(barW / 2, spanH / 2);
       const segs = b.stage_segs || [];
       if (segs.length) {
-        const sMin = Math.min(...segs.map((s) => Number(s[1])));
-        const sMax = Math.max(...segs.map((s) => Number(s[2])));
-        const yTop = mapY(sMin);
-        const yBot = mapY(sMax);
-        const spanH = Math.max(6, yBot - yTop);
-        const xL = cx - barW / 2;
-        const rad = Math.min(barW / 2, spanH / 2);
         const clipId = `slp-sched-${uid}-${i}`;
         clipDefs.push(`<clipPath id="${clipId}"><rect x="${xL.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${spanH.toFixed(1)}" rx="${rad.toFixed(1)}"/></clipPath>`);
         const segRects = segs
@@ -8464,12 +8807,7 @@
             ${segRects}
           </g>
         `);
-      } else if (b.bed_h != null && b.wake_h != null) {
-        const yTop = mapY(b.bed_h);
-        const yBot = mapY(b.wake_h);
-        const spanH = Math.max(6, yBot - yTop);
-        const xL = cx - barW / 2;
-        const rad = Math.min(barW / 2, spanH / 2);
+      } else {
         shapes.push(`<rect class="svg-cap-expand" style="--stagger:${staggerMs}ms" data-slot="${i}" data-base-op="0.88" opacity="0.88" x="${xL.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${spanH.toFixed(1)}" rx="${rad.toFixed(1)}" fill="${p.indigo}"/>`);
       }
     });
@@ -8515,9 +8853,24 @@
     }));
   }
 
+  function dailyRestingHeartRate(data) {
+    const value = data.resting_hr;
+    return data.metric === "heart_rate" && data.scope === "D" && Number.isFinite(value)
+      && value >= 20 && value <= 220 ? value : null;
+  }
+
+  function restingHeartRateReferenceSvg(value, left, right, mapY, top) {
+    if (value == null) return "";
+    const y = mapY(value).toFixed(1);
+    return `<g class="hr-rest-reference">
+      <line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke-dasharray="4 3"/>
+      <text x="${right - 3}" y="${Number(y) - top < 12 ? Number(y) + 11 : Number(y) - 4}" text-anchor="end">静息 ${fmtNum(value, 0)}</text>
+    </g>`;
+  }
+
   function drawHeartRateLineChartSvg(wrapEl, data, p) {
     if (!wrapEl) return;
-    const accent = p.dark ? METRIC_META.heart_rate.hexDark : METRIC_META.heart_rate.hexLight;
+    const accent = METRIC_META.heart_rate.colorVar;
     const W = Math.max(300, Math.round(wrapEl.clientWidth || 340));
     const H = isNarrowPhone() ? 205 : 235;
     const pLeft = 4;
@@ -8537,6 +8890,8 @@
     const yHi = 220;
     const yTicks = [20, 70, 120, 170, 220];
     const mapY = (v) => pTop + ((yHi - Math.max(yLo, Math.min(yHi, Number(v)))) / (yHi - yLo)) * plotH;
+    const restingHr = dailyRestingHeartRate(data);
+    const restRefSvg = restingHeartRateReferenceSvg(restingHr, pLeft, pRight, mapY, pTop);
     const hrSeries = data.scope === "D" ? (data.hr_series || []) : [];
     if (data.scope === "D" && hrSeries.length >= 2) {
       const mapX = (m) => pLeft + (Math.max(0, Math.min(1440, Number(m))) / 1440) * plotW;
@@ -8568,9 +8923,6 @@
       const lowPt = pts.reduce((a, b) => (a.rawY <= b.rawY ? a : b));
       const highPt = pts.reduce((a, b) => (a.rawY >= b.rawY ? a : b));
       const uid = ++svgUid;
-      const restRefSvg = data.rest_ref != null && data.rest_ref >= yLo && data.rest_ref <= yHi
-        ? `<line x1="${pLeft}" y1="${mapY(data.rest_ref).toFixed(1)}" x2="${pRight}" y2="${mapY(data.rest_ref).toFixed(1)}" stroke="${p.text2}" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.72"/>`
-        : "";
 
       wrapEl.innerHTML = `
         <svg class="apple-svg-chart" viewBox="0 0 ${W} ${H}">
@@ -8591,7 +8943,6 @@
         </svg>
         <div class="chart-legend-row">
           <span class="chart-legend-item"><span class="ring-swatch" style="background:${accent}"></span>连续心率轨迹</span>
-          ${data.rest_ref != null ? `<span class="chart-legend-item"><span class="ring-swatch" style="background:${p.text2};opacity:0.7"></span>静息参考 ${data.rest_ref} bpm</span>` : ""}
         </div>
       `;
 
@@ -8624,16 +8975,16 @@
             triggerHapticTick(8);
           }
           lastHitPt = best;
-          $("scrub-kicker").textContent = `${data.anchor_end || ""} ${best.pt.t}`.trim();
+          setScrubKicker(`${data.anchor_end || ""} ${best.pt.t}`.trim(), true);
           $("scrub-value").textContent = `${Math.round(best.rawY)}`;
           $("scrub-unit").textContent = "次/分";
-          $("scrub-sub").textContent = data.rest_ref != null ? `连续心率采样 · 静息参考 ${data.rest_ref} bpm` : "连续心率采样";
+          $("scrub-sub").textContent = "连续心率采样";
         },
         () => {
           lastHitPt = null;
           cursorLine.setAttribute("opacity", "0");
           cursorDot.setAttribute("opacity", "0");
-          $("scrub-kicker").textContent = defaultHero.kicker;
+          setScrubKicker(defaultHero.kicker);
           $("scrub-value").textContent = defaultHero.primary;
           $("scrub-unit").textContent = defaultHero.unit;
           $("scrub-sub").textContent = defaultHero.sub;
@@ -8726,6 +9077,7 @@
         ${gridSvg}
         ${xTicksSvg}
         ${envSvg}
+        ${restRefSvg}
         ${restLineSvg}
         ${lineSvg}
         ${dotShapes.join("")}
@@ -8737,7 +9089,7 @@
       <div class="chart-legend-row">
         <span class="chart-legend-item"><span class="ring-swatch" style="background:${accent}"></span>均值折线</span>
         <span class="chart-legend-item"><span class="ring-swatch" style="background:${accent};opacity:0.25"></span>高低波动带</span>
-        <span class="chart-legend-item"><span class="ring-swatch" style="background:${p.text2};opacity:0.7"></span>静息心率</span>
+        ${data.scope !== "D" ? `<span class="chart-legend-item"><span class="ring-swatch" style="background:${p.text2};opacity:0.7"></span>静息心率</span>` : ""}
       </div>
     `;
 
@@ -8756,6 +9108,10 @@
 
   function drawDetailSvgChart(wrapEl, data, p) {
     if (!wrapEl) return;
+    if (data.metric === "stress") {
+      drawStressChart(wrapEl, data);
+      return;
+    }
     if (data.metric === "heart_rate" && detailState?.hrMode === "line") {
       drawHeartRateLineChartSvg(wrapEl, data, p);
       return;
@@ -8848,6 +9204,8 @@
                   : data.metric === "training_index"
                     ? 60
                     : 120;
+    const restingHr = dailyRestingHeartRate(data);
+    if (restingHr != null) vals.push(restingHr);
     const [rawLo, rawHi, yTicks] = niceBounds(vals, fallbackMin, fallbackMax);
     const yLo = isBarMetric || data.metric === "sleep" || data.metric === "training_index" ? 0 : rawLo;
     const yHi = data.metric === "spo2" ? Math.min(100, Math.max(rawHi, 100)) : rawHi;
@@ -8884,7 +9242,7 @@
       })
       .join("");
 
-    let extraLayer = "";
+    let extraLayer = restingHeartRateReferenceSvg(restingHr, pLeft, pRight, mapY, pTop);
     const shapes = [];
     const slotZones = [];
 
@@ -8919,7 +9277,7 @@
       `;
     }
 
-    const accent = p.dark ? METRIC_META[data.metric].hexDark : METRIC_META[data.metric].hexLight;
+    const accent = METRIC_META[data.metric].colorVar;
     if ((data.metric === "steps" || data.metric === "active_energy") && data.scope !== "D" && data.goal) {
       const gy = mapY(data.goal).toFixed(1);
       extraLayer += `<line x1="${pLeft}" y1="${gy}" x2="${pRight}" y2="${gy}" stroke="${accent}" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>`;
@@ -9009,7 +9367,7 @@
         if (b.ctl != null) ctlPts.push({ x: cx, y: mapY(b.ctl), slot: i });
         if (b.atl != null) atlPts.push({ x: cx, y: mapY(b.atl), slot: i });
       } else {
-        // Range capsules for heart_rate, spo2, stress
+        // Range capsules for heart_rate and spo2
         const lo = b.min ?? b.avg;
         const hi = b.max ?? b.avg;
         if (lo == null || hi == null) return;
@@ -9054,8 +9412,8 @@
       data.metric === "training_index"
         ? `
           <div class="chart-legend-row">
-            <span class="chart-legend-item"><span class="ring-swatch" style="background:${p.teal}"></span>体能 (CTL)</span>
-            <span class="chart-legend-item"><span class="ring-swatch" style="background:${p.orange}"></span>疲劳 (ATL)</span>
+            <span class="chart-legend-item"><span class="ring-swatch" style="background:${p.teal}"></span>体能</span>
+            <span class="chart-legend-item"><span class="ring-swatch" style="background:${p.orange}"></span>疲劳</span>
             <span class="chart-legend-item"><span class="ring-swatch" style="background:${accent};opacity:0.45"></span>训练负荷</span>
           </div>
         `
@@ -9093,7 +9451,7 @@
           kicker: b.scrub_title,
           primary: b.val != null ? fmtNum(b.val, 0) : "-",
           unit: "千卡",
-          sub: data.metric === "basal_energy" ? "每日基础代谢 (BMR)" : (data.scope === "D" ? "小时消耗" : "每日活动消耗"),
+          sub: data.metric === "basal_energy" ? "每日基础代谢" : (data.scope === "D" ? "小时消耗" : "每日活动消耗"),
         };
       }
       if (data.metric === "distance") {
@@ -9101,7 +9459,7 @@
           kicker: b.scrub_title,
           primary: b.val != null ? fmtNum(b.val, 2) : "0",
           unit: "公里",
-          sub: data.scope === "D" ? "小时估算距离" : (data.scope === "6M" || data.scope === "Y" ? `总 ${fmtNum(b.sum, 1)} 公里` : "当日步行+跑步"),
+          sub: data.scope === "D" ? "小时估算距离" : (data.scope === "6M" || data.scope === "Y" ? `总 ${fmtNum(b.sum, 1)} 公里` : "当日距离"),
         };
       }
       if (data.metric === "resting_hr") {
@@ -9160,14 +9518,6 @@
           sub: b.tier ? `跑力等级 · ${b.tier}` : "本时段无测算",
         };
       }
-      if (data.metric === "stress") {
-        return {
-          kicker: b.scrub_title,
-          primary: b.avg != null ? `${b.avg}` : "-",
-          unit: "分",
-          sub: b.min != null && b.max != null ? `范围 ${b.min}–${b.max} 分` : "暂无记录",
-        };
-      }
       // heart_rate
       return {
         kicker: b.scrub_title,
@@ -9217,12 +9567,14 @@
     const plotH = pBot - pTop;
     const laneH = plotH / 4;
     const rowH = 22;
+    // The bridge gradient interpolates hex colors, so resolve deep sleep's CSS token first.
+    const deepColor = getComputedStyle(document.documentElement).getPropertyValue("--apple-indigo").trim();
 
     const stageCfg = {
       awake: { row: 0, label: "清醒", color: p.awake, topC: p.dark ? "#FF8B70" : "#FF7A5C", botC: p.awake },
       rem: { row: 1, label: "快速眼动", color: p.rem, topC: p.dark ? "#70D7FF" : "#48C8F5", botC: p.rem },
       light: { row: 2, label: "核心睡眠", color: p.lightSleep, topC: p.dark ? "#529BFF" : "#1E88FF", botC: p.lightSleep },
-      deep: { row: 3, label: "深度睡眠", color: p.deep, topC: p.dark ? "#7A7DFF" : "#5650DE", botC: p.deep },
+      deep: { row: 3, label: "深度睡眠", color: deepColor, topC: deepColor, botC: deepColor },
     };
     const rowLabels = [
       { row: 0, label: "清醒", color: p.awake },
@@ -9431,7 +9783,7 @@
     const items = [
       { label: "核心睡眠", min: Number(slp.light_min || 0), color: p.lightSleep },
       { label: "深度睡眠", min: Number(slp.deep_min || 0), color: p.deep },
-      { label: "快速眼动 (REM)", min: Number(slp.rem_min || 0), color: p.rem },
+      { label: "快速眼动", min: Number(slp.rem_min || 0), color: p.rem },
       { label: "清醒", min: Number(slp.awake_min || 0), color: p.awake },
     ];
     const tot = Math.max(items.reduce((a, b) => a + b.min, 0), 1);
@@ -9505,6 +9857,10 @@
     `;
   }
 
+  function activityRingRatios(day) {
+    return [day.move_kcal / Math.max(day.move_goal, 1), day.ex_min / day.ex_goal, day.stand_hrs / day.stand_goal];
+  }
+
   function renderActivityDetailView(body, data, navDir = "initial") {
     const p = getThemePalette();
     const rg = data.rings || {};
@@ -9513,21 +9869,24 @@
     const isUpdate = navDir !== "initial";
     const cardAnim = navDir === "resize" ? "" : (isUpdate ? "chart-crossfade" : "stagger-card");
     const weekCardAnim = navDir === "resize" || isUpdate ? "" : "stagger-card";
+    const weekKey = week.map((day) => day.date).join(",");
+    const mountedGrid = body.querySelector(".fitness-week-grid");
+    const keepWeek = body.dataset.mountedMetric === "activity" && mountedGrid?.dataset.week === weekKey;
 
-    const weekCardHtml = `
+    const weekCardHtml = keepWeek ? "" : `
       <div class="fitness-week-card ${weekCardAnim}" style="--card-idx:0">
         <div class="period-stepper" style="margin-bottom:4px;">
           <button id="act-prev-wk" class="stepper-arrow" type="button" ${data.prev_week_end ? "" : "disabled"}>‹</button>
-          <div class="stepper-label">${escapeHtml(data.range_label)}</div>
+          <div class="stepper-label">${escapeHtml(data.week_label || data.range_label)}</div>
           <button id="act-next-wk" class="stepper-arrow" type="button" ${data.next_week_end ? "" : "disabled"}>›</button>
         </div>
-        <div class="fitness-week-grid">
+        <div class="fitness-week-grid" data-week="${weekKey}" role="group" aria-label="健身记录日期">
           ${week
             .map(
               (d) => `
-            <button class="week-day-btn ${d.is_selected ? "selected" : ""} ${d.is_future ? "future" : ""}" data-date="${d.date}" ${d.is_future ? "disabled" : ""} type="button">
+            <button class="week-day-btn ${d.is_selected ? "active" : ""}" data-date="${d.date}" aria-pressed="${d.is_selected}" ${d.is_future ? "disabled" : ""} type="button">
               <span class="wk-name">${escapeHtml(d.weekday)}</span>
-              ${renderMiniRingIcon(d.move_kcal / Math.max(d.move_goal, 1), d.ex_min / d.ex_goal, d.stand_hrs / d.stand_goal)}
+              ${renderMiniRingIcon(...activityRingRatios(d))}
               <span class="wk-num">${d.day_num}</span>
             </button>
           `
@@ -9595,60 +9954,57 @@
         </div>
         ${
           wos.length
-            ? wos
-                .map(
-                  (w) => `
-                <button class="grouped-row" data-wid="${w.workout_id}" type="button">
-                  <div class="grouped-row-left">
-                    <div class="wo-sport-badge">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="5" r="2"/><path d="M7 21l3-6 2.5 1.5L15 21"/><path d="M6 12l4-3 3 2 4-3"/></svg>
-                    </div>
-                    <div>
-                      <div class="grouped-title">${escapeHtml(w.sport_name)} ${w.has_gps ? '<span class="gps-pill">GPS</span>' : ""}</div>
-                      <div class="grouped-sub">${escapeHtml((w.start_iso || "").slice(11, 16))} · 时长 ${fmtDurationSec(w.duration_s)}</div>
-                    </div>
-                  </div>
-                  <div class="grouped-row-right">
-                    <div class="grouped-val">${w.distance_m ? (w.distance_m / 1000).toFixed(2) + " km" : fmtNum(w.calories_kcal, 0) + " kcal"}</div>
-                    <div class="grouped-meta">查看轨迹 ›</div>
-                  </div>
-                </button>
-              `
-                )
-                .join("")
+            ? wos.map((workout) => groupedWorkoutRow(workout, workout.distance_m
+                ? `${(workout.distance_m / 1000).toFixed(2)} km`
+                : `${fmtNum(workout.calories_kcal, 0)} kcal`)).join("")
             : '<div style="padding:14px 18px;" class="card-note">当日暂无独立记录的体能训练</div>'
         }
       </div>
     `;
 
-    body.innerHTML = weekCardHtml + bigRingsHtml + hourlyHtml + woCardHtml;
-    body.dataset.mountedMetric = "activity";
-
-    body.querySelectorAll(".week-day-btn:not([disabled])").forEach((b) => {
-      b.addEventListener("click", () => {
-        if (!detailState) return;
-        detailState.endDate = b.dataset.date;
-        fetchAndRenderMetricDetail();
+    const dayHtml = bigRingsHtml + hourlyHtml + woCardHtml;
+    if (keepWeek) {
+      body.querySelector("#activity-day-detail").innerHTML = dayHtml;
+      const buttons = [...mountedGrid.querySelectorAll(".week-day-btn")];
+      week.forEach((day, i) => {
+        const button = buttons[i];
+        if (button.disabled !== day.is_future) button.disabled = day.is_future;
+        const ratios = activityRingRatios(day);
+        // A new sync may change totals within the mounted week.
+        button.querySelectorAll(".ring-fg").forEach((ring, index) => {
+          const circumference = 2 * Math.PI * Number(ring.getAttribute("r"));
+          const offset = ringStrokeOffset(ratios[index], circumference);
+          if (ring.getAttribute("stroke-dashoffset") !== offset) {
+            ring.setAttribute("stroke-dashoffset", offset);
+            ring.style.setProperty("--target-offset", offset);
+          }
+        });
       });
-    });
+      selectGlassSegment(mountedGrid, buttons[week.findIndex((day) => day.is_selected)]);
+      syncGlassSegThumb(mountedGrid);
+    } else {
+      body.innerHTML = `${weekCardHtml}<div id="activity-day-detail" class="detail-body">${dayHtml}</div>`;
+      const grid = body.querySelector(".fitness-week-grid");
+      grid.onclick = (event) => {
+        const button = event.target.closest(".week-day-btn");
+        if (!detailState || !button || button.disabled || button.classList.contains("active")) return;
+        selectGlassSegment(grid, button);
+        syncGlassSegThumb(grid);
+        detailState.endDate = button.dataset.date;
+        fetchAndRenderMetricDetail();
+      };
+    }
+    body.dataset.mountedMetric = "activity";
 
     const pWk = $("act-prev-wk");
     const nWk = $("act-next-wk");
-    if (pWk) {
-      pWk.addEventListener("click", () => {
-        if (data.prev_week_end && detailState) {
-          detailState.endDate = data.prev_week_end;
-          fetchAndRenderMetricDetail();
-        }
-      });
-    }
-    if (nWk) {
-      nWk.addEventListener("click", () => {
-        if (data.next_week_end && detailState) {
-          detailState.endDate = data.next_week_end;
-          fetchAndRenderMetricDetail();
-        }
-      });
+    for (const [button, end] of [[pWk, data.prev_week_end], [nWk, data.next_week_end]]) {
+      button.disabled = !end;
+      button.onclick = () => {
+        if (!detailState || !end) return;
+        detailState.endDate = end;
+        fetchAndRenderMetricDetail();
+      };
     }
 
     body.querySelectorAll(".grouped-row[data-wid]").forEach((b) => {
@@ -9676,23 +10032,24 @@
     const bodyCard = bodyCompositionCard(data);
     return [
       { metric: "activity", scope: "D", title: "三环", color: "var(--ring-move)", bg: "rgba(250,17,79,0.12)", val: ringCompletion },
-      { metric: "active_energy", scope: "D", title: "活动能量", color: "var(--apple-red)", bg: "rgba(255,59,48,0.12)", val: `${fmtNum(latest.calories_kcal, 0)} 千卡` },
-      { metric: "basal_energy", scope: "W", title: "静息能量", color: "var(--apple-orange)", bg: "rgba(255,107,0,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.basal_metabolism_kcal).value, 0)} 千卡` },
+      { metric: "active_energy", scope: "D", title: "活动能量", color: METRIC_META.active_energy.colorVar, bg: "rgba(255,59,48,0.12)", val: `${fmtNum(latest.calories_kcal, 0)} 千卡` },
+      { metric: "basal_energy", scope: "W", title: "静息能量", color: METRIC_META.basal_energy.colorVar, bg: "rgba(255,107,0,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.basal_metabolism_kcal).value, 0)} 千卡` },
       { metric: "steps", scope: "D", title: "步数", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)", val: `${fmtNum(latest.steps, 0)} 步` },
-      { metric: "distance", scope: "D", title: "步行+跑步距离", color: "var(--apple-orange)", bg: "rgba(255,107,0,0.12)", val: `${fmtNum((latest.distance_m || 0) / 1000, 2)} 公里` },
-      { metric: "sleep", scope: "D", title: "睡眠", color: "var(--apple-indigo)", bg: "rgba(88,86,214,0.12)", val: fmtMinHmCn(data.latest_night_sleep?.total_sleep_min ?? latest.sleep_total_min) },
+      { metric: "distance", scope: "D", title: "距离", color: METRIC_META.distance.colorVar, bg: "rgba(255,107,0,0.12)", val: `${fmtNum((latest.distance_m || 0) / 1000, 2)} 公里` },
+      { metric: "sleep", scope: "D", title: "睡眠", color: "var(--apple-indigo)", bg: "rgba(88,86,214,0.12)",
+        val: fmtMinHmCn(data.latest_night_sleep?.total_sleep_min ?? latest.sleep_total_min) },
       { metric: "heart_rate", scope: "D", title: "心率", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hr_last ?? d.hr_avg ?? d.hr_rest).value, 0)} 次/分` },
       { metric: "ecg", scope: "W", title: "心电图", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: "查看记录" },
       { metric: "temperature", scope: "W", title: "温度", color: "var(--apple-orange)", bg: "rgba(255,149,0,0.12)",
         val: [latest.temp_last == null ? "" : `体温 ${fmtNum(latest.temp_last, 1)} °C`,
           latest.skin_temp_baseline_delta == null ? "" : `腕温 ${signedTemperature(latest.skin_temp_baseline_delta)} °C`].filter(Boolean).join(" · ") || "体温与腕温" },
       { metric: "resting_hr", scope: "W", title: "静息心率", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hr_rest).value, 0)} 次/分` },
-      { metric: "hrv", scope: "W", title: "心率变异性 (HRV)", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last).value, 1)} 毫秒` },
-      { metric: "spo2", scope: "W", title: "血氧饱和度 (SpO₂)", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.spo2_avg).value, 1)}%` },
-      { metric: "stress", scope: "W", title: "压力与心理状态", color: "var(--apple-purple)", bg: "rgba(175,82,222,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.stress_avg).value, 1)} 分` },
-      { metric: "vo2max", scope: "6M", title: "最大摄氧量 (VO₂ Max)", color: "var(--apple-red)", bg: "rgba(255,59,48,0.12)", val: ath.vo2max?.latest != null ? `${fmtNum(ath.vo2max.latest, 1)} mL/kg·min` : "-" },
-      { metric: "training_index", scope: "M", title: "训练指数与负荷", color: "var(--apple-blue)", bg: "rgba(0,122,255,0.12)", val: ath.training_index?.tsb != null ? `${ath.training_index.tsb >= 0 ? "+" : ""}${fmtNum(ath.training_index.tsb, 1)} 分` : "-" },
-      { metric: "running_index", scope: "6M", title: "跑步指数 (RAI)", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: ath.running_index?.latest != null ? `${fmtNum(ath.running_index.latest, 1)} 分` : "-" },
+      { metric: "hrv", scope: "W", title: "心率变异性", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last).value, 1)} 毫秒` },
+      { metric: "spo2", scope: "W", title: "血氧饱和度", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.spo2_avg).value, 1)}%` },
+      { metric: "stress", scope: "D", title: "压力与心理状态", color: "var(--apple-purple)", bg: "rgba(175,82,222,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.stress_avg).value, 1)} 分` },
+      { metric: "vo2max", scope: "6M", title: "最大摄氧量", color: "var(--apple-red)", bg: "rgba(255,59,48,0.12)", val: ath.vo2max?.latest != null ? `${fmtNum(ath.vo2max.latest, 1)} mL/kg·min` : "-" },
+      { metric: "training_index", scope: "M", title: "训练指数", color: "var(--apple-blue)", bg: "rgba(0,122,255,0.12)", val: ath.training_index?.tsb != null ? `${ath.training_index.tsb >= 0 ? "+" : ""}${fmtNum(ath.training_index.tsb, 1)} 分` : "-" },
+      { metric: "running_index", scope: "6M", title: "跑步指数", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: ath.running_index?.latest != null ? `${fmtNum(ath.running_index.latest, 1)} 分` : "-" },
       ...(bodyCard ? [{ ...bodyCard, bg: "rgba(20,184,166,0.13)", val: `${bodyCard.value} ${bodyCard.unit}` }] : []),
     ];
 
@@ -9709,10 +10066,12 @@
           <div class="cat-icon-box" style="background:${item.bg};color:${item.color}">
             ${appleCategoryIconSvg(item.metric)}
           </div>
-          <div class="grouped-title">${escapeHtml(item.title)}</div>
+          <div>
+            <div class="grouped-title">${escapeHtml(item.title)}</div>
+          </div>
         </div>
-        <div class="grouped-row-right">
-          <div class="grouped-val">${escapeHtml(item.val)} ›</div>
+        <div class="grouped-row-right browse-row-value">
+          <span class="grouped-val">${escapeHtml(item.val)}</span><span class="browse-arrow" aria-hidden="true">›</span>
         </div>
       </button>`;
     const bodyItem = items.find((item) => item.metric === "body_composition");
@@ -9765,11 +10124,12 @@
     const seriesForPills = overviewCache?.recent_14d || overviewCache?.daily_series || [];
     if (seriesForPills.length) {
       const recent = seriesForPills.slice(-10).reverse();
-      $("recent-day-pills").innerHTML = recent
-        .map((r) => `<button class="chip-pill ${r.date === data.date ? "active" : ""}" data-day="${r.date}" type="button">${r.date.slice(5)}</button>`)
-        .join("");
-      $("recent-day-pills").querySelectorAll(".chip-pill").forEach((b) => {
-        b.addEventListener("click", () => loadDaySnapshot(b.dataset.day));
+      const buttons = recent.map((r) => `<button class="chip-pill ${r.date === data.date ? "active" : ""}" data-day="${r.date}"
+        aria-pressed="${r.date === data.date}" type="button">${r.date.slice(5)}</button>`).join("");
+      const pills = $("recent-day-pills");
+      renderWithGlassSegments(pills, `<div class="chip-seg" role="group" aria-label="最近日期">${buttons}</div>`, ".chip-seg");
+      pills.querySelectorAll(".chip-pill").forEach((b) => {
+        b.onclick = () => loadDaySnapshot(b.dataset.day);
       });
     }
 
@@ -9788,7 +10148,7 @@
       .map(
         (t) => `
       <div class="day-tile interactive-card" data-metric="${t.metric}" role="button" tabindex="0">
-        <div class="day-tile-lbl" style="color:${t.color}"><span class="metric-icon-inline">${appleCategoryIconSvg(t.metric)}</span><span>${t.lbl}</span></div>
+        <div class="day-tile-lbl" style="color:${snapshotLabelColor(t.color)}"><span class="metric-icon-inline">${appleCategoryIconSvg(t.metric)}</span><span>${t.lbl}</span></div>
         <div class="day-tile-val">${t.val}</div>
       </div>
     `
@@ -9817,18 +10177,70 @@
   // Tab 2: Apple Fitness Workouts List & Pixel-Exact Detail View
   // -----------------------------------------------------------------------
 
-  function workoutIconSvg(sportName) {
-    const s = String(sportName || "");
-    if (s.includes("骑")) {
-      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M15 6a1 1 0 1 0 2 0 1 1 0 0 0-2 0"/><path d="M12 17.5V14l-3-3 4-3 2 3h2"/></svg>';
-    }
-    if (s.includes("力量") || s.includes("器械")) {
-      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5v11M17.5 6.5v11M3 9v6M21 9v6M6.5 12h11"/></svg>';
-    }
-    if (s.includes("步")) {
-      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M10 21l2-6 3 2 1 4"/><path d="M8 13l4-4 3 3 2-1"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="5" r="2"/><path d="M7 21l3-6 2.5 1.5L15 21"/><path d="M6 12l4-3 3 2 4-3"/><path d="M10 9l-1 5"/></svg>';
+  const WORKOUT_ICON_TYPES = {
+    140: "strength", 210: "climb", 257: "walk", 258: "run", 259: "bike",
+    260: "stationary-bike", 262: "swim", 264: "treadmill", 265: "elliptical",
+    266: "swim", 273: "hike", 274: "hike", 280: "run", 281: "row",
+    282: "jump-rope", 283: "training", 10001: "training",
+  };
+  const WORKOUT_ICON_NAMES = [
+    [/划船|划艇/, "row"], [/椭圆/, "elliptical"], [/攀岩|攀爬/, "climb"],
+    [/泳|开放水域/, "swim"], [/室内骑行|室内单车|动感单车|健身车/, "stationary-bike"],
+    [/骑|单车|自行车/, "bike"], [/室内跑|跑步机/, "treadmill"], [/跑/, "run"],
+    [/徒步|登山|爬山/, "hike"], [/步行|散步|健走|竞走/, "walk"],
+    [/力量|器械|举重/, "strength"], [/跳绳/, "jump-rope"], [/羽毛球/, "badminton"],
+    [/网球/, "tennis"], [/瑜伽|普拉提/, "yoga"],
+  ];
+  const WORKOUT_ICON_PATHS = {
+    run: '<circle cx="14" cy="4" r="2"/><path d="m7 9 4-2 4 3 4 1m-7-3-3 7 5 2 2 4m-7-6-3 4H3"/>',
+    treadmill: '<circle cx="14" cy="4" r="2"/><path d="m8 10 4-3 4 3 3-1m-6-1-3 7 5 1 2 3m-7-4-4 4m-4 2h18l2-12"/>',
+    walk: '<circle cx="13" cy="4" r="2"/><path d="m6 12 4-3 3-1 3 4h3m-6-4-2 7-4 6m4-6 5 3 1 3"/>',
+    hike: '<path d="m2 20 6-9 4 5 3-4 7 8H2Z"/><path d="M15 12V4m0 1h6l-2 2 2 2h-6"/>',
+    climb: '<circle cx="12" cy="5" r="2"/><path d="m8 10 2-2 3 2 3-4 4 1m-7 3-3 5 4 2-2 4m-2-6-5 1-1 4m17-16v16"/>',
+    bike: '<circle cx="5" cy="17" r="3.5"/><circle cx="19" cy="17" r="3.5"/><path d="m5 17 5-7 4 7H5m9 0 4-9h3M8 10h4"/>',
+    "stationary-bike": '<circle cx="15" cy="15" r="3.5"/><path d="m5 20 5-10 5 5 4-8 2 1M7 10h5m-9 10h18"/>',
+    swim: '<circle cx="16" cy="8" r="2"/><path d="m8 12 4-4-4-4H5m7 4 6 5M2 16q2.5-3 5 0t5 0 5 0 5 0M2 21q2.5-3 5 0t5 0 5 0 5 0"/>',
+    elliptical: '<circle cx="15" cy="4" r="2"/><path d="m14 8-2 5 3 3m-3-3-5 3m7-8 4 3 2-3M5 19l2-3h11l2-5m-15 8h14a2 2 0 0 1 0 4H5a2 2 0 0 1 0-4Z"/>',
+    row: '<circle cx="10" cy="5" r="2"/><path d="m9 9 2 4h4l3 4m-7-4-3 3H4m6-6 5 1 2-3m0-2 4 12M2 20h19"/>',
+    strength: '<path d="M5 7v10m3-12v14m8-14v14m3-12v10M2 10v4m20-4v4M8 12h8"/>',
+    "jump-rope": '<circle cx="12" cy="5" r="2"/><path d="m6 11 6-2 6 2m-6-2v6m0 0-3 5m3-5 3 5M6 11c-6-8-6 12 6 12s12-20 6-12"/>',
+    badminton: '<path d="m9 16 6-6 6-2 1 3-2 8-6 2-5-5Z M9 16l-3 3a2.1 2.1 0 0 0 3 3l5-4m1-8 1 7m5-9-5 9 4 2"/>',
+    tennis: '<ellipse cx="15" cy="9" rx="5" ry="7" transform="rotate(38 15 9)"/><path d="m11 15-3 4m0-2-4 5m7-12 7-4m-4 10 5-6"/>',
+    yoga: '<circle cx="12" cy="5" r="2"/><path d="m12 9-5 5-4 1m9-6 5 5 4 1m-9-6v7l-5 3c-2 1-2 3 0 3h10c2 0 2-2 0-3l-5-3"/>',
+    training: '<path d="m3 13 3-4 4 6 4-9 3 7h4" /><circle cx="12" cy="12" r="10"/>',
+  };
+
+  function workoutIconType(workout) {
+    const name = workout?.sport_name || "";
+    return WORKOUT_ICON_TYPES[Number(workout?.sport_type_id)]
+      || WORKOUT_ICON_NAMES.find(([pattern]) => pattern.test(name))?.[1] || "training";
+  }
+
+  function workoutIconSvg(workout) {
+    const icon = workoutIconType(workout);
+    return `<svg data-sport-icon="${icon}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${WORKOUT_ICON_PATHS[icon]}</svg>`;
+  }
+
+  function workoutGpsIcon(workout) {
+    return workout.has_gps ? `<svg class="workout-gps-icon" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" stroke-width="1.35" role="img" aria-label="含 GPS 轨迹">
+      <path d="M12.5 6.5c0 3-4.5 7-4.5 7s-4.5-4-4.5-7a4.5 4.5 0 1 1 9 0Z"/>
+      <circle cx="8" cy="6.5" r="1.45"/>
+    </svg>` : "";
+  }
+
+  function groupedWorkoutRow(workout, value) {
+    return `<button class="grouped-row" data-wid="${workout.workout_id}" type="button">
+      <div class="grouped-row-left">
+        <div class="wo-sport-badge">${workoutIconSvg(workout)}</div>
+        <div>
+          <div class="grouped-title"><span>${escapeHtml(workout.sport_name)}</span>${workoutGpsIcon(workout)}</div>
+          <div class="grouped-sub">${escapeHtml(workout.date)}</div>
+        </div>
+      </div>
+      <div class="grouped-row-right"><div class="grouped-val">${escapeHtml(value)}</div></div>
+    </button>`;
   }
 
   function fmtPaceNoUnit(sPerKm) {
@@ -9840,15 +10252,12 @@
   }
 
   function isCyclingWorkout(d) {
-    const id = Number(d?.sport_type_id);
-    const name = String(d?.sport_name || "");
-    return id === 259 || id === 260 || name.includes("骑");
+    const sport = workoutIconType(d);
+    return sport === "bike" || sport === "stationary-bike";
   }
 
   function isSwimmingWorkout(d) {
-    const id = Number(d?.sport_type_id);
-    const name = String(d?.sport_name || "");
-    return id === 262 || id === 266 || name.includes("泳");
+    return workoutIconType(d) === "swim";
   }
 
   function paceToSpeedKmh(sPerKm) {
@@ -9912,11 +10321,11 @@
       const avgSpeed = paceToSpeedKmh(d.pace_avg_s_per_km)
         ?? (d.distance_m > 0 && d.duration_s > 0 ? (d.distance_m / d.duration_s) * 3.6 : null);
       const label = avgSpeed != null ? `平均 ${avgSpeed.toFixed(1)} km/h · ${source}` : source;
-      const best = `最高速度 ${Math.max(...series.map((pt) => pt.speed_kmh)).toFixed(1)} km/h`;
+      const best = `${Math.max(...series.map((pt) => pt.speed_kmh)).toFixed(1)} km/h`;
       card.innerHTML = `<div class="card-header" style="margin-bottom:8px"><div>
         <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-cyan)"></span>速度曲线（km/h）</h3>
         <p id="wo-pace-readout" class="card-note" data-default="${escapeHtml(label)}">${escapeHtml(label)}</p></div>
-        <span class="status-pill" style="color:var(--fit-cyan)">${escapeHtml(best)}</span></div>
+        <span class="status-pill workout-readout-pill"><span>最高速度</span>${escapeHtml(best)}</span></div>
         <div class="svg-chart-wrap"></div>`;
       drawWorkoutLineChartSvg(card.querySelector(".svg-chart-wrap"), {
         series, getX: (pt) => pt.elapsed_s, getY: (pt) => pt.speed_kmh,
@@ -9948,11 +10357,11 @@
       card.classList.toggle("hidden", series.length < 2);
       if (series.length < 2) return;
       const label = d.pace_avg_s_per_km > 0 ? "平均 " + fmtSwimPace(d.pace_avg_s_per_km) + " · " + source : source;
-      const best = "最高配速 " + fmtPaceNoUnit(Math.min(...series.map((pt) => pt.pace_s_per_100m))) + "/百米";
+      const best = fmtPaceNoUnit(Math.min(...series.map((pt) => pt.pace_s_per_100m))) + "/百米";
       card.innerHTML = `<div class="card-header" style="margin-bottom:8px"><div>
         <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-cyan)"></span>配速曲线（/百米）</h3>
         <p id="wo-pace-readout" class="card-note" data-default="${escapeHtml(label)}">${escapeHtml(label)}</p></div>
-        <span class="status-pill" style="color:var(--fit-cyan)">${escapeHtml(best)}</span></div>
+        <span class="status-pill workout-readout-pill"><span>最高配速</span>${escapeHtml(best)}</span></div>
         <div class="svg-chart-wrap"></div>`;
       drawWorkoutLineChartSvg(card.querySelector(".svg-chart-wrap"), {
         series, getX: (pt) => pt.elapsed_s, getY: (pt) => pt.pace_s_per_100m,
@@ -9976,11 +10385,11 @@
     card.classList.toggle("hidden", series.length < 2);
     if (series.length < 2) return;
     const label = d.pace_avg_s_per_km > 0 ? "平均 " + fmtPace(d.pace_avg_s_per_km) + " · " + source : source;
-    const best = "最高配速 " + fmtPaceNoUnit(Math.min(...series.map(pt=>pt.pace_s_per_km)));
+    const best = fmtPaceNoUnit(Math.min(...series.map(pt=>pt.pace_s_per_km)));
     card.innerHTML = `<div class="card-header" style="margin-bottom:8px"><div>
       <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-cyan)"></span>配速曲线</h3>
       <p id="wo-pace-readout" class="card-note" data-default="${escapeHtml(label)}">${escapeHtml(label)}</p></div>
-      <span class="status-pill" style="color:var(--fit-cyan)">${escapeHtml(best)}</span></div>
+      <span class="status-pill workout-readout-pill"><span>最高配速</span>${escapeHtml(best)}</span></div>
       <div class="svg-chart-wrap"></div>`;
     drawWorkoutLineChartSvg(card.querySelector(".svg-chart-wrap"), {
       series, getX: pt => pt.elapsed_s, getY: pt => pt.pace_s_per_km,
@@ -10127,18 +10536,20 @@
     const pills = [{ sport_name: "", label: "全部" }].concat(
       (data.sport_breakdown || []).map((s) => ({ sport_name: s.sport_name, label: `${s.sport_name} (${s.count})` }))
     );
-    $("sport-filter-pills").innerHTML = pills
-      .map((p) => `<button class="chip-pill ${currentSportFilter === p.sport_name ? "active" : ""}" data-sport="${escapeHtml(p.sport_name)}" type="button">${escapeHtml(p.label)}</button>`)
-      .join("");
+    const buttons = pills.map((p) => `<button class="chip-pill ${currentSportFilter === p.sport_name ? "active" : ""}"
+      data-sport="${escapeHtml(p.sport_name)}" aria-pressed="${currentSportFilter === p.sport_name}" type="button">${escapeHtml(p.label)}</button>`).join("");
+    const filters = $("sport-filter-pills");
+    renderWithGlassSegments(filters, `<div class="chip-seg" role="group" aria-label="运动类型">${buttons}</div>`, ".chip-seg");
 
-    $("sport-filter-pills").querySelectorAll(".chip-pill").forEach((b) => {
-      b.addEventListener("click", () => {
+    filters.querySelectorAll(".chip-pill").forEach((b) => {
+      b.onclick = () => {
+        selectGlassSegment(b.parentElement, b);
         currentSportFilter = b.dataset.sport;
         selectedWorkoutId = null;
         $("workouts-layout").classList.remove("mobile-detail-open");
         $("app-shell").classList.remove("wo-detail-active");
         loadWorkouts(currentSportFilter);
-      });
+      };
     });
 
     const list = data.workouts || [];
@@ -10165,25 +10576,19 @@
         const heroMetric = w.distance_m && w.distance_m > 0
           ? `${(w.distance_m / 1000).toFixed(2)} 公里`
           : fmtDurationSec(w.duration_s);
-        const metaParts = [];
-        if (w.distance_m && w.distance_m > 0) metaParts.push(fmtDurationSec(w.duration_s));
-        if (w.pace_avg_s_per_km) metaParts.push(fmtWorkoutPace(w, w.pace_avg_s_per_km));
-        else if (w.calories_kcal) metaParts.push(`${fmtNum(w.calories_kcal, 0)} 千卡`);
-        if (w.hr_avg) metaParts.push(`${fmtNum(w.hr_avg, 0)} bpm`);
         return `
           <button class="wo-list-item ${w.workout_id === selectedWorkoutId ? "active" : ""}" data-wid="${w.workout_id}" type="button">
             <div class="wo-list-left">
-              <div class="wo-list-circle">${workoutIconSvg(w.sport_name)}</div>
+              <div class="wo-list-circle">${workoutIconSvg(w)}</div>
               <div>
                 <div class="wo-list-sport">
                   <span>${escapeHtml(w.sport_name)}</span>
-                  ${w.has_gps ? '<span class="gps-pill">GPS</span>' : ""}
+                  ${workoutGpsIcon(w)}
                 </div>
                 <div class="wo-list-big">${escapeHtml(heroMetric)}</div>
-                <div class="wo-list-sub">${escapeHtml(metaParts.join(" · "))}</div>
               </div>
             </div>
-            <div class="wo-list-right">${escapeHtml(w.date.slice(5))} ›</div>
+            <div class="wo-list-right">${escapeHtml(w.date.slice(5))} <span aria-hidden="true">›</span></div>
           </button>
         `;
       })
@@ -10578,7 +10983,7 @@
       { lbl: "锻炼时长", val: fmtDurationSec(d.duration_s), unit: "", color: "var(--fit-yellow)" },
     ];
     if (d.distance_m && d.distance_m > 0) {
-      stats.push({ lbl: "总距离", val: (d.distance_m / 1000).toFixed(2), unit: "公里", color: "var(--fit-cyan)" });
+      stats.push({ lbl: "总距离", val: (d.distance_m / 1000).toFixed(2), unit: "公里", color: METRIC_META.distance.colorVar });
     }
     if (isCycling) {
       const avgKmh = paceToSpeedKmh(d.pace_avg_s_per_km)
@@ -10595,43 +11000,43 @@
       });
     }
     if (d.calories_kcal && d.calories_kcal > 0) {
-      stats.push({ lbl: "动态千卡", val: fmtNum(d.calories_kcal, 0), unit: "千卡", color: "var(--fit-red)" });
+      stats.push({ lbl: "动态千卡", val: fmtNum(d.calories_kcal, 0), unit: "千卡", color: METRIC_META.active_energy.colorVar });
     }
     if (d.hr_avg && d.hr_avg > 0) {
-      stats.push({ lbl: "平均心率", val: fmtNum(d.hr_avg, 0), unit: "次/分", color: "var(--fit-red)" });
+      stats.push({ lbl: "平均心率", val: fmtNum(d.hr_avg, 0), unit: "次/分", color: METRIC_META.heart_rate.colorVar });
     }
     if (d.elevation_gain_m && d.elevation_gain_m > 0) {
-      stats.push({ lbl: "累计爬升", val: fmtNum(d.elevation_gain_m, 1), unit: "米", color: "var(--fit-green)" });
+      stats.push({ lbl: "累计爬升", val: fmtNum(d.elevation_gain_m, 1), unit: "米", color: "var(--apple-teal)" });
     }
     if (d.cadence_avg_spm && d.cadence_avg_spm > 0) {
       stats.push({ lbl: "平均步频", val: fmtNum(d.cadence_avg_spm, 0), unit: "步/分", color: "var(--fit-green)" });
     }
     if (d.pace_best_s_per_km && d.pace_best_s_per_km > 0) {
       if (isCycling) {
-        stats.push({ lbl: "最佳速度", val: fmtSpeedKmhVal(d.pace_best_s_per_km), unit: "km/h", color: "var(--fit-purple)" });
+        stats.push({ lbl: "最佳速度", val: fmtSpeedKmhVal(d.pace_best_s_per_km), unit: "km/h", color: "var(--fit-cyan)" });
       } else {
         stats.push({
           lbl: "最佳配速",
           val: isSwimming ? fmtSwimPaceNoUnit(d.pace_best_s_per_km) : fmtPaceNoUnit(d.pace_best_s_per_km),
           unit: isSwimming ? "/百米" : "/公里",
-          color: "var(--fit-purple)",
+          color: "var(--fit-cyan)",
         });
       }
     }
 
     const tm = d.training_metrics || {};
     const tBadges = [];
-    const addBadge = (label, value, color) => {
-      tBadges.push(`<span class="wo-tbadge"><span style="color:${color}">${label}</span><span class="wo-tbadge-val">${escapeHtml(value)}</span></span>`);
+    const addBadge = (label, value) => {
+      tBadges.push(`<span class="wo-tbadge"><span>${label}</span><span class="wo-tbadge-val">${escapeHtml(value)}</span></span>`);
     };
-    if (tm.training_load) addBadge("训练负荷", fmtNum(tm.training_load, 0), "var(--apple-blue)");
-    if (tm.aerobic_te) addBadge("有氧效果", fmtNum(tm.aerobic_te, 1), "var(--fit-green)");
-    if (tm.anaerobic_te) addBadge("无氧效果", fmtNum(tm.anaerobic_te, 1), "var(--fit-purple)");
+    if (tm.training_load) addBadge("训练负荷", fmtNum(tm.training_load, 0));
+    if (tm.aerobic_te) addBadge("有氧效果", fmtNum(tm.aerobic_te, 1));
+    if (tm.anaerobic_te) addBadge("无氧效果", fmtNum(tm.anaerobic_te, 1));
     if (tm.recovery_time_min) {
       const recHrs = Math.round(Number(tm.recovery_time_min) / 60);
-      if (recHrs > 0) addBadge("恢复", `${recHrs} 小时`, "var(--apple-orange)");
+      if (recHrs > 0) addBadge("恢复", `${recHrs} 小时`);
     }
-    if (tm.vo2max) addBadge("VO₂ Max", fmtNum(tm.vo2max, 1), "var(--fit-red)");
+    if (tm.vo2max) addBadge("最大摄氧量", fmtNum(tm.vo2max, 1));
 
     const priority=["锻炼时长","总距离",isCycling?"平均速度":"平均配速","平均心率"];
     stats.sort((a,b)=>(priority.includes(a.lbl)?priority.indexOf(a.lbl):10)-(priority.includes(b.lbl)?priority.indexOf(b.lbl):10));
@@ -10639,7 +11044,7 @@
     $("wo-apple-header-card").innerHTML = `
       <div class="fit-top-row">
         <div class="fit-title-left">
-          <div class="fit-circle-badge">${workoutIconSvg(d.sport_name)}</div>
+          <div class="fit-circle-badge">${workoutIconSvg(d)}</div>
           <div>
             <h2 class="fit-sport-name">${escapeHtml(d.sport_name)}</h2>
             <p class="fit-sub-time">${escapeHtml(d.date)} · ${escapeHtml((d.start_iso || "").slice(11, 16))} – ${escapeHtml((d.end_iso || "").slice(11, 16))}</p>
@@ -10789,7 +11194,7 @@
             <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-red)"></span>心率与区间</h3>
             <p id="wo-hr-scrub-label" class="card-note" data-default="${escapeHtml(defaultHrLbl)}">${escapeHtml(defaultHrLbl)}</p>
           </div>
-          <span class="status-pill" style="color:var(--fit-red)">最低 ${fmtNum(d.hr_min, 0)} bpm</span>
+          <span class="status-pill workout-readout-pill"><span>最低</span>${fmtNum(d.hr_min, 0)} bpm</span>
         </div>
         ${hrSeries.length > 1 ? '<div id="wo-hr-svg-wrap" class="svg-chart-wrap"></div>' : '<div class="card-note">暂无高密度心率采样序列</div>'}
         ${
@@ -10948,11 +11353,11 @@
           <div class="apple-stat-strip">
             <div>
               <div class="apple-stat-lbl">效率系数 EF</div>
-              <div class="apple-stat-val" style="color:var(--fit-green)">${escapeHtml(bm.ef)}</div>
+              <div class="apple-stat-val">${escapeHtml(bm.ef)}</div>
             </div>
             <div>
               <div class="apple-stat-lbl">有氧解耦</div>
-              <div class="apple-stat-val" style="color:${escapeHtml(bm.decoupling_color || p.text)}">${escapeHtml(decVal)}</div>
+              <div class="apple-stat-val">${escapeHtml(decVal)}</div>
             </div>
             <div>
               <div class="apple-stat-lbl">${isCycling ? "速度策略" : "配速策略"}</div>
@@ -11014,7 +11419,7 @@
               <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-green)"></span>步频走势</h3>
               <p id="wo-cad-scrub-label" class="card-note" data-default="${escapeHtml(defaultCadLbl)}">${escapeHtml(defaultCadLbl)}</p>
             </div>
-            <span class="status-pill" style="color:var(--fit-green)">最高 ${fmtNum(maxCad, 0)} spm</span>
+            <span class="status-pill workout-readout-pill"><span>最高</span>${fmtNum(maxCad, 0)} spm</span>
           </div>
           <div id="wo-cad-svg-wrap" class="svg-chart-wrap"></div>
         `;
@@ -11072,9 +11477,9 @@
           <p id="wo-bal-scrub-label" class="card-note" data-default="${escapeHtml(defaultBalLbl)}">${escapeHtml(defaultBalLbl)}</p>
           <div class="balance-gauge-wrap">
             <div class="balance-lr-labels">
-              <span style="color:var(--fit-cyan)">左脚 ${avgBalL.toFixed(1)}%</span>
+              <span><span class="balance-left-label">左脚</span> ${avgBalL.toFixed(1)}%</span>
               <span class="card-note">50.0% 平衡轴</span>
-              <span style="color:var(--fit-purple)">右脚 ${avgBalR.toFixed(1)}%</span>
+              <span><span class="balance-right-label">右脚</span> ${avgBalR.toFixed(1)}%</span>
             </div>
             <div class="balance-bar-track">
               <div class="balance-ideal-zone"></div>
@@ -11091,9 +11496,9 @@
                     <div style="font-size:13px;font-weight:700;" id="wo-post-title">触地时间与垂直振幅</div>
                     <div class="card-note" id="wo-post-scrub-label" tabindex="0" data-default="均触地 ${avgGct ?? "-"} ms · 均振幅 ${avgVo ?? "-"} cm">均触地 ${avgGct ?? "-"} ms · 均振幅 ${avgVo ?? "-"} cm</div>
                   </div>
-                  <div id="wo-post-seg" class="posture-seg">
-                    ${gctSamples.length > 1 ? `<button class="seg-btn ${activePostureMode === "gct" ? "active" : ""}" data-pmode="gct" type="button">触地时间</button>` : ""}
-                    ${voSamples.length > 1 ? `<button class="seg-btn ${activePostureMode === "vo" ? "active" : ""}" data-pmode="vo" type="button">垂直振幅</button>` : ""}
+                  <div id="wo-post-seg" class="posture-seg" role="group" aria-label="跑姿图表指标">
+                    ${gctSamples.length > 1 ? `<button class="seg-btn ${activePostureMode === "gct" ? "active" : ""}" data-pmode="gct" aria-pressed="${activePostureMode === "gct"}" type="button">触地时间</button>` : ""}
+                    ${voSamples.length > 1 ? `<button class="seg-btn ${activePostureMode === "vo" ? "active" : ""}" data-pmode="vo" aria-pressed="${activePostureMode === "vo"}" type="button">垂直振幅</button>` : ""}
                   </div>
                 </div>
                 <div id="wo-post-svg-wrap" class="svg-chart-wrap"></div>
@@ -11169,7 +11574,7 @@
           balCard.querySelectorAll("#wo-post-seg .seg-btn").forEach((b) => {
             b.addEventListener("click", () => {
               activePostureMode = b.dataset.pmode;
-              balCard.querySelectorAll("#wo-post-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+              selectGlassSegment(b.parentElement, b);
               drawSecondaryPosture(activePostureMode);
             });
           });

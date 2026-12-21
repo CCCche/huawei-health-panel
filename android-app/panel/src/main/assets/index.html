@@ -45,7 +45,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=105">
+  <link rel="stylesheet" href="/static/style.css?v=106">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
 <body>
@@ -341,8 +341,8 @@
                 <div class="grouped-title">准备度与洞察</div>
               </div>
             </div>
-            <div class="grouped-row-right">
-              <div id="browse-readiness-val" class="grouped-val">›</div>
+            <div class="grouped-row-right browse-row-value">
+              <span id="browse-readiness-val" class="grouped-val"></span><span class="browse-arrow" aria-hidden="true">›</span>
             </div>
           </button>
         </div>
@@ -360,12 +360,12 @@
           <h2 id="browse-research-title">华为创新研究</h2>
         </div>
         <section class="card grouped-card" aria-labelledby="browse-research-title">
-          <button type="button" class="grouped-row" data-metric="research_heart"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="heart_rate" aria-hidden="true" style="color:var(--apple-red);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">心脏健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
-          <button type="button" class="grouped-row" data-metric="research_vascular"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-blue);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血管健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
-          <button type="button" class="grouped-row" data-metric="research_breath"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-teal);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">呼吸健康研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
-          <button type="button" class="grouped-row" data-metric="research_sleep"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="sleep" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">睡眠呼吸暂停研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
-          <button type="button" class="grouped-row" data-metric="research_plateau"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">高原血氧研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
-          <button type="button" class="grouped-row" data-metric="research_pressure"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血压相关研究</span></span><span class="grouped-val" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_heart"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="heart_rate" aria-hidden="true" style="color:var(--apple-red);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">心脏健康研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_vascular"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-blue);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血管健康研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_breath"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-teal);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">呼吸健康研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_sleep"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="sleep" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">睡眠呼吸暂停研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_plateau"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="spo2" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">高原血氧研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
+          <button type="button" class="grouped-row" data-metric="research_pressure"><span class="grouped-row-left"><span class="cat-icon-box" data-research-icon="vascular" aria-hidden="true" style="color:var(--apple-indigo);background:color-mix(in srgb, currentColor 14%, transparent)"></span><span class="grouped-title">血压相关研究</span></span><span class="browse-arrow" aria-hidden="true">›</span></button>
         </section>
 
         <div class="section-head">
@@ -411,7 +411,7 @@
                 <div class="row-title">界面风格</div>
                 <div class="row-sub">iOS 26 Liquid Glass · 浅色默认 / OLED 纯黑夜间</div>
               </div>
-              <div id="more-theme-segmented" class="segmented-control compact-seg liquid-seg">
+              <div id="more-theme-segmented" class="segmented-control" role="group" aria-label="界面风格">
                 <button class="seg-btn" data-theme-val="light" type="button">浅色</button>
                 <button class="seg-btn" data-theme-val="dark" type="button">OLED 深色</button>
               </div>
@@ -427,7 +427,7 @@
                 <div class="row-title">打开应用时自动同步</div>
                 <div class="row-sub">启动或切回前台时通过 Root 检查并增量更新数据</div>
               </div>
-              <div id="more-autosync-segmented" class="segmented-control compact-seg liquid-seg">
+              <div id="more-autosync-segmented" class="segmented-control" role="group" aria-label="自动同步模式">
                 <button class="seg-btn active" data-autosync-val="1" type="button">开启</button>
                 <button class="seg-btn" data-autosync-val="0" type="button">关闭</button>
               </div>
@@ -634,6 +634,6 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
   <script src="/static/body-anatomy.js?v=1"></script>
-  <script src="/static/app.js?v=126"></script>
+  <script src="/static/app.js?v=127"></script>
 </body>
 </html>
