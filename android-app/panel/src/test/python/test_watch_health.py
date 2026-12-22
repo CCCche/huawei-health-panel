@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from db import open_health_db
-from dashboard_api import get_metric_detail, get_workout_detail_full
+from dashboard_api import get_day_detail, get_metric_detail, get_overview, get_workout_detail_full
 from ecg import encode_waveform, get_record
 from watch_health import MAX_SAMPLES, import_watch_health
 
@@ -298,6 +298,48 @@ class WatchHealthImportTest(unittest.TestCase):
             self.assertEqual(97, day["sleep_avg_spo2"])
             self.assertEqual(54, day["sleep_avg_hrv"])
             self.assertEqual(15, day["sleep_avg_breath_rate"])
+
+    def test_sleep_views_ignore_a_saved_fragment_inside_the_complete_night(self):
+        fragment_start = self.sleep_light + 5 * 60_000
+        fragment_end = self.sleep_deep + 5 * 60_000
+        nap_start = self.sleep_end + 2 * 3600_000
+        import_watch_health(self.database, json.dumps({
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "sleep_segments": [
+                {"start_ms": fragment_start, "end_ms": fragment_end, "stage": "light"},
+                {"start_ms": nap_start, "end_ms": nap_start + 20 * 60_000, "stage": "nap"},
+            ],
+        }))
+        import_watch_health(self.database, json.dumps({
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "true_sleep_nights": [{
+                "start_ms": self.sleep_light,
+                "end_ms": self.sleep_end,
+                "sleep_score": 88,
+                "stages": [
+                    {"start_ms": self.sleep_light, "end_ms": self.sleep_deep, "stage": "light"},
+                    {"start_ms": self.sleep_deep, "end_ms": self.sleep_end, "stage": "deep"},
+                ],
+            }],
+        }))
+
+        overview = get_overview(self.database)
+        self.assertEqual(60, overview["latest_night_sleep"]["total_sleep_min"])
+        self.assertEqual(self.sleep_light, overview["latest_night_sleep"]["start_ms"])
+        day = get_day_detail(self.database, overview["latest_night_sleep"]["date"])
+        self.assertCountEqual(["night", "nap"], [s["session_type"] for s in day["sleep_sessions"]])
+
+        detail = get_metric_detail(self.database, "sleep", "D")["sleep_detail"]
+        self.assertEqual(60, detail["total_min"])
+        self.assertEqual(20, detail["nap_min"])
+        self.assertEqual(
+            [(self.sleep_light, self.sleep_deep), (self.sleep_deep, self.sleep_end)],
+            [(s["start_ms"], s["end_ms"]) for s in detail["stages"]],
+        )
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(3, connection.execute("SELECT count(*) FROM sleep_sessions").fetchone()[0])
 
     def test_workout_heart_rate_populates_details_and_survives_summary_refresh(self):
         start = self.day_0505
