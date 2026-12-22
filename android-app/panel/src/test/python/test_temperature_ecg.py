@@ -95,6 +95,101 @@ class TemperatureEcgTest(unittest.TestCase):
         week = self.get("metric", "type=body_temperature&scope=W")
         self.assertEqual(week["temperature_points"][-1]["value"], 36.8)
 
+    def _temperature_snapshot(self, rows):
+        source = self.directory / "temperature-source.sqlite"
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS sample_point_health (
+                    type_id INTEGER, start_time INTEGER, value REAL, unit_id INTEGER,
+                    merged INTEGER, sync_status INTEGER, modified_time INTEGER
+                )
+            """)
+            conn.executemany("INSERT INTO sample_point_health VALUES (?,?,?,?,?,?,?)", rows)
+        return source
+
+    def test_plaintext_snapshot_imports_dictionary_temperatures_separately(self):
+        pair = int(self.start.timestamp() * 1000)
+        skin_only = pair + 86_400_000
+        source = self._temperature_snapshot([
+            (2104, pair, 36.0, 0, 0, 0, pair),
+            (400011975, pair, 36.8, 0, 0, 0, pair),
+            (400012430, pair, 32.1, 0, 0, 0, pair),
+            (400012430, skin_only, 31.4, 0, 0, 0, skin_only),
+            (400012430, skin_only + 1000, 32.9, 1, 0, 0, skin_only),  # unverified unit
+            (400012430, skin_only + 2000, 321, 0, 0, 0, skin_only),   # unverified scaling
+            (400011975, skin_only + 3000, 35.1, 0, 0, 2, skin_only),  # deleted record
+        ])
+
+        import_snapshot(source, self.panel, 0)
+        both = self.get("metric", "type=temperature&scope=D&end=2026-11-24")
+        self.assertEqual(both["temperature_points"], [
+            {"minute": 720, "label": "12:00", "body": 36.8, "skin": 32.1},
+        ])
+        skin = self.get("metric", "type=temperature&scope=D&end=2026-11-25")
+        self.assertEqual(skin["anchor_date"], "2026-11-25")
+        self.assertEqual(skin["temperature_points"], [{"minute": 720, "label": "12:00", "skin": 31.4}])
+        self.assertIsNone(skin["daily_body"])
+        self.assertIsNone(skin["daily_wrist"])
+
+    def test_next_incremental_import_backfills_temperature_from_old_source_rows(self):
+        pair = int(self.start.timestamp() * 1000)
+        later = pair + 5 * 86_400_000
+        source = self._temperature_snapshot([(2104, later, 36.5, 0, 0, 0, later)])
+        import_snapshot(source, self.panel, 0)
+        with closing(open_health_db(self.panel)) as conn, conn:
+            # Simulate a database created before these two dictionary types were imported.
+            conn.execute("DELETE FROM sync_meta WHERE key = 'huawei_temperature_dictionary_v1'")
+        self._temperature_snapshot([
+            (400011975, pair, 36.8, 0, 0, 0, pair),
+            (400012430, pair, 32.1, 0, 0, 0, pair),
+        ])
+
+        result = json.loads(import_snapshot(source, self.panel, 0))
+        self.assertTrue(result["incremental"])
+        import_snapshot(source, self.panel, 0)
+        day = self.get("metric", "type=temperature&scope=D&end=2026-11-24")
+        self.assertEqual(day["temperature_points"], [
+            {"minute": 720, "label": "12:00", "body": 36.8, "skin": 32.1},
+        ])
+
+    def test_absolute_skin_temperature_does_not_become_an_overnight_deviation(self):
+        today = self.start.date().isoformat()
+        yesterday = (self.start.date() - timedelta(days=1)).isoformat()
+        start_ms = int(self.start.timestamp() * 1000)
+        with closing(open_health_db(self.panel)) as conn:
+            upsert_batch(conn, {
+                "daily_summary": [
+                    {"date": yesterday, "skin_temp_baseline_delta": 0.3, "sleep_total_min": 430},
+                    # A legacy sync wrote the absolute reading into the deviation too.
+                    {"date": today, "temp_avg": 36.8, "skin_temp_baseline_delta": 32.1,
+                     "sleep_total_min": 425},
+                ],
+                "vitals_points": [
+                    {"metric": metric, "date": today, "ts_ms": start_ms,
+                     "ts_iso": self.start.isoformat(), "value": value, "unit": "°C"}
+                    for metric, value in (("skin_temperature", 32.1), ("body_temperature", 36.8))
+                ],
+            })
+
+        day = self.get("metric", "type=temperature&scope=D")
+        self.assertIsNone(day["daily_wrist"])
+        self.assertEqual(day["temperature_points"], [
+            {"minute": 720, "label": "12:00", "body": 36.8, "skin": 32.1},
+        ])
+        week = self.get("metric", "type=temperature&scope=W")["temperature_points"]
+        self.assertEqual(week[-1]["skin"], 32.1)
+        self.assertIsNone(week[-1]["wrist"])
+        self.assertEqual(week[-2]["wrist"], 0.3)
+        skin = self.get("metric", "type=skin_temperature_absolute&scope=D")
+        self.assertEqual(skin["temperature_points"][0]["value"], 32.1)
+        wrist = self.get("metric", "type=skin_temperature&scope=W")
+        self.assertEqual(wrist["temperature_points"][-2]["value"], 0.3)
+        self.assertIsNone(wrist["temperature_points"][-1]["value"])
+        overview = self.get("overview")
+        self.assertEqual(overview["latest_skin_temperature"], 32.1)
+        self.assertIsNone(overview["latest_day"]["skin_temp_baseline_delta"])
+        self.assertNotIn("skin_temperature", {item["metric"] for item in overview["overnight_vitals"]["items"]})
+
     def test_legacy_schema_and_normalized_ecg_with_explicit_millivolts(self):
         legacy = self.directory / "legacy.sqlite"
         with closing(open_health_db(legacy)) as conn:

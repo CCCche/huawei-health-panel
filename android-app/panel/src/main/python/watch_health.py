@@ -115,8 +115,6 @@ def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
             "temp_sum": 0.0,
             "temp_count": 0,
             "temp_last": None,
-            "skin_temp_sum": 0.0,
-            "skin_temp_count": 0,
             "sleep_total_min": 0.0,
             "sleep_deep_min": 0.0,
             "sleep_light_min": 0.0,
@@ -513,11 +511,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         elif metric == "skin_temperature" and 20 <= value <= 42:
             wrist_count += 1
             dictionary_count += 1
-            bucket["skin_temp_sum"] += value
-            bucket["skin_temp_count"] += 1
-            bucket["skin_temp_baseline_delta"] = (
-                bucket["skin_temp_sum"] / bucket["skin_temp_count"]
-            )
             vitals[("skin_temperature", start)] = {
                 "metric": "skin_temperature",
                 "ts_ms": start,
@@ -837,9 +830,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             else None,
             "temp_max": bucket["temp_max"],
             "temp_last": bucket["temp_last"],
-            "skin_temp_baseline_delta": round(bucket["skin_temp_baseline_delta"], 2)
-            if "skin_temp_baseline_delta" in bucket
-            else None,
             "sleep_total_min": round(bucket["sleep_total_min"], 1) or None,
             "sleep_deep_min": round(bucket["sleep_deep_min"], 1) or None,
             "sleep_light_min": round(bucket["sleep_light_min"], 1) or None,

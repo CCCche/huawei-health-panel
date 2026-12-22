@@ -92,10 +92,10 @@ internal object WatchHealthImport {
             parts += "HRV ${result.optInt("hrv_samples")} 条"
         }
         if (result.optInt("wrist_temperature_samples", 0) > 0) {
-            parts += "腕温 ${result.optInt("wrist_temperature_samples")} 条"
+            parts += "皮肤温度 ${result.optInt("wrist_temperature_samples")} 条"
         }
         if (result.optInt("body_temperature_samples", 0) > 0) {
-            parts += "体温 ${result.optInt("body_temperature_samples")} 条"
+            parts += "推测体温 ${result.optInt("body_temperature_samples")} 条"
         }
         if (result.optInt("workouts", 0) > 0) {
             parts += "运动 ${result.optInt("workouts")} 次"

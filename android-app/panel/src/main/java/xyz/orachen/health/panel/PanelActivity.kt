@@ -393,6 +393,9 @@ class PanelActivity : AppCompatActivity() {
         WatchPlatformCapabilityDetector.reconcileFeatures(applicationContext)
         WatchAutoSyncService.start(applicationContext)
         WatchAutoSyncService.refreshHealthOnForeground(applicationContext)
+        if (::web.isInitialized && PanelSyncManager.currentState(applicationContext).independent) {
+            web.evaluateJavascript("window.__onWatchPanelForeground?.()", null)
+        }
     }
 
     override fun onStop() {
@@ -636,6 +639,22 @@ class PanelActivity : AppCompatActivity() {
         @JavascriptInterface
         fun beginWatchConnectSync() = runOnUiThread {
             if (!isDestroyed && !isFinishing) watchSync.begin()
+        }
+
+        @JavascriptInterface
+        fun beginWatchPullSync() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) watchSync.begin(fromPull = true)
+        }
+
+        @JavascriptInterface
+        fun recordWatchPullRefresh(result: String) {
+            if (result !in setOf("refreshed", "deferred", "failed")) return
+            WatchDiagnosticLog.info(
+                applicationContext,
+                "connect",
+                "dashboard_refresh",
+                mapOf("operation" to "pull", "result" to result),
+            )
         }
 
         @JavascriptInterface

@@ -126,6 +126,7 @@ internal class WatchConnectSyncController(
     private var version = 0L
     private var backgroundWasPaused = false
     private var pendingRebind = false
+    private var operation = "manual"
 
     @Volatile
     private var current = WatchConnectSyncState(
@@ -139,12 +140,28 @@ internal class WatchConnectSyncController(
 
     fun stateJson(): String = current.toJson().toString()
 
-    fun begin() = begin(forceRebind = false)
+    fun begin(fromPull: Boolean = false) = begin(forceRebind = false, fromPull = fromPull)
 
     fun rebind() = begin(forceRebind = true)
 
-    private fun begin(forceRebind: Boolean) {
-        if (current.phase in setOf(PHASE_PERMISSION, PHASE_PREPARING, PHASE_CONNECTING)) return
+    private fun begin(forceRebind: Boolean, fromPull: Boolean = false) {
+        val requestedOperation = when {
+            forceRebind -> "rebind"
+            fromPull -> "pull"
+            else -> "manual"
+        }
+        val alreadyRunning = current.phase in setOf(PHASE_PERMISSION, PHASE_PREPARING, PHASE_CONNECTING)
+        WatchDiagnosticLog.info(
+            app,
+            "connect",
+            "connect_requested",
+            mapOf(
+                "operation" to requestedOperation,
+                "result" to if (alreadyRunning) "already_running" else "accepted",
+            ),
+        )
+        if (alreadyRunning) return
+        operation = requestedOperation
         generation++
         main.removeCallbacksAndMessages(null)
         connection.cancel()
@@ -312,7 +329,7 @@ internal class WatchConnectSyncController(
             app,
             "connect",
             "connect_started",
-            mapOf("rebind" to createNewBinding, "retry_count" to 0),
+            mapOf("operation" to operation, "rebind" to createNewBinding, "retry_count" to 0),
         )
         main.postDelayed({ attempt(target, token, 0, createNewBinding) }, 180L)
     }
@@ -375,6 +392,7 @@ internal class WatchConnectSyncController(
                 "connect",
                 "connect_finished",
                 mapOf(
+                    "operation" to operation,
                     "success" to result.success,
                     "rebind" to createNewBinding,
                     "retry_count" to retryCount,
@@ -414,6 +432,9 @@ internal class WatchConnectSyncController(
     }
 
     private fun fail(headline: String, detail: String) {
+        WatchDiagnosticLog.warn(
+            app, "connect", "connect_precheck_failed", mapOf("operation" to operation),
+        )
         WatchDevicePreferences.recordSync(app, detail, success = false)
         WatchAutoSyncService.refreshNotification(app, detail)
         publish(PHASE_ERROR, headline, detail)

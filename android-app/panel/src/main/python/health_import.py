@@ -27,6 +27,13 @@ SPH_METRICS: dict[int, tuple[str, str, int]] = {
     500044831: ("hrv_rmssd", "ms", 1),
 }
 
+# Absolute Celsius readings in the Huawei Health dictionary. The overnight
+# wrist average and baseline are different fields and do not belong here.
+DICTIONARY_TEMPERATURE = {
+    400011975: ("body_temperature", 34, 42),
+    400012430: ("skin_temperature", 20, 42),
+}
+
 # Hourly aggregated metrics in sample_point (merged=0): type_id -> (metric_name, unit, scale, round_digits)
 HOURLY_METRICS: dict[int, tuple[str, str, float, int]] = {
     2: ("steps_hourly", "steps", 1.0, 1),
@@ -319,6 +326,8 @@ def extract_vitals(
     now_ms: int,
     min_mod_ms: int | None,
     hourly_start_ms: int | None,
+    *,
+    backfill_temperature: bool = False,
 ) -> list[dict[str, Any]]:
     points: list[dict[str, Any]] = []
 
@@ -348,6 +357,42 @@ def extract_vitals(
             "ts_iso": ms_to_iso(ts_ms, tz),
             "value": round(val, ndigits),
             "unit": unit,
+            "updated_at_ms": now_ms,
+        })
+
+    # Read dictionary temperatures after legacy thermometer records so the
+    # dictionary reading takes precedence if both represent the same timestamp.
+    columns = {row[1] for row in con.execute("PRAGMA table_info(sample_point_health)")}
+    temperature_sql = """
+        SELECT type_id, start_time, value FROM sample_point_health
+        WHERE merged = 0 AND type_id IN (?, ?) AND start_time BETWEEN ? AND ?
+    """
+    temperature_params = [*DICTIONARY_TEMPERATURE, 946_684_800_000, now_ms]
+    if "unit_id" in columns:
+        temperature_sql += " AND unit_id = 0"
+    if "sync_status" in columns:
+        temperature_sql += " AND sync_status IS NOT 2"
+    if not backfill_temperature:
+        if min_mod_ms is not None:
+            temperature_sql += " AND modified_time >= ?"
+            temperature_params.append(min_mod_ms)
+        elif hourly_start_ms is not None:
+            temperature_sql += " AND start_time >= ?"
+            temperature_params.append(hourly_start_ms)
+    temperature_sql += " ORDER BY modified_time" if "modified_time" in columns else " ORDER BY start_time"
+    for r in con.execute(temperature_sql, temperature_params):
+        metric, low, high = DICTIONARY_TEMPERATURE[r["type_id"]]
+        value = _clean_float(r["value"], low, high)
+        if value is None:
+            continue
+        ts_ms = int(r["start_time"])
+        points.append({
+            "metric": metric,
+            "ts_ms": ts_ms,
+            "date": ms_to_date(ts_ms, tz),
+            "ts_iso": ms_to_iso(ts_ms, tz),
+            "value": round(value, 2),
+            "unit": "°C",
             "updated_at_ms": now_ms,
         })
 
