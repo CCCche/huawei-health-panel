@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.0-orange.svg" alt="Version v1.7.0" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.1-orange.svg" alt="Version v1.7.1" /></a>
   </p>
 </div>
 
@@ -156,6 +156,11 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.1`（`versionCode = 91`）
+
+- 修复华为穿戴设备互联同步完成后，页面仍显示旧数据的问题。
+- 分开展示皮肤温度与夜间温度偏差，避免把实际温度误读为偏差值。下次增量同步时会从已有源数据中补录温度记录。
 
 ### `v1.7.0`（`versionCode = 90`）
 
