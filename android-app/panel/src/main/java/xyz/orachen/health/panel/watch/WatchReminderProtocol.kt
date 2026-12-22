@@ -12,6 +12,13 @@ internal data class WatchReminderAction(
     val operation: WatchReminderOperation,
 )
 
+internal interface WatchReminderTransport {
+    fun reminderSupport(): WatchWifiSupport
+    fun openReminder(id: Int, title: String, snoozeMinutes: Int)
+    fun closeReminder(id: Int)
+    fun receiveReminderAction(firstByteTimeoutMs: Int): WatchReminderAction?
+}
+
 /**
  * Cooperative phone reminder channel used by compatible Huawei wearables.
  *

@@ -17,6 +17,19 @@ from db import get_db_status, open_health_db
 
 TZ_PLUS8 = dt.timezone(dt.timedelta(hours=8))
 
+# A basic sync can leave a short night behind when a fuller record arrives
+# with a different start time. Preserve both rows but show the covering night.
+# Queries using this predicate alias their outer sleep_sessions table as s.
+_VISIBLE_SLEEP_SESSION = """(
+    s.session_type <> 'night' OR NOT EXISTS (
+        SELECT 1 FROM sleep_sessions AS covering
+        WHERE covering.date IN (s.date, date(s.date, '+1 day'))
+          AND covering.session_type = 'night'
+          AND covering.start_ms <= s.start_ms AND covering.end_ms >= s.end_ms
+          AND covering.total_sleep_min > s.total_sleep_min
+    )
+)"""
+
 
 def _clamp(val: Any, lo: int, hi: int, default: int) -> int:
     try:
@@ -409,10 +422,10 @@ def _reconstruct_overnight_history(
     start_d = end_d - dt.timedelta(days=35)
     sleep_by_date: dict[str, dict[str, Any]] = {}
     for r in con.execute(
-        """
+        f"""
         SELECT date, start_ms, end_ms, start_iso, end_iso
-        FROM sleep_sessions
-        WHERE session_type = 'night' AND date >= ? AND date < ?
+        FROM sleep_sessions AS s
+        WHERE session_type = 'night' AND date >= ? AND date < ? AND {_VISIBLE_SLEEP_SESSION}
         ORDER BY start_ms ASC;
         """,
         (str(start_d), target_date),
@@ -2060,24 +2073,26 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
         sleep_sessions = [
             dict(r)
             for r in con.execute(
-                """
+                f"""
                 SELECT start_ms, end_ms, date, start_iso, end_iso, session_type,
                        total_sleep_min, deep_min, light_min, rem_min, awake_min, nap_min,
                        sleep_score, sleep_latency_min, avg_hr, avg_hrv, avg_breath_rate, snore_freq, deep_part_score
-                FROM sleep_sessions
-                WHERE date >= ? AND date <= ?
+                FROM sleep_sessions AS s
+                WHERE date >= ? AND date <= ? AND {_VISIBLE_SLEEP_SESSION}
                 ORDER BY start_ms ASC;
                 """,
                 (cur_start, latest_date),
             )
         ]
         latest_night_row = con.execute(
-            """
+            f"""
             SELECT start_ms, end_ms, date, start_iso, end_iso, session_type,
                    total_sleep_min, deep_min, light_min, rem_min, awake_min, nap_min,
                    sleep_score, sleep_latency_min, avg_hr, avg_hrv, avg_breath_rate, snore_freq,
                    stages_json, baselines_json
-            FROM sleep_sessions WHERE session_type = 'night' ORDER BY start_ms DESC LIMIT 1;
+            FROM sleep_sessions AS s
+            WHERE session_type = 'night' AND {_VISIBLE_SLEEP_SESSION}
+            ORDER BY start_ms DESC LIMIT 1;
             """
         ).fetchone()
         recent_14d = [
@@ -2245,7 +2260,11 @@ def get_day_detail(db_path: str | Path, date_str: str | None = None) -> dict[str
         next_row = con.execute("SELECT MIN(date) AS d FROM daily_summary WHERE date > ?;", (date_str,)).fetchone()
 
         sleeps = []
-        for r in con.execute("SELECT * FROM sleep_sessions WHERE date = ? ORDER BY start_ms ASC;", (date_str,)):
+        for r in con.execute(
+            f"""SELECT * FROM sleep_sessions AS s
+            WHERE date = ? AND {_VISIBLE_SLEEP_SESSION} ORDER BY start_ms ASC;""",
+            (date_str,),
+        ):
             item = dict(r)
             for jf, target in (("stages_json", "stages"), ("baselines_json", "baselines")):
                 raw = item.pop(jf, None)
@@ -3043,7 +3062,9 @@ def get_metric_detail(
                 anchor_end = db_max_d
         elif mtype == "sleep" and sc == "D":
             slp_max = con.execute(
-                "SELECT date FROM sleep_sessions WHERE session_type = 'night' ORDER BY start_ms DESC LIMIT 1;"
+                f"""SELECT date FROM sleep_sessions AS s
+                WHERE session_type = 'night' AND {_VISIBLE_SLEEP_SESSION}
+                ORDER BY start_ms DESC LIMIT 1;"""
             ).fetchone()
             if slp_max and slp_max["date"]:
                 anchor_end = dt.date.fromisoformat(slp_max["date"])
@@ -3333,7 +3354,8 @@ def get_metric_detail(
                 sess_rows = [
                     dict(r)
                     for r in con.execute(
-                        "SELECT * FROM sleep_sessions WHERE date = ? ORDER BY start_ms ASC;",
+                        f"""SELECT * FROM sleep_sessions AS s
+                        WHERE date = ? AND {_VISIBLE_SLEEP_SESSION} ORDER BY start_ms ASC;""",
                         (str(anchor_end),),
                     )
                 ]

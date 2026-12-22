@@ -198,7 +198,7 @@ internal class WatchConnectionCheck(private val context: Context) {
     ) {
         val result = deliver
         if (ownsGate && !success && !retryable) {
-            WatchDevicePreferences.recordSync(app, message, success = false)
+            WatchDevicePreferences.recordHealthSync(app, message, success = false)
             WatchDeviceSpacePublisher.publishDisconnected(app)
         }
         cancel()
@@ -292,10 +292,41 @@ internal class WatchConnectionCheck(private val context: Context) {
                             }
                         }
                     },
+                    onHealthBoundary = { session ->
+                        if (WatchReminderQueue.hasSendWork()) {
+                            val name = device.name ?: WatchDevicePreferences.device(app)?.name
+                            try {
+                                var dispatch = WatchReminderQueue.deliver(session, name)
+                                WatchReminderQueue.openActionWait(
+                                    session,
+                                    name,
+                                    onDispatch = { dispatch = it },
+                                    onHeartbeat = {
+                                        main.post {
+                                            if (socket === classicSocket) {
+                                                scheduleTimeout(sessionTimeoutMs) {
+                                                    finish(
+                                                        "设备连接等待超时。请保持手机亮屏，" +
+                                                            "并确认设备靠近手机后重试。",
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                                WatchDevicePreferences.recordInteraction(app, dispatch.status.code)
+                            } catch (_: WatchProtocolException) {
+                                WatchDevicePreferences.recordInteraction(app, "failed")
+                            }
+                        }
+                    },
                     allowNewBinding = true,
                     createNewBinding = createNewBinding,
                 )
                 WatchDevicePreferences.remember(app, device.address, device.name)
+                if (outcome.healthCompleted) {
+                    WatchAutoSyncService.recordHealthSyncSuccess(device.address)
+                }
                 if (WatchBatteryAlertPreferences.read(app).watchesNeedSampling) {
                     WatchBatteryAlertEngine.onWatchSample(
                         app,
@@ -309,12 +340,12 @@ internal class WatchConnectionCheck(private val context: Context) {
                 } else {
                     outcome.failureMessage
                 }
-                WatchDevicePreferences.recordSync(
+                WatchDevicePreferences.recordHealthSync(
                     app,
                     displayMessage,
                     success = outcome.healthCompleted,
-                    battery = outcome.batteryPercent,
                 )
+                WatchDevicePreferences.recordConnection(app, success = true, battery = outcome.batteryPercent)
                 val savedDevice = SavedWatchDevice(
                     device.address,
                     device.name ?: WatchDevicePreferences.device(app)?.name ?: "华为穿戴设备",

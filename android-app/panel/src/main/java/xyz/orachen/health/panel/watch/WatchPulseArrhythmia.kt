@@ -91,12 +91,16 @@ internal data class WatchPulseArrhythmiaProgress(
     val floorMs: Long,
     val resumeEndMs: Long,
     val historyComplete: Boolean,
+    val windowStartMs: Long? = null,
+    val windowEndMs: Long? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("mode", mode)
         .put("floor_ms", floorMs)
         .put("resume_end_ms", resumeEndMs)
         .put("history_complete", historyComplete)
+        .put("window_start_ms", windowStartMs)
+        .put("window_end_ms", windowEndMs)
 }
 
 internal data class WatchPulseArrhythmiaSyncHint(
@@ -104,6 +108,7 @@ internal data class WatchPulseArrhythmiaSyncHint(
     val floorMs: Long,
     val startMs: Long,
     val endMs: Long,
+    val windowEndMs: Long = endMs,
 ) {
     val startSeconds: Int
         get() = (startMs / 1000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
@@ -113,6 +118,7 @@ internal data class WatchPulseArrhythmiaSyncHint(
     companion object {
         const val HISTORY = "history"
         const val INCREMENTAL = "incremental"
+        const val DEFERRED = "deferred"
     }
 }
 

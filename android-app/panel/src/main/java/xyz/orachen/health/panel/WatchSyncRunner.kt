@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import xyz.orachen.health.panel.watch.WatchBindingStore
+import xyz.orachen.health.panel.watch.WatchHealthHistory
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import xyz.orachen.health.panel.watch.WatchSession
 import java.io.IOException
@@ -33,6 +34,8 @@ internal data class WatchSyncOutcome(
     val deliveredNotifications: Boolean,
     val notificationCompleted: Boolean,
     val failureMessage: String,
+    val healthFailure: String,
+    val interactionFailure: String,
 )
 
 internal object WatchSyncRunner {
@@ -44,6 +47,7 @@ internal object WatchSyncRunner {
         progress: (String) -> Unit,
         pullHealth: Boolean = true,
         interact: ((WatchSession) -> String)? = null,
+        onHealthBoundary: ((WatchSession) -> Unit)? = null,
         afterHealth: ((WatchSession) -> String)? = null,
         allowNewBinding: Boolean = true,
         createNewBinding: Boolean = false,
@@ -88,26 +92,21 @@ internal object WatchSyncRunner {
         var healthFollowUp = false
         val healthMessage = if (pullHealth) {
             try {
-                val latestEcgEndMs = runCatching {
-                    WatchHealthImport.latestEcgEndMs(context.applicationContext)
-                }.getOrDefault(0L)
-                val ecgStartSeconds = latestEcgEndMs
-                    .takeIf { it > 0L }
-                    ?.let {
-                        ((it + 999L) / 1000L)
-                            .coerceAtMost(Int.MAX_VALUE.toLong())
-                            .toInt()
-                    }
                 val pulseArrhythmiaHint = runCatching {
-                    WatchHealthImport.pulseArrhythmiaSyncHint(context.applicationContext)
+                    WatchHealthImport.pulseArrhythmiaSyncHint(context.applicationContext, address)
                 }.getOrNull()
-                val data = session.pullFitnessData(
-                    ecgStartSeconds = ecgStartSeconds,
-                    pulseArrhythmiaHint = pulseArrhythmiaHint,
-                    pulseOnly = pulseResumeOnly,
-                )
+                val history = runCatching {
+                    WatchHealthImport.healthHistory(context.applicationContext, address)
+                }.getOrElse { WatchHealthHistory(System.currentTimeMillis()) }
+                val data = session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
+                    session.pullFitnessData(
+                        pulseArrhythmiaHint = pulseArrhythmiaHint,
+                        pulseOnly = pulseResumeOnly,
+                        history = history,
+                    )
+                }
                 healthFollowUp = data.pulseArrhythmiaProgress?.historyComplete == false
-                val message = WatchHealthImport.intoPanel(context.applicationContext, data)
+                val message = WatchHealthImport.intoPanel(context.applicationContext, address, data)
                 healthCompleted = true
                 message
             } catch (error: WatchProtocolException) {
@@ -122,9 +121,20 @@ internal object WatchSyncRunner {
         } else {
             ""
         }
+        var lateInteractionFailure = ""
+        if (pullHealth && healthCompleted && onHealthBoundary != null) {
+            try {
+                // An alarm may have arrived during the last completed file or during import.
+                onHealthBoundary(session)
+            } catch (error: IOException) {
+                Log.w("WatchNotify", "watch interaction after health failed", error)
+                notificationCompleted = false
+                lateInteractionFailure = "健康数据已保存，但设备提醒连接中断。"
+            }
+        }
         val afterHealthMessage = if (afterHealth != null) {
             try {
-                afterHealth(session).also { notificationCompleted = true }
+                afterHealth(session)
             } catch (error: WatchProtocolException) {
                 Log.w("WatchSleep", "watch sleep listener failed", error)
                 "入睡监听完结：${error.message ?: "设备返回了无法识别的指令"}"
@@ -137,7 +147,9 @@ internal object WatchSyncRunner {
             healthMessage,
             afterHealthMessage,
         ).filter { it.isNotBlank() }
-        val interactionFailure = notificationMessage.takeIf { !notificationCompleted }.orEmpty()
+        val interactionFailure = lateInteractionFailure.ifBlank {
+            notificationMessage.takeIf { !notificationCompleted }.orEmpty()
+        }
         val healthFailure = healthMessage.takeIf { !healthCompleted }.orEmpty()
         val failureMessage = listOfNotNull(
             interactionFailure.takeIf { it.isNotBlank() },
@@ -156,6 +168,8 @@ internal object WatchSyncRunner {
             deliveredNotifications = notificationMessage.startsWith("通知与撤回"),
             notificationCompleted = notificationCompleted,
             failureMessage = failureMessage,
+            healthFailure = healthFailure,
+            interactionFailure = interactionFailure,
         )
     }
 }

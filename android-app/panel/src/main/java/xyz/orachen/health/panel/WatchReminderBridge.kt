@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import xyz.orachen.health.panel.watch.WatchReminderAction
 import xyz.orachen.health.panel.watch.WatchReminderOperation
+import xyz.orachen.health.panel.watch.WatchReminderTransport
 import xyz.orachen.health.panel.watch.WatchSession
 import xyz.orachen.health.panel.watch.WatchWifiSupport
 import xyz.orachen.health.panel.xposed.WatchReminderBridgeContract
@@ -37,6 +38,30 @@ internal data class WatchReminderHandleResult(
     val keepWaiting: Boolean,
     val message: String,
 )
+
+internal enum class WatchReminderDispatchStatus(val code: String) {
+    NO_WORK("no_work"),
+    WRITTEN("written"),
+    CLOSED("closed"),
+    SKIPPED_UNSUPPORTED("skipped_unsupported"),
+}
+
+internal data class WatchReminderDispatch(
+    val status: WatchReminderDispatchStatus = WatchReminderDispatchStatus.NO_WORK,
+    val message: String = "",
+)
+
+internal object WatchReminderCompatibility {
+    // Verified with this model's native alert and Stop/Snooze replies. WATCH Air can
+    // report 8/9 as absent from its command table, although the authenticated route works.
+    private val watchAirName = Regex(
+        """(?:HUAWEI\s+WATCH\s+AIR(?:-[0-9A-F]{3,4})?|KTA-B19)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun usesVerifiedRoute(bluetoothName: String?) =
+        bluetoothName?.trim()?.let(watchAirName::matches) == true
+}
 
 internal object WatchReminderAlerts {
     private val clockPackages = setOf("com.coloros.alarmclock", "com.android.deskclock")
@@ -212,21 +237,32 @@ internal object WatchReminderQueue {
     fun hasWork(): Boolean = pending.isNotEmpty() || active.isNotEmpty() || closing.isNotEmpty()
 
     @Synchronized
+    fun hasSendWork(): Boolean = pending.isNotEmpty() || closing.isNotEmpty()
+
+    @Synchronized
     fun needsActionWait(): Boolean = active.isNotEmpty()
 
     @Synchronized
-    fun deliver(session: WatchSession): String {
-        if (session.reminderSupport() == WatchWifiSupport.UNSUPPORTED) {
+    fun deliver(session: WatchReminderTransport, bluetoothName: String?): WatchReminderDispatch {
+        if (!hasWork()) return WatchReminderDispatch()
+        if (WatchReminderCompatibility.usesVerifiedRoute(bluetoothName)) {
+            WatchReminderDiagnostics.record("verified-route")
+        } else if (session.reminderSupport() == WatchWifiSupport.UNSUPPORTED) {
             clear()
             WatchReminderDiagnostics.record("unsupported-device")
-            return "当前华为穿戴设备未声明原生提醒能力，已跳过本次提醒"
+            return WatchReminderDispatch(
+                WatchReminderDispatchStatus.SKIPPED_UNSUPPORTED,
+                "设备未声明原生提醒能力，本次未发送",
+            )
         }
         val messages = ArrayList<String>()
+        var status = WatchReminderDispatchStatus.NO_WORK
         val closingIterator = closing.entries.iterator()
         while (closingIterator.hasNext()) {
             val item = closingIterator.next().value
             session.closeReminder(item.id)
             closingIterator.remove()
+            status = WatchReminderDispatchStatus.CLOSED
             messages += "手机已结束提醒，手表提示已关闭"
             WatchReminderDiagnostics.record("closed:${item.id}")
         }
@@ -248,7 +284,8 @@ internal object WatchReminderQueue {
                 session.openReminder(next.id, next.title, next.snoozeMinutes)
                 active[next.key] = next
                 pending.remove(next.key)
-                messages += "原生强提醒已发送到手表" +
+                status = WatchReminderDispatchStatus.WRITTEN
+                messages += "已通过蓝牙发送原生提醒" +
                     if (next.snoozeMinutes > 0) "，支持延后 ${next.snoozeMinutes} 分钟" else ""
                 WatchReminderDiagnostics.record("opened:${next.id}")
             }
@@ -257,13 +294,14 @@ internal object WatchReminderQueue {
                 session.openReminder(item.id, item.title, item.snoozeMinutes)
                 WatchReminderDiagnostics.record("reopened:${item.id}")
             }
+            status = WatchReminderDispatchStatus.WRITTEN
             messages += "手表提醒通道已重新连接"
         }
-        return messages.joinToString("；")
+        return WatchReminderDispatch(status, messages.joinToString("；"))
     }
 
     @Synchronized
-    fun handle(action: WatchReminderAction, session: WatchSession): WatchReminderHandleResult {
+    fun handle(action: WatchReminderAction, session: WatchReminderTransport): WatchReminderHandleResult {
         val item = active.values.firstOrNull { it.id == action.id }
             ?: return WatchReminderHandleResult(false, false, "")
         if (
@@ -315,9 +353,20 @@ internal object WatchReminderQueue {
         }.getOrDefault(false)
     }
 
-    fun openActionWait(session: WatchSession): String? {
-        while (active.isNotEmpty()) {
-            val action = session.receiveReminderAction()
+    fun openActionWait(
+        session: WatchReminderTransport,
+        bluetoothName: String?,
+        onDispatch: (WatchReminderDispatch) -> Unit = {},
+        waitTimeoutMs: Long = 10 * 60_000L,
+        onHeartbeat: () -> Unit = {},
+    ): String? {
+        val deadline = System.nanoTime() + waitTimeoutMs.coerceAtLeast(0L) * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            onHeartbeat()
+            // Phone-side Stop or a newer alarm can arrive without a packet from the watch.
+            if (hasSendWork()) onDispatch(deliver(session, bluetoothName))
+            if (!needsActionWait()) return null
+            val action = session.receiveReminderAction(350) ?: continue
             val result = handle(action, session)
             if (!result.handled) continue
             if (result.keepWaiting) {
@@ -326,6 +375,9 @@ internal object WatchReminderQueue {
             }
             return result.message
         }
+        // A bounded socket wait must not dismiss the alert. It stays active until the phone or
+        // watch actually stops or snoozes it, so a later session can still close it cleanly.
+        if (hasSendWork()) onDispatch(deliver(session, bluetoothName))
         return null
     }
 

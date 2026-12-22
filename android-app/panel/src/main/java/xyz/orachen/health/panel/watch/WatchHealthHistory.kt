@@ -1,0 +1,117 @@
+package xyz.orachen.health.panel.watch
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+
+internal enum class WatchHealthStream(val key: String, val initialDays: Int, val overlapDays: Long) {
+    ACTIVITY("activity", 7, 0),
+    BASIC_SLEEP("basic_sleep", 30, 1),
+    TRUE_SLEEP("true_sleep", 30, 1),
+    STRESS("stress", 7, 0),
+    RRI("rri", 1, 0),
+    ECG("ecg", 30, 0),
+    HRV("hrv", 30, 0),
+    SKIN("skin_temperature", 30, 0),
+    BODY("body_temperature", 30, 0),
+    WORKOUT("workout", 90, 1),
+    HRV_RECHECK("hrv_recheck", 1, 0),
+    SKIN_RECHECK("skin_recheck", 1, 0),
+    BODY_RECHECK("body_recheck", 1, 0),
+}
+
+internal data class WatchWorkoutWindow(val startMs: Long, val endMs: Long)
+
+internal data class WatchWorkoutBacklog(
+    val window: WatchWorkoutWindow,
+    val number: Int,
+    val pageCount: Int,
+    val nextPage: Int,
+    val needsGps: Boolean,
+    val retryAtMs: Long,
+    val failures: Int,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("start_ms", window.startMs).put("end_ms", window.endMs)
+        .put("number", number).put("page_count", pageCount).put("next_page", nextPage)
+        .put("needs_gps", needsGps).put("retry_at_ms", retryAtMs).put("failures", failures)
+}
+
+internal object WatchWorkoutRetryPolicy {
+    fun afterAttempt(
+        nowMs: Long,
+        previous: WatchWorkoutBacklog,
+        nextPage: Int,
+        needsGps: Boolean,
+        attempted: Boolean,
+    ): WatchWorkoutBacklog {
+        val madeProgress = nextPage > previous.nextPage || (!needsGps && previous.needsGps)
+        val failures = if (madeProgress || !attempted) {
+            if (madeProgress) 0 else previous.failures
+        } else (previous.failures + 1).coerceAtMost(8)
+        val retryAt = when {
+            madeProgress -> nowMs
+            !attempted -> previous.retryAtMs
+            else -> nowMs + (900_000L shl (failures - 1)).coerceAtMost(86_400_000L)
+        }
+        return previous.copy(nextPage = nextPage, needsGps = needsGps, retryAtMs = retryAt, failures = failures)
+    }
+}
+
+/** Tracks confirmed query windows. The importer stores their ends only after saving the data. */
+internal class WatchHealthHistory(
+    val nowMs: Long,
+    private val previous: Map<WatchHealthStream, Long> = emptyMap(),
+    val savedGps: Set<WatchWorkoutWindow> = emptySet(),
+    val savedWorkoutHeart: Set<WatchWorkoutWindow> = emptySet(),
+    val workoutBacklog: List<WatchWorkoutBacklog> = emptyList(),
+    private val zone: ZoneId = ZoneId.systemDefault(),
+) {
+    private val confirmed = linkedMapOf<WatchHealthStream, Long>()
+    private val workoutUpdates = linkedMapOf<WatchWorkoutWindow, WatchWorkoutBacklog>()
+
+    fun updateWorkoutBacklog(task: WatchWorkoutBacklog) {
+        workoutUpdates[task.window] = task
+    }
+
+    fun workoutUpdates(): List<WatchWorkoutBacklog> = workoutUpdates.values.toList()
+    val endSeconds = (nowMs / 1000).coerceIn(2, Int.MAX_VALUE.toLong()).toInt()
+    private val endMs = endSeconds.toLong() * 1000
+
+    fun startMs(stream: WatchHealthStream): Long {
+        val floor = (endMs - stream.initialDays * 86_400_000L).coerceAtLeast(1000)
+        val last = previous[stream]?.takeIf { it in floor..endMs } ?: return floor
+        val overlap = last - 7_200_000L
+        if (stream.overlapDays == 0L) return maxOf(floor, overlap)
+        // Sleep and workouts can start the previous evening and only become visible after ending.
+        val midnight = Instant.ofEpochMilli(overlap)
+            .atZone(zone).toLocalDate().minusDays(stream.overlapDays)
+            .atStartOfDay(zone).toInstant().toEpochMilli()
+        return maxOf(floor, midnight)
+    }
+
+    fun startSeconds(stream: WatchHealthStream): Int = (startMs(stream) / 1000).toInt()
+
+    fun checkedThroughMs(stream: WatchHealthStream): Long? =
+        previous[stream]?.takeIf { it in startMs(stream)..endMs }
+
+    fun confirmPageWindow(stream: WatchHealthStream, endSeconds: Int, capped: Boolean, oldestMs: Long?) {
+        val previousEnd = checkedThroughMs(stream)
+        // First sync intentionally reads only the latest bounded history if the device has a backlog.
+        // Afterward a capped tail must not jump over an interval we have not read.
+        if (!capped || previousEnd == null || oldestMs?.let { it <= previousEnd } == true) {
+            confirm(stream, endSeconds.toLong() * 1000)
+        }
+    }
+
+    fun confirm(stream: WatchHealthStream, untilMs: Long = endMs) {
+        if (untilMs in 1..endMs && untilMs > (previous[stream] ?: 0L)) {
+            confirmed[stream] = maxOf(confirmed[stream] ?: 0L, untilMs)
+        }
+    }
+
+    fun scheduled(stream: WatchHealthStream, minimumGapMs: Long): Boolean =
+        previous[stream]?.let { last -> last > endMs || endMs - last >= minimumGapMs } ?: true
+
+    fun checkpoints(): Map<WatchHealthStream, Long> = confirmed.toMap()
+}

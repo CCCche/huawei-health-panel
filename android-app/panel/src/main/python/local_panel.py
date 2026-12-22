@@ -19,6 +19,7 @@ from dashboard_api import (
 from db import ECG_COLS, open_health_db, upsert_batch
 from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
 from watch_health import import_watch_health as _import_watch_health
+from watch_health import watch_health_sync_state
 from watch_pulse_arrhythmia import watch_pulse_arrhythmia_sync_hint as _watch_pulse_arrhythmia_sync_hint
 from research import (
     extract_sleep_apnea,
@@ -332,9 +333,9 @@ def latest_watch_ecg_end_ms(database_path):
         return int(row[0] or 0)
 
 
-def watch_pulse_arrhythmia_sync_hint(database_path, now_ms=0):
+def watch_pulse_arrhythmia_sync_hint(database_path, now_ms=0, device_key=""):
     """Return the bounded history or incremental window for the next watch connection."""
-    return _watch_pulse_arrhythmia_sync_hint(str(database_path), now_ms)
+    return _watch_pulse_arrhythmia_sync_hint(str(database_path), now_ms, device_key)
 
 
 def clear_database(database_path):

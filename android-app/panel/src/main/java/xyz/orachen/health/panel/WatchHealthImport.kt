@@ -2,21 +2,68 @@ package xyz.orachen.health.panel
 
 import org.json.JSONObject
 import xyz.orachen.health.panel.watch.WatchFitnessData
+import xyz.orachen.health.panel.watch.WatchHealthHistory
+import xyz.orachen.health.panel.watch.WatchHealthStream
 import xyz.orachen.health.panel.watch.WatchPulseArrhythmiaSyncHint
+import xyz.orachen.health.panel.watch.WatchWorkoutWindow
+import xyz.orachen.health.panel.watch.WatchWorkoutBacklog
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 
 internal object WatchHealthImport {
-    fun latestEcgEndMs(context: android.content.Context): Long {
+    private fun checkpointKey(address: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(address.uppercase(Locale.ROOT).toByteArray(Charsets.US_ASCII))
+        .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
+
+    fun healthHistory(context: android.content.Context, address: String): WatchHealthHistory {
+        val now = System.currentTimeMillis()
         val database = File(context.noBackupFilesDir, "panel.sqlite")
-        if (!database.isFile) return 0L
-        return panelPython(context).callAttr(
-            "latest_watch_ecg_end_ms",
-            database.path,
-        ).toLong()
+        if (!database.isFile) return WatchHealthHistory(now)
+        val state = JSONObject(
+            panelPython(context).callAttr("watch_health_sync_state", database.path, checkpointKey(address), now)
+                .toString(),
+        )
+        val checks = state.optJSONObject("checks")
+        val backlog = state.optJSONArray("workout_backlog")
+        fun savedWorkouts(field: String): Set<WatchWorkoutWindow> {
+            val saved = state.optJSONArray(field)
+            return (0 until (saved?.length() ?: 0)).mapNotNull { index ->
+                val pair = saved?.optJSONArray(index) ?: return@mapNotNull null
+                val start = pair.optLong(0, 0L)
+                val end = pair.optLong(1, 0L)
+                if (start > 0 && end > start) WatchWorkoutWindow(start, end) else null
+            }.toSet()
+        }
+        return WatchHealthHistory(
+            nowMs = now,
+            previous = WatchHealthStream.entries.mapNotNull { stream ->
+                val timestamp = checks?.optLong(stream.key, 0L) ?: 0L
+                if (timestamp > 0) stream to timestamp else null
+            }.toMap(),
+            savedGps = savedWorkouts("saved_gps"),
+            savedWorkoutHeart = savedWorkouts("saved_workout_heart"),
+            workoutBacklog = (0 until (backlog?.length() ?: 0)).mapNotNull { index ->
+                val item = backlog?.optJSONObject(index) ?: return@mapNotNull null
+                val start = item.optLong("start_ms", 0)
+                val end = item.optLong("end_ms", 0)
+                val number = item.optInt("number", -1)
+                val count = item.optInt("page_count", 0)
+                val page = item.optInt("next_page", 0)
+                if (start <= 0 || end <= start || number !in 0..65535 || count !in 0..32 ||
+                    page !in 0..count
+                ) return@mapNotNull null
+                WatchWorkoutBacklog(
+                    WatchWorkoutWindow(start, end), number, count, page, item.optBoolean("needs_gps"),
+                    item.optLong("retry_at_ms", 0), item.optInt("failures", 0).coerceIn(0, 8),
+                )
+            },
+        )
     }
 
     fun pulseArrhythmiaSyncHint(
         context: android.content.Context,
+        address: String,
     ): WatchPulseArrhythmiaSyncHint {
         val nowMs = System.currentTimeMillis()
         val database = File(context.noBackupFilesDir, "panel.sqlite")
@@ -35,6 +82,7 @@ internal object WatchHealthImport {
                     "watch_pulse_arrhythmia_sync_hint",
                     database.path,
                     nowMs,
+                    checkpointKey(address),
                 ).toString(),
             )
             WatchPulseArrhythmiaSyncHint(
@@ -42,6 +90,7 @@ internal object WatchHealthImport {
                 floorMs = json.optLong("floor_ms", fallbackFloor),
                 startMs = json.optLong("start_ms", fallbackFloor),
                 endMs = json.optLong("end_ms", nowMs),
+                windowEndMs = json.optLong("window_end_ms", nowMs),
             )
         }.getOrElse {
             WatchPulseArrhythmiaSyncHint(
@@ -53,10 +102,18 @@ internal object WatchHealthImport {
         }
     }
 
-    fun intoPanel(context: android.content.Context, data: WatchFitnessData): String {
-        if (data.isEmpty) return "手表未返回可保存到本应用的基础健康记录。"
+    fun intoPanel(context: android.content.Context, address: String, data: WatchFitnessData): String {
+        if (data.isEmpty && data.historyCheckpoints.isEmpty()) {
+            return "手表未返回可保存到本应用的基础健康记录。"
+        }
         val database = File(context.noBackupFilesDir, "panel.sqlite")
         val payload = JSONObject(data.toPayloadJson())
+        payload.put("watch_checkpoint_key", checkpointKey(address))
+        if (data.historyCheckpoints.isNotEmpty()) {
+            payload.put("watch_history_checks", JSONObject().apply {
+                data.historyCheckpoints.forEach { (stream, until) -> put(stream.key, until) }
+            })
+        }
         WatchDevicePreferences.device(context)
             ?.name
             ?.trim()
