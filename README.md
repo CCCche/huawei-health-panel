@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.1-orange.svg" alt="Version v1.7.1" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.2-orange.svg" alt="Version v1.7.2" /></a>
   </p>
 </div>
 
@@ -156,6 +156,12 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.2`（`versionCode = 92`）
+
+- 修复睡眠摘要和详情误选短片段的问题，保留独立小睡记录。
+- 按设备和数据类型保存同步进度，减少脉搏波历史数据重复查询。运动心率和 GPS 轨迹可在后续同步中继续补传。
+- 优先处理同步期间到达的闹钟提醒，分开展示健康同步、设备连接和交互结果，避免通知覆盖同步失败状态。
 
 ### `v1.7.1`（`versionCode = 91`）
 
