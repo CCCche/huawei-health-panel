@@ -435,7 +435,7 @@ internal class WatchConnectSyncController(
         WatchDiagnosticLog.warn(
             app, "connect", "connect_precheck_failed", mapOf("operation" to operation),
         )
-        WatchDevicePreferences.recordSync(app, detail, success = false)
+        WatchDevicePreferences.recordHealthSync(app, detail, success = false)
         WatchAutoSyncService.refreshNotification(app, detail)
         publish(PHASE_ERROR, headline, detail)
     }

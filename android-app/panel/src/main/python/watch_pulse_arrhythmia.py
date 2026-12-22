@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 
 from db import open_health_db
@@ -20,6 +21,11 @@ HISTORY_FLOOR_META_KEY = "watch_pulse_arrhythmia_history_floor_ms"
 HISTORY_NEXT_END_META_KEY = "watch_pulse_arrhythmia_history_next_end_ms"
 HISTORY_COMPLETE_META_KEY = "watch_pulse_arrhythmia_history_complete"
 RESUME_NEEDED_META_KEY = "watch_pulse_arrhythmia_resume_needed"
+CHECKED_THROUGH_META_KEY = "watch_pulse_arrhythmia_checked_through_ms"
+RESUME_START_META_KEY = "watch_pulse_arrhythmia_resume_start_ms"
+WINDOW_END_META_KEY = "watch_pulse_arrhythmia_window_end_ms"
+CHECK_OVERLAP_MS = 15 * 60_000
+UNSUPPORTED_RECHECK_MS = 6 * 3_600_000
 MAX_RECORDS = 512
 MAX_INTERVALS = 512
 MIN_VALID_MS = 946_684_800_000
@@ -111,8 +117,27 @@ def _meta(connection: sqlite3.Connection) -> dict[str, str]:
     }
 
 
-def _read_previous_capability(connection: sqlite3.Connection) -> dict:
-    raw = _meta(connection).get(STATUS_META_KEY)
+def _device_meta(connection: sqlite3.Connection, device_key: str) -> dict:
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_pulse_sync_state'"
+    ).fetchone():
+        return {}
+    row = connection.execute(
+        "SELECT state_json FROM watch_pulse_sync_state WHERE device_key = ?", (device_key,)
+    ).fetchone()
+    try:
+        meta = json.loads(row[0]) if row else {}
+    except (TypeError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _valid_device_key(value: object) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else ""
+
+
+def _read_previous_capability(meta: dict) -> dict:
+    raw = meta.get(STATUS_META_KEY)
     if not raw:
         return {}
     try:
@@ -176,6 +201,7 @@ def _store_record(
     item: object,
     now_ms: int,
     device_name: str = "",
+    device_key: str = "",
 ) -> tuple[int, int] | None:
     if not isinstance(item, dict):
         return None
@@ -236,10 +262,12 @@ def _store_record(
     }
     if device_name:
         detail["device_name"] = device_name
+    if device_key:
+        detail["watch_device_key"] = device_key
     if valid:
         detail["min"] = round(60000 / max(valid))
         detail["max"] = round(60000 / min(valid))
-    connection.execute(
+    result = connection.execute(
         """
         INSERT INTO pulse_arrhythmia_local (start_ms, code, hr, detail_json)
         VALUES (?, ?, ?, ?)
@@ -247,10 +275,13 @@ def _store_record(
             code = excluded.code,
             hr = excluded.hr,
             detail_json = excluded.detail_json
+        WHERE NOT json_valid(pulse_arrhythmia_local.detail_json)
+           OR json_extract(pulse_arrhythmia_local.detail_json, '$.watch_device_key') IS NULL
+           OR json_extract(pulse_arrhythmia_local.detail_json, '$.watch_device_key') = ?
         """,
-        (start_ms, code, average_heart_rate, json.dumps(detail, ensure_ascii=False, separators=(",", ":"))),
+        (start_ms, code, average_heart_rate, json.dumps(detail, ensure_ascii=False, separators=(",", ":")), device_key),
     )
-    return start_ms, watch_start_ms
+    return (start_ms, watch_start_ms) if result.rowcount else None
 
 
 def _reconcile_inconsistent_watch_records(
@@ -270,7 +301,7 @@ def _reconcile_inconsistent_watch_records(
             detail = json.loads(raw_detail) if isinstance(raw_detail, str) else {}
         except (TypeError, ValueError):
             continue
-        if isinstance(detail, dict) and detail.get("source") == SOURCE:
+        if isinstance(detail, dict) and detail.get("source") == SOURCE and not detail.get("watch_device_key"):
             stale.append((start_ms, detail))
     if not stale:
         return 0
@@ -340,9 +371,12 @@ def store_watch_pulse_arrhythmia(
         if isinstance(raw_device_name, str)
         else ""
     )
-    previous = _read_previous_capability(connection)
+    device_key = _valid_device_key(payload.get("watch_checkpoint_key"))
+    current_meta = _device_meta(connection, device_key) if device_key else _meta(connection)
+    previous = _read_previous_capability(current_meta)
+    incoming_capability = payload.get("pulse_arrhythmia_capability")
     capability = _normalize_capability(
-        payload.get("pulse_arrhythmia_capability"),
+        incoming_capability,
         now_ms,
         previous,
     )
@@ -353,7 +387,7 @@ def store_watch_pulse_arrhythmia(
     stored_watch_times: list[int] = []
     with connection:
         for item in raw_records:
-            stored = _store_record(connection, item, now_ms, device_name)
+            stored = _store_record(connection, item, now_ms, device_name, device_key)
             if stored is not None:
                 stored_starts.append(stored[0])
                 stored_watch_times.append(stored[1])
@@ -362,20 +396,25 @@ def store_watch_pulse_arrhythmia(
         }
         if device_name:
             metadata[DEVICE_NAME_META_KEY] = device_name
-        current_meta = _meta(connection)
         previous_watch = int(current_meta.get(LAST_FILTER_META_KEY) or 0)
         watch_anchor_ms = max([previous_watch, *stored_watch_times])
-        _reconcile_inconsistent_watch_records(connection, watch_anchor_ms)
-        metadata[LATEST_META_KEY] = str(_latest_watch_record_start(connection))
+        if not device_key:
+            _reconcile_inconsistent_watch_records(connection, watch_anchor_ms)
+        metadata[LATEST_META_KEY] = str(
+            max([int(current_meta.get(LATEST_META_KEY) or 0), *stored_starts])
+            if device_key else _latest_watch_record_start(connection)
+        )
         if stored_starts or watch_anchor_ms > previous_watch:
             metadata[LAST_FILTER_META_KEY] = str(watch_anchor_ms)
         mode = str(progress.get("mode") or "")
         resume_end_ms = _positive_int(progress.get("resume_end_ms"), 9_000_000_000_000)
         history_complete = progress.get("history_complete") is True
+        confirmed = isinstance(incoming_capability, dict) and incoming_capability.get("state") == "supported"
         if capability.get("state") == "unsupported":
-            metadata[LAST_FILTER_META_KEY] = "0"
-            metadata[HISTORY_COMPLETE_META_KEY] = "0"
-            metadata[RESUME_NEEDED_META_KEY] = "0"
+            if not device_key:
+                metadata[LAST_FILTER_META_KEY] = "0"
+                metadata[HISTORY_COMPLETE_META_KEY] = "0"
+                metadata[RESUME_NEEDED_META_KEY] = "0"
         elif mode == "history" and resume_end_ms is not None:
             floor_ms = _positive_int(
                 progress.get("floor_ms"),
@@ -392,6 +431,27 @@ def store_watch_pulse_arrhythmia(
             metadata[HISTORY_COMPLETE_META_KEY] = "1"
             metadata[RESUME_NEEDED_META_KEY] = "0" if history_complete else "1"
             metadata[HISTORY_NEXT_END_META_KEY] = str(resume_end_ms)
+        if confirmed and mode in {"history", "incremental"} and resume_end_ms is not None:
+            query_end_ms = _positive_int(progress.get("window_end_ms"), now_ms)
+            query_start_ms = _positive_int(progress.get("window_start_ms"), now_ms)
+            if query_end_ms is not None and query_start_ms is not None and query_start_ms <= query_end_ms:
+                metadata[RESUME_START_META_KEY] = str(query_start_ms)
+                metadata[WINDOW_END_META_KEY] = str(query_end_ms)
+                if history_complete:
+                    metadata[CHECKED_THROUGH_META_KEY] = str(max(
+                        query_end_ms, int(current_meta.get(CHECKED_THROUGH_META_KEY) or 0)
+                    ))
+        if device_key:
+            if not raw_records and not progress and incoming_capability is None:
+                return {"records": 0, "capability": capability}
+            connection.execute(
+                """INSERT INTO watch_pulse_sync_state (device_key, state_json) VALUES (?, ?)
+                   ON CONFLICT(device_key) DO UPDATE SET state_json = excluded.state_json""",
+                (device_key, json.dumps({**current_meta, **metadata}, separators=(",", ":"))),
+            )
+            # Preserve HP's existing display metadata without using it for another device's cursor.
+            metadata = {STATUS_META_KEY: metadata[STATUS_META_KEY]}
+            metadata[DEVICE_NAME_META_KEY] = device_name
         connection.executemany(
             """
             INSERT INTO sync_meta (key, value) VALUES (?, ?)
@@ -405,7 +465,7 @@ def store_watch_pulse_arrhythmia(
     }
 
 
-def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str:
+def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0, device_key: str = "") -> str:
     """Return the next bounded history/incremental range without changing the database."""
     now = now_ms if isinstance(now_ms, int) and now_ms > MIN_VALID_MS else int(
         dt.datetime.now().timestamp() * 1000
@@ -416,10 +476,19 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
     last_record = 0
     last_watch_time = 0
     stored_end = 0
+    checked_through = 0
+    pending_start = 0
+    window_end = 0
+    device_key = _valid_device_key(device_key)
     path = Path(database_path)
     if path.is_file():
         with closing(open_health_db(path, readonly=True)) as connection:
-            meta = _meta(connection)
+            meta = _device_meta(connection, device_key) if device_key else _meta(connection)
+    previous = _read_previous_capability(meta)
+    checked_at = previous.get("checked_at_ms")
+    if device_key and previous.get("state") == "unsupported" and isinstance(checked_at, int):
+        if 0 <= now - checked_at < UNSUPPORTED_RECHECK_MS:
+            return json.dumps({"mode": "deferred", "floor_ms": floor_ms, "start_ms": now, "end_ms": now})
     try:
         history_complete = meta.get(HISTORY_COMPLETE_META_KEY) == "1"
         resume_needed = meta.get(RESUME_NEEDED_META_KEY) == "1"
@@ -432,6 +501,9 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
         last_record = int(meta.get(LATEST_META_KEY) or 0)
         last_watch_time = int(meta.get(LAST_FILTER_META_KEY) or 0)
         stored_end = int(meta.get(HISTORY_NEXT_END_META_KEY) or 0)
+        checked_through = int(meta.get(CHECKED_THROUGH_META_KEY) or 0)
+        pending_start = int(meta.get(RESUME_START_META_KEY) or 0)
+        window_end = int(meta.get(WINDOW_END_META_KEY) or 0)
     except (TypeError, ValueError):
         last_record = 0
         last_watch_time = 0
@@ -455,10 +527,12 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
         mode = "history"
     else:
         if resume_needed and stored_end > floor_ms:
-            start_ms = floor_ms
+            start_ms = pending_start if floor_ms <= pending_start < stored_end else floor_ms
             end_ms = stored_end
         else:
-            if last_watch_time > 0:
+            if MIN_VALID_MS <= checked_through <= now:
+                start_ms = max(floor_ms, checked_through - CHECK_OVERLAP_MS)
+            elif last_watch_time > 0:
                 start_ms = max(floor_ms, last_watch_time + 1000)
             elif last_record > 0:
                 # Older HP databases predate the separate device-filter timestamp.
@@ -475,6 +549,7 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0) -> str
             "floor_ms": floor_ms,
             "start_ms": start_ms,
             "end_ms": end_ms,
+            "window_end_ms": window_end if resume_needed and end_ms <= window_end <= now else end_ms,
         },
         separators=(",", ":"),
     )

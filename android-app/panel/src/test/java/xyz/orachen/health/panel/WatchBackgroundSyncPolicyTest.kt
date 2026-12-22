@@ -7,6 +7,12 @@ import org.junit.Test
 
 class WatchBackgroundSyncPolicyTest {
     @Test
+    fun anInteractionOnlySessionDoesNotCountAsHealthSuccess() {
+        assertEquals("not_requested", WatchBackgroundSyncPolicy.healthResult(false, true))
+        assertEquals("failed", WatchBackgroundSyncPolicy.healthResult(true, false))
+        assertEquals("completed", WatchBackgroundSyncPolicy.healthResult(true, true))
+    }
+    @Test
     fun doesNotPersistAnIntentionalServicePauseAsASyncFailure() {
         assertFalse(
             WatchBackgroundSyncPolicy.shouldPersistResult(
@@ -98,18 +104,29 @@ class WatchBackgroundSyncPolicyTest {
     }
 
     @Test
-    fun foregroundRefreshUsesTwoMinuteDebounceAndKeepsBatteryOnlyTenMinuteCadence() {
+    fun notificationWakeDoesNotRefreshHealthEarlyAndRepeatedFailuresBackOff() {
+        val lastSuccess = 1_000_000L
+        assertFalse(WatchBackgroundSyncPolicy.healthPullDue(lastSuccess, lastSuccess + 120_000))
+        assertTrue(WatchBackgroundSyncPolicy.healthPullDue(lastSuccess, lastSuccess + 600_000))
+        assertEquals(
+            listOf(60_000L, 120_000L, 240_000L, 480_000L, 900_000L, 900_000L),
+            (1..6).map(WatchBackgroundSyncPolicy::failureDelayMs),
+        )
+    }
+
+    @Test
+    fun openingTheAppRespectsTheSameHealthCadenceAsBackgroundSync() {
         assertTrue(WatchBackgroundSyncPolicy.shouldRefreshOnForeground(0L, 1_000_000L))
         assertFalse(
             WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
                 1_000_000L,
-                1_119_999L,
+                1_599_999L,
             ),
         )
         assertTrue(
             WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
                 1_000_000L,
-                1_120_000L,
+                1_600_000L,
             ),
         )
         assertEquals(

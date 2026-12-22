@@ -31,6 +31,10 @@ MAX_ECG_WAVEFORM_B64 = 65536
 # waveforms. Every collection still has its own strict count/format limit above and below.
 MAX_PAYLOAD_BYTES = 8_000_000
 ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
+CHECKPOINT_STREAMS = {
+    "activity", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
+    "skin_temperature", "body_temperature", "workout", "hrv_recheck", "skin_recheck", "body_recheck",
+}
 SPORT_NAMES = {
     140: "力量训练",
     210: "攀岩",
@@ -126,7 +130,10 @@ def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
             "sleep_avg_spo2": None,
             "sleep_avg_hrv": None,
             "sleep_avg_breath_rate": None,
-            "_fresh": False,
+            "_steps": False,
+            "_calories": False,
+            "_distance": False,
+            "_active_detail": False,
         },
     )
 
@@ -160,9 +167,13 @@ def _build_sleep_sessions(
     current: list[tuple[int, int, str]] = []
     previous_end = 0
     for segment in segments:
-        if current and segment[0] - previous_end > 30 * 60_000:
+        if current and (
+            segment[0] - previous_end > 30 * 60_000
+            or (segment[2] == "nap") != (current[-1][2] == "nap")
+        ):
             groups.append(current)
             current = []
+            previous_end = 0
         current.append(segment)
         previous_end = max(previous_end, segment[1])
     if current:
@@ -217,7 +228,8 @@ def _build_sleep_sessions(
         }
         sessions.append(row)
         bucket = _daily_bucket(daily, date)
-        bucket["sleep_total_min"] += row["total_sleep_min"]
+        if not is_nap:
+            bucket["sleep_total_min"] += row["total_sleep_min"]
         bucket["sleep_deep_min"] += row["deep_min"]
         bucket["sleep_light_min"] += row["light_min"]
         bucket["sleep_rem_min"] += row["rem_min"]
@@ -255,7 +267,6 @@ def _build_true_sleep_sessions(
         ):
             continue
         stages = []
-        totals: defaultdict[str, float] = defaultdict(float)
         for raw in raw_stages:
             if not isinstance(raw, dict):
                 continue
@@ -273,7 +284,6 @@ def _build_true_sleep_sessions(
             ):
                 continue
             minutes = round((stage_end - stage_start) / 60_000.0, 2)
-            totals[stage] += minutes
             stages.append(
                 {
                     "stage": stage,
@@ -282,8 +292,18 @@ def _build_true_sleep_sessions(
                     "min": minutes,
                 }
             )
-        if not stages:
+        naps = [s for s in stages if s["stage"] == "nap"]
+        if naps:
+            sessions.extend(_build_sleep_sessions(naps, now_ms, daily))
+            stages = [s for s in stages if s["stage"] != "nap"]
+        if not any(s["stage"] != "awake" for s in stages):
             continue
+        if naps:
+            start_ms = min(s["start_ms"] for s in stages)
+            end_ms = max(s["end_ms"] for s in stages)
+        totals: defaultdict[str, float] = defaultdict(float)
+        for stage in stages:
+            totals[stage["stage"]] += stage["min"]
 
         date = _date(end_ms)
         total_sleep = round(totals["deep"] + totals["light"] + totals["rem"], 1)
@@ -298,7 +318,7 @@ def _build_true_sleep_sessions(
             "date": date,
             "start_iso": _iso(start_ms),
             "end_iso": _iso(end_ms),
-            "session_type": "nap" if all(s["stage"] == "nap" for s in stages) else "night",
+            "session_type": "night",
             "total_sleep_min": total_sleep,
             "deep_min": round(totals["deep"], 1),
             "light_min": round(totals["light"], 1),
@@ -367,9 +387,21 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         raise ValueError("手表心电图记录数量异常")
 
     now_ms = int(payload.get("captured_at_ms") or dt.datetime.now().timestamp() * 1000)
+    device_key = payload.get("watch_checkpoint_key")
+    if not isinstance(device_key, str) or not re.fullmatch(r"[0-9a-f]{64}", device_key):
+        device_key = None
+    checked = payload.get("watch_history_checks")
+    checkpoints = []
+    if device_key and isinstance(checked, dict):
+        checkpoints = [
+            (device_key, stream, until)
+            for stream in CHECKPOINT_STREAMS
+            if type(until := checked.get(stream)) is int and 0 < until <= now_ms
+        ]
     daily: dict[str, dict] = {}
     vitals: dict[tuple[str, int], dict] = {}
     hourly: dict[tuple[str, int], dict] = {}
+    cached_activity = []
     heart_count = 0
     oxygen_count = 0
     activity_count = 0
@@ -381,6 +413,28 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     workout_heart_rate_count = 0
     workout_gps_point_count = 0
     workout_rows: list[dict] = []
+    ready_workouts = []
+    workout_heart_rows = []
+    workout_backlog = []
+    raw_backlog = payload.get("watch_workout_backlog")
+    if device_key and isinstance(raw_backlog, list) and len(raw_backlog) <= 100:
+        for item in raw_backlog:
+            if not isinstance(item, dict):
+                continue
+            start, end = (_valid_ms(item.get(key), now_ms) for key in ("start_ms", "end_ms"))
+            number = _integer(item.get("number"), 65535)
+            pages = _integer(item.get("page_count"), 32)
+            next_page = _integer(item.get("next_page"), 32)
+            retry_at = _integer(item.get("retry_at_ms"), now_ms + 86_400_000)
+            failures = _integer(item.get("failures"), 8)
+            gps = item.get("needs_gps")
+            if (
+                start is None or end is None or end <= start or number is None or pages is None
+                or next_page is None or next_page > pages or retry_at is None or failures is None
+                or not isinstance(gps, bool)
+            ):
+                continue
+            workout_backlog.append((device_key, start, end, number, pages, next_page, int(gps), retry_at, failures))
     ecg_rows: list[dict] = []
     ecg_by_start: dict[int, dict] = {}
 
@@ -392,15 +446,18 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             continue
         date = _date(start)
         bucket = _daily_bucket(daily, date)
-        matched = False
-
         steps = _integer(item.get("steps"), 1000)
         calories = _integer(item.get("calories_mcal"), 100_000)
         distance = _integer(item.get("distance_m"), 10_000)
         if steps is not None or calories is not None or distance is not None:
-            matched = True
             activity_count += 1
+            if device_key:
+                hour = _hour_ms(start)
+                cached_activity.append((device_key, start, date, hour, _iso(hour), steps, calories, distance))
+                steps = calories = distance = None
             if steps is not None:
+                bucket["_steps"] = True
+                bucket["_active_detail"] = True
                 bucket["steps"] += steps
                 if steps > 0:
                     bucket["active_duration_s"] += 60
@@ -408,15 +465,16 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                     _merge_hourly(hourly, "steps_hourly", "步", start, steps, date)
                     _merge_hourly(hourly, "intensity_hourly", "分钟", start, 1, date)
             if calories is not None:
+                bucket["_calories"] = True
                 kcal = calories / 1000.0
                 bucket["calories_kcal"] += kcal
                 _merge_hourly(hourly, "calories_hourly", "千卡", start, kcal, date)
             if distance is not None:
+                bucket["_distance"] = True
                 bucket["distance_m"] += distance
 
         heart_rate = _integer(item.get("heart_rate"), 250, 20)
         if heart_rate is not None:
-            matched = True
             heart_count += 1
             _extreme(bucket, "hr", heart_rate)
             bucket["hr_sum"] += heart_rate
@@ -435,7 +493,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
 
         spo2 = _integer(item.get("spo2"), 100, 50)
         if spo2 is not None:
-            matched = True
             oxygen_count += 1
             _extreme(bucket, "spo2", spo2)
             bucket["spo2_sum"] += spo2
@@ -449,8 +506,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(spo2),
                 "unit": "%",
             }
-        if matched:
-            bucket["_fresh"] = True
 
     for item in raw_stress:
         if not isinstance(item, dict):
@@ -467,7 +522,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         bucket["stress_sum"] += score
         bucket["stress_count"] += 1
         bucket["stress_last"] = score
-        bucket["_fresh"] = True
         vitals[("stress", start)] = {
             "metric": "stress",
             "ts_ms": start,
@@ -507,7 +561,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(value),
                 "unit": "毫秒",
             }
-            bucket["_fresh"] = True
         elif metric == "skin_temperature" and 20 <= value <= 42:
             wrist_count += 1
             dictionary_count += 1
@@ -519,7 +572,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(value),
                 "unit": "°C",
             }
-            bucket["_fresh"] = True
         elif metric == "body_temperature" and 34 <= value <= 42:
             body_temperature_count += 1
             dictionary_count += 1
@@ -535,7 +587,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(value),
                 "unit": "°C",
             }
-            bucket["_fresh"] = True
 
     for item in raw_workouts:
         if not isinstance(item, dict):
@@ -602,7 +653,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             if sample_ms >= bucket["_hr_last_ms"]:
                 bucket["hr_last"] = bpm
                 bucket["_hr_last_ms"] = sample_ms
-            bucket["_fresh"] = True
             vitals[key] = {
                 "metric": "heart_rate",
                 "ts_ms": sample_ms,
@@ -612,6 +662,13 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "unit": "次/分",
             }
         workout_heart_rate_count += len(heart_samples)
+        if device_key:
+            workout_heart_rows.extend((device_key, start, end, at, bpm) for at, bpm in heart_samples)
+        if (
+            device_key and item.get("heart_rate_complete") is True and isinstance(raw_heart_samples, list)
+            and len(heart_samples) == len(raw_heart_samples)
+        ):
+            ready_workouts.append((device_key, start, end))
         heart_values = [bpm for _, bpm in heart_samples]
         gps_by_time: dict[int, tuple[float, float]] = {}
         raw_gps_points = item.get("gps_points") or []
@@ -770,35 +827,39 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     )
 
     totals = payload.get("daily_totals")
+    exact_day = None
     if isinstance(totals, dict):
         start = _valid_ms(totals.get("start_ms"), now_ms)
         if start is not None:
             date = _date(start)
+            exact_day = date
             bucket = _daily_bucket(daily, date)
             steps = _integer(totals.get("steps"), 200_000)
             calories = _integer(totals.get("calories_kcal"), 100_000_000)
             distance = _integer(totals.get("distance_m"), 1_000_000)
             if steps is not None:
                 bucket["steps"] = steps
+                bucket["_steps"] = True
             if calories is not None:
                 bucket["calories_kcal"] = calories
+                bucket["_calories"] = True
             if distance is not None:
                 bucket["distance_m"] = distance
-            bucket["_fresh"] = True
+                bucket["_distance"] = True
 
     daily_rows = []
     for date, bucket in sorted(daily.items()):
         row = {
             "date": date,
-            "steps": int(bucket["steps"]) if bucket["steps"] or bucket["_fresh"] else None,
+            "steps": int(bucket["steps"]) if bucket["_steps"] else None,
             "calories_kcal": round(bucket["calories_kcal"], 2)
-            if bucket["calories_kcal"] or bucket["_fresh"]
+            if bucket["_calories"]
             else None,
             "distance_m": round(bucket["distance_m"], 2)
-            if bucket["distance_m"] or bucket["_fresh"]
+            if bucket["_distance"]
             else None,
-            "active_duration_s": int(bucket["active_duration_s"]),
-            "active_hours": len(bucket["active_hours"]),
+            "active_duration_s": int(bucket["active_duration_s"]) if bucket["_active_detail"] else None,
+            "active_hours": len(bucket["active_hours"]) if bucket["_active_detail"] else None,
             "hr_min": bucket["hr_min"],
             "hr_avg": round(bucket["hr_sum"] / bucket["hr_count"], 1)
             if bucket["hr_count"]
@@ -817,7 +878,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             else None,
             "stress_max": bucket["stress_max"],
             "stress_last": bucket["stress_last"],
-            "stress_count": bucket["stress_count"],
+            "stress_count": bucket["stress_count"] or None,
             "hrv_min": bucket["hrv_min"],
             "hrv_avg": round(bucket["hrv_sum"] / bucket["hrv_count"], 1)
             if bucket["hrv_count"]
@@ -873,6 +934,15 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             "watch_independent_source": "watch_independent_v1",
         },
         "synced_at_ms": now_ms,
+        "watch_sync_checkpoints": checkpoints,
+        "watch_activity_minutes": cached_activity,
+        "watch_activity_exact_day": exact_day,
+        "watch_workout_heart_ready": ready_workouts,
+        "watch_workout_heart_samples": workout_heart_rows,
+        "watch_workout_backlog": workout_backlog,
+        "watch_basic_sleep_only": bool(raw_sleep and not raw_true_sleep),
+        "refresh_watch_vitals_days": {(row["date"], row["metric"]) for row in vitals.values()},
+        "refresh_watch_sleep_days": {row["date"] for row in sleep_sessions},
     }
     with closing(open_health_db(database_path)) as connection:
         counts = upsert_batch(connection, payload_to_upsert)
@@ -901,6 +971,47 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "date_max": dates[-1] if dates else None,
     }
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
+def watch_health_sync_state(database_path, device_key, now_ms):
+    """Read private checkpoint state; old HP schemas start with the normal bounded history read."""
+    state = {"checks": {}, "saved_gps": [], "saved_workout_heart": [], "workout_backlog": []}
+    if not Path(database_path).is_file() or not re.fullmatch(r"[0-9a-f]{64}", device_key):
+        return json.dumps(state)
+    with closing(open_health_db(database_path, readonly=True)) as connection:
+        tables = {r[0] for r in connection.execute(
+            """SELECT name FROM sqlite_master WHERE type='table' AND
+               name IN ('watch_sync_checkpoints','workouts','watch_workout_heart_ready','watch_workout_backlog')"""
+        )}
+        if "watch_sync_checkpoints" in tables:
+            state["checks"] = {
+                stream: int(until) for stream, until in connection.execute(
+                    "SELECT stream, checked_through_ms FROM watch_sync_checkpoints WHERE device_key = ?",
+                    (device_key,),
+                )
+                if stream in CHECKPOINT_STREAMS and 0 < until <= now_ms
+            }
+        if "workouts" in tables:
+            state["saved_gps"] = [list(row) for row in connection.execute(
+                """SELECT start_ms, end_ms FROM workouts
+                WHERE start_ms >= ? AND gps_point_count >= 2 AND track_points_gz IS NOT NULL
+                ORDER BY start_ms DESC LIMIT 500""",
+                (now_ms - 90 * 86_400_000,),
+            )]
+        if "watch_workout_heart_ready" in tables:
+            state["saved_workout_heart"] = [list(row) for row in connection.execute(
+                """SELECT start_ms, end_ms FROM watch_workout_heart_ready
+                WHERE device_key = ? AND start_ms >= ? ORDER BY start_ms DESC LIMIT 500""",
+                (device_key, now_ms - 90 * 86_400_000),
+            )]
+        if "watch_workout_backlog" in tables:
+            state["workout_backlog"] = [dict(row) for row in connection.execute(
+                """SELECT start_ms,end_ms,number,page_count,next_page,needs_gps,retry_at_ms,failures
+                FROM watch_workout_backlog WHERE device_key = ? AND end_ms >= ?
+                ORDER BY retry_at_ms, start_ms LIMIT 500""",
+                (device_key, now_ms - 90 * 86_400_000),
+            )]
+    return json.dumps(state)
 
 
 def _merge_hourly(

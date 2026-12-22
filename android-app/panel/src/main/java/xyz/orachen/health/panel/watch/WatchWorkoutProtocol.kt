@@ -12,6 +12,7 @@ internal data class WatchWorkoutSummary(
     val steps: Int,
     val heartRates: List<WatchWorkoutHeartRate> = emptyList(),
     val gpsPoints: List<WatchWorkoutGpsPoint> = emptyList(),
+    val heartRatesComplete: Boolean = false,
 )
 
 internal data class WatchWorkoutHeartRate(

@@ -139,6 +139,60 @@ CREATE TABLE IF NOT EXISTS sleep_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_sessions(date);
 
+CREATE TABLE IF NOT EXISTS watch_sync_checkpoints (
+    device_key TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    checked_through_ms INTEGER NOT NULL,
+    PRIMARY KEY (device_key, stream)
+);
+
+CREATE TABLE IF NOT EXISTS watch_pulse_sync_state (
+    device_key TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watch_activity_minutes (
+    device_key TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    hour_ms INTEGER NOT NULL,
+    hour_iso TEXT NOT NULL,
+    steps INTEGER,
+    calories_mcal INTEGER,
+    distance_m INTEGER,
+    PRIMARY KEY (device_key, ts_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_watch_activity_day ON watch_activity_minutes(device_key, date, hour_ms);
+
+CREATE TABLE IF NOT EXISTS watch_workout_heart_ready (
+    device_key TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    PRIMARY KEY (device_key, start_ms, end_ms)
+);
+
+CREATE TABLE IF NOT EXISTS watch_workout_backlog (
+    device_key TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    page_count INTEGER NOT NULL,
+    next_page INTEGER NOT NULL,
+    needs_gps INTEGER NOT NULL,
+    retry_at_ms INTEGER NOT NULL,
+    failures INTEGER NOT NULL,
+    PRIMARY KEY (device_key, start_ms, end_ms)
+);
+
+CREATE TABLE IF NOT EXISTS watch_workout_heart_samples (
+    device_key TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    sample_ms INTEGER NOT NULL,
+    bpm INTEGER NOT NULL,
+    PRIMARY KEY (device_key, start_ms, end_ms, sample_ms)
+);
+
 CREATE TABLE IF NOT EXISTS vitals_points (
     metric TEXT NOT NULL,
     ts_ms INTEGER NOT NULL,
@@ -382,6 +436,15 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             counts["daily_summary"] = len(vals)
 
         sleep_rows = payload.get("sleep_sessions") or []
+        if sleep_rows and payload.get("watch_basic_sleep_only"):
+            # A failed or empty science-sleep fetch must not downgrade an already saved night.
+            sleep_rows = [row for row in sleep_rows if row["session_type"] != "night" or not con.execute(
+                """SELECT 1 FROM sleep_sessions
+                   WHERE session_type = 'night' AND date IN (?, date(?, '+1 day'))
+                     AND start_ms <= ? AND end_ms >= ?
+                     AND (sleep_score IS NOT NULL OR rem_min > 0) LIMIT 1""",
+                (row["date"], row["date"], row["start_ms"], row["end_ms"]),
+            ).fetchone()]
         if sleep_rows:
             sql = _build_upsert_sql("sleep_sessions", SLEEP_COLS, ["start_ms"], coalesce_cols={"sleep_score", "sleep_latency_min", "avg_hr", "avg_hrv", "avg_breath_rate", "snore_freq", "deep_part_score", "baselines_json"})
             vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in SLEEP_COLS) for row in sleep_rows]
@@ -394,6 +457,123 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in VITALS_COLS) for row in vitals_rows]
             con.executemany(sql, vals)
             counts["vitals_points"] = len(vals)
+
+        watch_activity = payload.get("watch_activity_minutes") or []
+        if watch_activity:
+            con.executemany(
+                """INSERT INTO watch_activity_minutes
+                   (device_key, ts_ms, date, hour_ms, hour_iso, steps, calories_mcal, distance_m)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(device_key, ts_ms) DO UPDATE SET
+                       steps = coalesce(excluded.steps, watch_activity_minutes.steps),
+                       calories_mcal = coalesce(excluded.calories_mcal, watch_activity_minutes.calories_mcal),
+                       distance_m = coalesce(excluded.distance_m, watch_activity_minutes.distance_m)""",
+                watch_activity,
+            )
+            exact_day = payload.get("watch_activity_exact_day")
+            for device_key, date in {(item[0], item[2]) for item in watch_activity}:
+                totals = con.execute(
+                    """SELECT sum(steps), round(sum(calories_mcal) / 1000.0, 2), sum(distance_m),
+                              count(CASE WHEN steps > 0 THEN 1 END) * 60,
+                              count(DISTINCT CASE WHEN steps > 0 THEN hour_ms END)
+                       FROM watch_activity_minutes WHERE device_key = ? AND date = ?""",
+                    (device_key, date),
+                ).fetchone()
+                if date != exact_day:
+                    # The first cached day may only cover the tail of a device history window.
+                    # Preserve previously stored totals that include uncached minutes.
+                    con.execute(
+                        """UPDATE daily_summary SET
+                               steps = max(coalesce(steps, ?), coalesce(?, steps)),
+                               calories_kcal = max(coalesce(calories_kcal, ?), coalesce(?, calories_kcal)),
+                               distance_m = max(coalesce(distance_m, ?), coalesce(?, distance_m))
+                           WHERE date = ?""",
+                        (totals[0], totals[0], totals[1], totals[1], totals[2], totals[2], date),
+                    )
+                con.execute(
+                    """UPDATE daily_summary SET active_duration_s = max(coalesce(active_duration_s, 0), ?),
+                              active_hours = max(coalesce(active_hours, 0), ?) WHERE date = ?""",
+                    (totals[3], totals[4], date),
+                )
+            for device_key, date, hour_ms, hour_iso in {(r[0], r[2], r[3], r[4]) for r in watch_activity}:
+                steps, calories, active = con.execute(
+                    """SELECT sum(steps), sum(calories_mcal) / 1000.0,
+                              count(CASE WHEN steps > 0 THEN 1 END)
+                       FROM watch_activity_minutes WHERE device_key = ? AND date = ? AND hour_ms = ?""",
+                    (device_key, date, hour_ms),
+                ).fetchone()
+                for metric, value, unit in (
+                    ("steps_hourly", steps, "步"),
+                    ("calories_hourly", calories, "千卡"),
+                    ("intensity_hourly", active, "分钟"),
+                ):
+                    if value is None:
+                        continue
+                    con.execute(
+                        """INSERT INTO vitals_points (metric, ts_ms, date, ts_iso, value, unit, updated_at_ms)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(metric, ts_ms) DO UPDATE SET value = max(vitals_points.value, excluded.value),
+                               updated_at_ms = excluded.updated_at_ms""",
+                        (metric, hour_ms, date, hour_iso, value, unit, now_ms),
+                    )
+            for device_key in {r[0] for r in watch_activity}:
+                con.execute(
+                    "DELETE FROM watch_activity_minutes WHERE device_key = ? AND ts_ms < ?",
+                    (device_key, now_ms - 14 * 86_400_000),
+                )
+
+        # Incremental payloads contain only the new or revised samples. Recompute touched
+        # summaries from all saved points; traffic from an unrelated stream cannot zero a day.
+        watch_metrics = {
+            "heart_rate": ("hr", 1), "spo2": ("spo2", 1), "stress": ("stress", 1),
+            "hrv_rmssd": ("hrv", 1), "body_temperature": ("temp", 2),
+        }
+        for date, metric in payload.get("refresh_watch_vitals_days") or ():
+            if metric not in watch_metrics:
+                continue
+            prefix, digits = watch_metrics[metric]
+            summary = con.execute(
+                """SELECT min(value), round(avg(value), ?), max(value), count(*),
+                          (SELECT value FROM vitals_points WHERE date = ? AND metric = ?
+                           ORDER BY ts_ms DESC LIMIT 1)
+                   FROM vitals_points WHERE date = ? AND metric = ?""",
+                (digits, date, metric, date, metric),
+            ).fetchone()
+            if not summary[3]:
+                continue
+            count_column = ", stress_count = ?" if metric == "stress" else ""
+            values = [summary[0], summary[1], summary[2], summary[4]]
+            if metric == "stress":
+                values.append(summary[3])
+            con.execute(
+                f"""UPDATE daily_summary SET {prefix}_min = ?, {prefix}_avg = ?,
+                   {prefix}_max = ?, {prefix}_last = ?{count_column} WHERE date = ?""",
+                (*values, date),
+            )
+
+        for date in payload.get("refresh_watch_sleep_days") or ():
+            summary = con.execute(
+                """SELECT sum(CASE WHEN session_type = 'night' THEN total_sleep_min END),
+                          sum(CASE WHEN session_type = 'night' THEN deep_min END),
+                          sum(CASE WHEN session_type = 'night' THEN light_min END),
+                          sum(CASE WHEN session_type = 'night' THEN rem_min END),
+                          sum(CASE WHEN session_type = 'night' THEN awake_min END),
+                          sum(CASE WHEN session_type = 'nap' THEN nap_min END)
+                   FROM sleep_sessions AS s
+                   WHERE s.date = ? AND (s.session_type <> 'night' OR NOT EXISTS (
+                       SELECT 1 FROM sleep_sessions AS covering
+                       WHERE covering.date IN (s.date, date(s.date, '+1 day'))
+                         AND covering.session_type = 'night'
+                         AND covering.start_ms <= s.start_ms AND covering.end_ms >= s.end_ms
+                         AND covering.total_sleep_min > s.total_sleep_min
+                   ))""",
+                (date,),
+            ).fetchone()
+            con.execute(
+                """UPDATE daily_summary SET sleep_total_min = ?, sleep_deep_min = ?, sleep_light_min = ?,
+                   sleep_rem_min = ?, sleep_awake_min = ?, sleep_nap_min = ? WHERE date = ?""",
+                (*summary, date),
+            )
 
         ecg_rows = payload.get("ecg_records") or []
         if ecg_rows:
@@ -458,6 +638,65 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 "INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
                 [(str(k), str(v)) for k, v in meta.items()],
             )
+        checkpoints = payload.get("watch_sync_checkpoints") or []
+        if checkpoints:
+            con.executemany(
+                """INSERT INTO watch_sync_checkpoints (device_key, stream, checked_through_ms)
+                VALUES (?, ?, ?)
+                ON CONFLICT(device_key, stream) DO UPDATE SET
+                    checked_through_ms = excluded.checked_through_ms""",
+                checkpoints,
+            )
+        ready_workouts = payload.get("watch_workout_heart_ready") or []
+        if ready_workouts:
+            con.executemany(
+                "INSERT OR IGNORE INTO watch_workout_heart_ready (device_key, start_ms, end_ms) VALUES (?, ?, ?)",
+                ready_workouts,
+            )
+            for device_key in {r[0] for r in ready_workouts}:
+                con.execute(
+                    "DELETE FROM watch_workout_heart_ready WHERE device_key = ? AND start_ms < ?",
+                    (device_key, now_ms - 90 * 86_400_000),
+                )
+        for row in payload.get("watch_workout_backlog") or ():
+            device_key, start, end, number, count, next_page, needs_gps, retry, failures = row
+            if next_page >= count and not needs_gps:
+                con.execute(
+                    "DELETE FROM watch_workout_backlog WHERE device_key = ? AND start_ms = ? AND end_ms = ?",
+                    (device_key, start, end),
+                )
+            else:
+                con.execute(
+                    """INSERT INTO watch_workout_backlog
+                       (device_key,start_ms,end_ms,number,page_count,next_page,needs_gps,retry_at_ms,failures)
+                       VALUES (?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(device_key,start_ms,end_ms) DO UPDATE SET number=excluded.number,
+                       page_count=excluded.page_count,next_page=excluded.next_page,needs_gps=excluded.needs_gps,
+                       retry_at_ms=excluded.retry_at_ms,failures=excluded.failures""",
+                    row,
+                )
+        workout_heart = payload.get("watch_workout_heart_samples") or []
+        if workout_heart:
+            con.executemany(
+                """INSERT INTO watch_workout_heart_samples (device_key,start_ms,end_ms,sample_ms,bpm)
+                   VALUES (?,?,?,?,?) ON CONFLICT(device_key,start_ms,end_ms,sample_ms)
+                   DO UPDATE SET bpm=excluded.bpm""",
+                workout_heart,
+            )
+            for device_key, start, end in {row[:3] for row in workout_heart}:
+                stats = con.execute(
+                    """SELECT min(bpm), round(avg(bpm),1), max(bpm) FROM watch_workout_heart_samples
+                       WHERE device_key=? AND start_ms=? AND end_ms=?""",
+                    (device_key, start, end),
+                ).fetchone()
+                con.execute("UPDATE workouts SET hr_min=?, hr_avg=?, hr_max=? WHERE start_ms=? AND end_ms=?",
+                            (*stats, start, end))
+        for device_key in {r[0] for r in workout_heart} | {
+            r[0] for r in payload.get("watch_workout_backlog") or ()
+        }:
+            cutoff = now_ms - 90 * 86_400_000
+            con.execute("DELETE FROM watch_workout_backlog WHERE device_key=? AND end_ms < ?", (device_key, cutoff))
+            con.execute("DELETE FROM watch_workout_heart_samples WHERE device_key=? AND end_ms < ?", (device_key, cutoff))
 
     return counts
 

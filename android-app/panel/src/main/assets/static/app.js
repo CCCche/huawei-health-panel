@@ -1503,7 +1503,7 @@
       setText("onboarding-step3-title", "3. 后台与按需同步");
       setText(
         "onboarding-step3-desc",
-        "后台同步开启后约每 10 分钟检查一次；打开 HP、消息、提醒和设备空间会尽快触发，所有蓝牙会话串行执行。",
+        "开启后约每 10 分钟同步新增健康数据，也可以下拉立即同步。通知、提醒和设备空间按需连接。",
       );
       setText("onboarding-step4-title", "4. 本地保存与系统联动");
       setText(
@@ -3104,11 +3104,16 @@
     } else if (localSyncState.busy) {
       status.textContent = localSyncState.short_label || "正在同步设备健康数据";
     } else if (background?.enabled) {
-      status.textContent = deviceTerminology(background.status_text) ||
+      const serviceStatus = deviceTerminology(background.status_text) ||
         (background.background_running ? "后台同步运行中" : "等待后台同步服务启动");
+      const healthStatus = Number(background.last_sync_ms || 0) > 0
+        ? ` · 上次健康同步${background.last_success ? "成功" : "失败"}` : "";
+      status.textContent = `${serviceStatus}${healthStatus}`;
     } else if (background?.name) {
       const battery = background.last_battery >= 0 ? ` · 电量 ${background.last_battery}%` : "";
-      status.textContent = `${background.name}${battery} · 上次同步 ${background.last_success ? "成功" : "待重试"}`;
+      const healthStatus = Number(background.last_sync_ms || 0) > 0
+        ? `上次健康同步${background.last_success ? "成功" : "失败"}` : "尚未同步健康数据";
+      status.textContent = `${background.name}${battery} · ${healthStatus}`;
     } else {
       status.textContent = "使用现有系统配对，把健康记录保存到本应用";
     }

@@ -144,17 +144,17 @@ internal object WatchTrueSleepParser {
         val input = ByteBuffer.wrap(details).order(ByteOrder.LITTLE_ENDIAN)
         val stages = ArrayList<Stage>()
         var seconds = originSeconds
-        while (input.remaining() >= 4) {
+        while (input.remaining() >= 8) {
             val duration = input.int
             val status = input.get().toInt() and 0xff
-            if (input.remaining() < 3) break
             input.position(input.position() + 3)
             if (duration <= 0 || duration % 60 != 0 || duration > 86400) continue
             val stage = when (status) {
-                1, 5 -> "light"
+                1 -> "light"
                 2 -> "rem"
                 3 -> "deep"
                 4 -> "awake"
+                5 -> "nap"
                 else -> continue
             }
             val start = seconds * 1000L

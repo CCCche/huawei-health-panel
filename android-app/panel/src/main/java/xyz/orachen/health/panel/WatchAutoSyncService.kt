@@ -101,7 +101,21 @@ internal object WatchAutoSyncNotificationPolicy {
 
 internal object WatchBackgroundSyncPolicy {
     const val ROUTINE_INTERVAL_MS = 10L * 60_000L
-    const val FOREGROUND_REFRESH_MIN_GAP_MS = 2L * 60_000L
+    const val MAX_FAILURE_DELAY_MS = 15L * 60_000L
+    const val INTERACTIVE_RETRY_GAP_MS = 15_000L
+
+    fun failureDelayMs(consecutiveFailures: Int): Long =
+        (60_000L shl (consecutiveFailures.coerceIn(1, 5) - 1))
+            .coerceAtMost(MAX_FAILURE_DELAY_MS)
+
+    fun healthPullDue(lastSuccess: Long, now: Long): Boolean =
+        lastSuccess <= 0L || now - lastSuccess >= ROUTINE_INTERVAL_MS
+
+    fun healthResult(attempted: Boolean, completed: Boolean): String = when {
+        !attempted -> "not_requested"
+        completed -> "completed"
+        else -> "failed"
+    }
 
     fun nextDelayMs(
         lastSuccessfulHealthSyncElapsedMs: Long,
@@ -109,8 +123,7 @@ internal object WatchBackgroundSyncPolicy {
         backgroundEnabled: Boolean,
         completedHealth: Boolean,
     ): Long {
-        if (!backgroundEnabled) return ROUTINE_INTERVAL_MS
-        if (completedHealth) return ROUTINE_INTERVAL_MS
+        if (!backgroundEnabled || completedHealth) return ROUTINE_INTERVAL_MS
         if (lastSuccessfulHealthSyncElapsedMs <= 0L) return 0L
         return (
             lastSuccessfulHealthSyncElapsedMs +
@@ -122,9 +135,7 @@ internal object WatchBackgroundSyncPolicy {
     fun shouldRefreshOnForeground(
         lastSuccessfulHealthSyncElapsedMs: Long,
         nowElapsedMs: Long,
-    ): Boolean = lastSuccessfulHealthSyncElapsedMs <= 0L ||
-        nowElapsedMs - lastSuccessfulHealthSyncElapsedMs >=
-        FOREGROUND_REFRESH_MIN_GAP_MS
+    ): Boolean = healthPullDue(lastSuccessfulHealthSyncElapsedMs, nowElapsedMs)
 
     /**
      * Completing one bounded device session can schedule another session immediately.
@@ -153,6 +164,8 @@ class WatchAutoSyncService : Service() {
         const val ACTION_START = "xyz.orachen.health.panel.START_WATCH_SYNC"
         const val ACTION_STOP = "xyz.orachen.health.panel.STOP_WATCH_SYNC"
         const val ACTION_SYNC_NOW = "xyz.orachen.health.panel.SYNC_WATCH_NOW"
+        private const val ACTION_HEALTH_SCHEDULE_CHANGED =
+            "xyz.orachen.health.panel.WATCH_HEALTH_SCHEDULE_CHANGED"
         const val ACTION_DEVICE_SPACE_REFRESH =
             "xyz.orachen.health.panel.DEVICE_SPACE_REFRESH"
         const val ACTION_BATTERY_SETTINGS_CHANGED =
@@ -161,7 +174,6 @@ class WatchAutoSyncService : Service() {
             "xyz.orachen.health.panel.WIFI_SETTINGS_CHANGED"
         const val ACTION_SLEEP_SETTINGS_CHANGED =
             "xyz.orachen.health.panel.SLEEP_SETTINGS_CHANGED"
-        const val RETRY_INTERVAL_MS = 60_000L
         const val DEFERRED_RETRY_INTERVAL_MS = 15_000L
         const val SLEEP_LISTEN_ROTATE_MS = 15L * 60_000L
         const val DEVICE_SPACE_REFRESH_MIN_INTERVAL_MS = 15_000L
@@ -170,8 +182,21 @@ class WatchAutoSyncService : Service() {
         private var lastDeviceSpaceRefreshElapsedMs =
             Long.MIN_VALUE / 2L
 
+        private data class HealthSyncStamp(val address: String, val elapsedMs: Long)
+
         @Volatile
-        private var lastSuccessfulHealthSyncElapsedMs = 0L
+        private var lastHealthSync: HealthSyncStamp? = null
+
+        internal fun recordHealthSyncSuccess(address: String) {
+            lastHealthSync = HealthSyncStamp(address, SystemClock.elapsedRealtime())
+        }
+
+        private fun lastHealthSyncElapsedMs(context: Context): Long {
+            val stamp = lastHealthSync ?: return 0L
+            return stamp.elapsedMs.takeIf {
+                stamp.address.equals(WatchDevicePreferences.device(context)?.address, ignoreCase = true)
+            } ?: 0L
+        }
 
         @Volatile
         var running: Boolean = false
@@ -252,17 +277,29 @@ class WatchAutoSyncService : Service() {
 
         fun refreshHealthOnForeground(context: Context) {
             val app = context.applicationContext
-            if (!WatchFeaturePreferences.read(app).optBoolean("background_sync", false)) return
+            val preferences = WatchFeaturePreferences.read(app)
+            if (!preferences.optBoolean("background_sync", false)) return
             if (!running) {
                 start(app)
                 return
             }
             if (WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
-                    lastSuccessfulHealthSyncElapsedMs,
+                    lastHealthSyncElapsedMs(app),
                     SystemClock.elapsedRealtime(),
                 )
             ) {
                 syncNow(app)
+            }
+        }
+
+        fun healthScheduleChanged(context: Context) {
+            val app = context.applicationContext
+            if (!running) return
+            runCatching {
+                app.startService(
+                    Intent(app, WatchAutoSyncService::class.java)
+                        .setAction(ACTION_HEALTH_SCHEDULE_CHANGED),
+                )
             }
         }
 
@@ -380,9 +417,6 @@ class WatchAutoSyncService : Service() {
     private var deviceSpaceRefreshOnly = false
 
     @Volatile
-    private var lastFullSyncElapsedMs = 0L
-
-    @Volatile
     private var lastRunCompletedHealth = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -403,6 +437,7 @@ class WatchAutoSyncService : Service() {
             ACTION_START -> "start"
             ACTION_STOP -> "stop"
             ACTION_SYNC_NOW -> "sync_now"
+            ACTION_HEALTH_SCHEDULE_CHANGED -> "health_schedule_changed"
             ACTION_DEVICE_SPACE_REFRESH -> "device_space_refresh"
             ACTION_BATTERY_SETTINGS_CHANGED -> "battery_settings_changed"
             ACTION_WIFI_SETTINGS_CHANGED -> "wifi_settings_changed"
@@ -446,6 +481,7 @@ class WatchAutoSyncService : Service() {
                 wake.release()
             }
             ACTION_SYNC_NOW -> wake.release()
+            ACTION_HEALTH_SCHEDULE_CHANGED -> wake.release()
             ACTION_DEVICE_SPACE_REFRESH -> {
                 deviceSpaceRefreshOnly = true
                 wake.release()
@@ -455,8 +491,13 @@ class WatchAutoSyncService : Service() {
     }
 
     private fun runLoop() {
+        var consecutiveFailures = 0
+        var routineRetryAt = 0L
+        var interactiveOnly = false
         while (!stopped) {
-            val succeeded = runCatching { syncOnce() }.getOrElse { error ->
+            val previousAttemptInteractiveOnly = interactiveOnly
+            interactiveOnly = false
+            val succeeded = runCatching { syncOnce(allowHealth = !previousAttemptInteractiveOnly) }.getOrElse { error ->
                 if (!stopped) {
                     val detail = error.message
                         ?.replace(Regex("\\s+"), " ")
@@ -465,11 +506,7 @@ class WatchAutoSyncService : Service() {
                         ?.takeIf { it.isNotEmpty() }
                         ?: error.javaClass.simpleName
                     val message = "后台同步异常：$detail"
-                    WatchDevicePreferences.recordSync(
-                        applicationContext,
-                        message,
-                        success = false,
-                    )
+                    WatchDevicePreferences.recordConnection(applicationContext, success = false)
                     updateStatus(message)
                 }
                 false
@@ -480,22 +517,49 @@ class WatchAutoSyncService : Service() {
                 wake.drainPermits()
                 continue
             }
-            val background = WatchFeaturePreferences.read(applicationContext)
-                .optBoolean("background_sync", false)
+            if (!succeeded) {
+                val failedAt = SystemClock.elapsedRealtime()
+                if (!previousAttemptInteractiveOnly || routineRetryAt <= failedAt) {
+                    consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(5)
+                    routineRetryAt = failedAt + WatchBackgroundSyncPolicy.failureDelayMs(consecutiveFailures)
+                }
+                try {
+                    // A new alarm or notification can try the socket before the background
+                    // health retry, but it must not start another health transfer.
+                    var interactiveWake = false
+                    while (!stopped) {
+                        val now = SystemClock.elapsedRealtime()
+                        val hasUrgentWork = interactiveWake && (WatchReminderQueue.hasWork() ||
+                            WatchNotificationQueue.bridge.hasWork())
+                        if (now >= routineRetryAt) break
+                        val retryAt = failedAt + WatchBackgroundSyncPolicy.INTERACTIVE_RETRY_GAP_MS
+                        if (hasUrgentWork && now >= retryAt) {
+                            interactiveOnly = true
+                            break
+                        }
+                        val next = if (hasUrgentWork) minOf(routineRetryAt, retryAt) else routineRetryAt
+                        if (wake.tryAcquire(next - now, TimeUnit.MILLISECONDS)) interactiveWake = true
+                        wake.drainPermits()
+                    }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+                continue
+            }
+            consecutiveFailures = 0
+            val preferences = WatchFeaturePreferences.read(applicationContext)
+            val background = preferences.optBoolean("background_sync", false)
             val periodicBatterySampling =
                 WatchBatteryAlertPreferences.read(applicationContext).watchesNeedSampling
             if (background || periodicBatterySampling) {
                 val now = SystemClock.elapsedRealtime()
-                val waitMs = if (succeeded) {
-                    WatchBackgroundSyncPolicy.nextDelayMs(
-                        lastSuccessfulHealthSyncElapsedMs = lastFullSyncElapsedMs,
-                        nowElapsedMs = now,
-                        backgroundEnabled = background,
-                        completedHealth = lastRunCompletedHealth,
-                    )
-                } else {
-                    RETRY_INTERVAL_MS
-                }
+                val waitMs = WatchBackgroundSyncPolicy.nextDelayMs(
+                    lastSuccessfulHealthSyncElapsedMs = lastHealthSyncElapsedMs(applicationContext),
+                    nowElapsedMs = now,
+                    backgroundEnabled = background,
+                    completedHealth = lastRunCompletedHealth,
+                )
                 try {
                     wake.tryAcquire(waitMs, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
@@ -519,12 +583,7 @@ class WatchAutoSyncService : Service() {
                 }
             } else if (WatchSleepLinkPreferences.read(applicationContext).anyEnabled) {
                 try {
-                    val waitMs = if (succeeded) {
-                        WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS
-                    } else {
-                        RETRY_INTERVAL_MS
-                    }
-                    wake.tryAcquire(waitMs, TimeUnit.MILLISECONDS)
+                    wake.tryAcquire(WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
@@ -562,7 +621,7 @@ class WatchAutoSyncService : Service() {
         }
     }
 
-    private fun syncOnce(): Boolean {
+    private fun syncOnce(allowHealth: Boolean): Boolean {
         val app = applicationContext
         val batteryOnlyRefresh = deviceSpaceRefreshOnly
         deviceSpaceRefreshOnly = false
@@ -570,6 +629,10 @@ class WatchAutoSyncService : Service() {
         lastRunCompletedHealth = false
         val preferences = WatchFeaturePreferences.read(app)
         val background = preferences.optBoolean("background_sync", false)
+        val pullHealth = allowHealth && background && !batteryOnlyRefresh && WatchBackgroundSyncPolicy.healthPullDue(
+            lastHealthSyncElapsedMs(app),
+            SystemClock.elapsedRealtime(),
+        )
         val notifications = preferences.optBoolean("notification_bridge", false)
         val reminderBridge = preferences.optBoolean("alarm_bridge", false) ||
             preferences.optBoolean("timer_bridge", false) ||
@@ -595,12 +658,29 @@ class WatchAutoSyncService : Service() {
             stopSelf()
             return false
         }
+        val hasNotificationWork = notifications && WatchNotificationQueue.bridge.hasWork()
+        val hasReminderWork = reminderBridge && WatchReminderQueue.hasWork()
+        val pullHealthThisSession = pullHealth && !hasReminderWork
+        val hasBatteryWork = batteryAlerts && WatchBatteryAlertEngine.hasPendingWatchAlerts()
+        val interactionRequested = hasNotificationWork || hasReminderWork || hasBatteryWork ||
+            ((liveEnabled || gameFlashback) && hasLiveWork) || (wifiEnabled && hasWifiWork)
+        fun failAttempt(message: String, error: Exception?) {
+            failSync(message, error, healthAttempted = pullHealthThisSession, interactionRequested = interactionRequested)
+        }
+        if (!pullHealth && !hasNotificationWork && !hasReminderWork &&
+            !((liveEnabled || gameFlashback) && hasLiveWork) &&
+            !(wifiEnabled && hasWifiWork) && !sleepEnabled &&
+            !batteryOnlyRefresh && !hasBatteryWork && !(periodicBatterySampling && !background)
+        ) {
+            return true
+        }
         WatchDiagnosticLog.info(
             app,
             "sync",
             "sync_started",
             mapOf(
                 "background" to background,
+                "health_pull" to pullHealthThisSession,
                 "notifications" to notifications,
                 "reminders" to reminderBridge,
                 "live_window" to liveEnabled,
@@ -610,18 +690,6 @@ class WatchAutoSyncService : Service() {
                 "battery_alerts" to batteryAlerts,
             ),
         )
-        val hasNotificationWork = notifications && WatchNotificationQueue.bridge.hasWork()
-        val hasReminderWork = reminderBridge && WatchReminderQueue.hasWork()
-        val hasBatteryWork = batteryAlerts && WatchBatteryAlertEngine.hasPendingWatchAlerts()
-        if (!background && !hasNotificationWork && !hasReminderWork && !hasLiveWork &&
-            !gameFlashback &&
-            !wifiEnabled && !hasWifiWork &&
-            !sleepEnabled &&
-            !deviceSpace && !hasBatteryWork && !periodicBatterySampling
-        ) {
-            updateStatus("等待通知、提醒、电量或实况窗")
-            return true
-        }
         val saved = WatchDevicePreferences.device(app)
         if (saved == null) {
             updateStatus("等待完成一次手动设备同步")
@@ -630,28 +698,54 @@ class WatchAutoSyncService : Service() {
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            failSync("缺少附近设备权限", null)
+            failAttempt("缺少附近设备权限", null)
             return false
         }
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) {
-            failSync("蓝牙未开启，等待重连", null)
+            failAttempt("蓝牙未开启，等待重连", null)
             return false
         }
         val device = try {
             adapter.getRemoteDevice(saved.address)
         } catch (error: IllegalArgumentException) {
-            failSync("已保存的设备地址无效", error)
+            failAttempt("已保存的设备地址无效", error)
             return false
         }
         if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            failSync("系统已没有 ${saved.name} 的配对记录", null)
+            failAttempt("系统已没有 ${saved.name} 的配对记录", null)
             return false
         }
         var handledInteractiveWork = false
+        var reminderDispatch = WatchReminderDispatch()
+        var reminderFailed = false
+        fun handleReminders(session: xyz.orachen.health.panel.watch.WatchSession): List<String> {
+            handledInteractiveWork = true
+            val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: saved.name
+            val messages = ArrayList<String>()
+            fun record(result: WatchReminderDispatch) {
+                if (result.status != WatchReminderDispatchStatus.NO_WORK) reminderDispatch = result
+                if (result.message.isNotBlank()) messages += result.message
+            }
+            try {
+                record(WatchReminderQueue.deliver(session, name))
+                WatchReminderQueue.openActionWait(
+                    session,
+                    name,
+                    ::record,
+                    onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                )?.let(messages::add)
+            } catch (error: WatchProtocolException) {
+                reminderFailed = true
+                WatchDiagnosticLog.warn(app, "reminder", "reminder_failed", mapOf("code" to "protocol"))
+                messages += "设备未完成闹钟交互"
+            }
+            return messages
+        }
         fun hasPendingInteractiveWork(): Boolean =
             (notifications && WatchNotificationQueue.bridge.hasWork()) ||
-                (reminderBridge && WatchReminderQueue.hasWork()) ||
+                // An alert that remains open after a short wait is active, not failed work.
+                (reminderBridge && WatchReminderQueue.hasSendWork()) ||
                 (batteryAlerts && WatchBatteryAlertEngine.hasPendingWatchAlerts()) ||
                 ((liveEnabled || gameFlashback) && WatchLiveWindowQueue.hasWork()) ||
                 (wifiEnabled && WatchWifiSyncQueue.hasWork())
@@ -675,7 +769,7 @@ class WatchAutoSyncService : Service() {
                     hasBatteryWork -> "已连接，正在发送电量提醒"
                     hasWifiWork -> "已连接，正在发送保存的 Wi-Fi 网络"
                     hasLiveWork -> "已连接，正在发送实况窗"
-                    background -> "已连接，正在同步健康数据"
+                    pullHealthThisSession -> "已连接，正在同步健康数据"
                     else -> "已连接，正在发送通知"
                 },
             )
@@ -689,13 +783,19 @@ class WatchAutoSyncService : Service() {
                     updateStatus(stage)
                     opened.let { armWatchdog(it, 60_000L) }
                 },
-                pullHealth = background && !batteryOnlyRefresh,
+                pullHealth = pullHealthThisSession,
+                onHealthBoundary = { session ->
+                    if (reminderBridge && WatchReminderQueue.hasSendWork()) handleReminders(session)
+                },
                 interact = if (notifications || reminderBridge || batteryAlerts ||
                     liveEnabled || gameFlashback || wifiEnabled
                 ) {
                     { session: xyz.orachen.health.panel.watch.WatchSession ->
                         val messages = ArrayList<String>()
                         var notificationChannelReady = false
+                        if (reminderBridge && WatchReminderQueue.hasWork()) {
+                            messages += handleReminders(session)
+                        }
                         if (notifications && WatchNotificationQueue.bridge.hasWork()) {
                             handledInteractiveWork = true
                             notificationChannelReady = session.deliverWatchNotifications()
@@ -712,15 +812,6 @@ class WatchAutoSyncService : Service() {
                                 val count = WatchBatteryAlertEngine.deliverPendingToWatch(session)
                                 if (count > 0) messages += "已发送 $count 条电量提醒到设备。"
                             }
-                        }
-                        if (reminderBridge && WatchReminderQueue.hasWork()) {
-                            handledInteractiveWork = true
-                            WatchReminderQueue.deliver(session)
-                                .takeIf { it.isNotBlank() }
-                                ?.let(messages::add)
-                            WatchReminderQueue.openActionWait(session)
-                                ?.takeIf { it.isNotBlank() }
-                                ?.let(messages::add)
                         }
                         if (wifiEnabled && WatchWifiSyncQueue.hasWork()) {
                             handledInteractiveWork = true
@@ -778,50 +869,42 @@ class WatchAutoSyncService : Service() {
             }
             val pendingInteractiveWork = hasPendingInteractiveWork()
             if (outcome.healthFollowUp) pulseResumeOnly = true
-            else if (resumePulseOnly) pulseResumeOnly = false
-            if (pendingInteractiveWork || outcome.healthFollowUp) immediateRetry = true
+            else if (resumePulseOnly && pullHealthThisSession && outcome.healthCompleted) {
+                pulseResumeOnly = false
+            }
+            if (outcome.healthFollowUp) immediateRetry = true
             val workSucceeded =
                 !pendingInteractiveWork &&
                 (!handledInteractiveWork || outcome.notificationCompleted) &&
-                (!background || outcome.healthCompleted) &&
+                (!pullHealthThisSession || outcome.healthCompleted) &&
                 (!hasNotificationWork || outcome.notificationCompleted) &&
                 (!hasReminderWork || outcome.notificationCompleted) &&
                 (!hasBatteryWork || outcome.notificationCompleted) &&
                 (!hasLiveWork || outcome.notificationCompleted) &&
                 (!hasWifiWork || outcome.notificationCompleted)
-            val continuingImmediately =
-                pendingInteractiveWork || outcome.healthFollowUp
-            val storedMessage = if (workSucceeded) outcome.message else outcome.failureMessage
-            if (WatchBackgroundSyncPolicy.shouldPersistResult(
-                    success = workSucceeded,
-                    serviceStopped = stopped,
-                    continuingImmediately = continuingImmediately,
-                )
-            ) {
-                WatchDevicePreferences.recordSync(
-                    app,
-                    storedMessage,
-                    success = workSucceeded,
-                    battery = outcome.batteryPercent,
-                )
-                WatchDeviceSpacePublisher.publishConnected(
-                    app,
-                    saved,
-                    outcome.batteryPercent,
-                    outcome.batteryCharging,
+            val continuingImmediately = pendingInteractiveWork && outcome.notificationCompleted
+            val healthResult = WatchBackgroundSyncPolicy.healthResult(pullHealthThisSession, outcome.healthCompleted)
+            if (healthResult != "not_requested") {
+                WatchDevicePreferences.recordHealthSync(
+                    app, if (outcome.healthCompleted) outcome.message else outcome.healthFailure,
+                    success = outcome.healthCompleted,
                 )
             }
+            val interactionResult = when {
+                !interactionRequested && !handledInteractiveWork -> "not_requested"
+                reminderFailed -> "failed"
+                reminderDispatch.status == WatchReminderDispatchStatus.SKIPPED_UNSUPPORTED -> "skipped"
+                !outcome.notificationCompleted -> "failed"
+                pendingInteractiveWork -> "pending"
+                else -> "processed"
+            }
+            if (interactionResult != "not_requested") WatchDevicePreferences.recordInteraction(app, interactionResult)
+            WatchDevicePreferences.recordConnection(app, success = true, battery = outcome.batteryPercent)
+            WatchDeviceSpacePublisher.publishConnected(app, saved, outcome.batteryPercent, outcome.batteryCharging)
             HuaweiHealthDeviceImageResolver.refreshAsync(app, saved)
-            val completedHealth = background &&
-                !batteryOnlyRefresh &&
-                outcome.healthCompleted &&
-                workSucceeded
+            val completedHealth = pullHealthThisSession && outcome.healthCompleted
             lastRunCompletedHealth = completedHealth
-            if (completedHealth) {
-                val now = SystemClock.elapsedRealtime()
-                lastFullSyncElapsedMs = now
-                lastSuccessfulHealthSyncElapsedMs = now
-            }
+            if (completedHealth) recordHealthSyncSuccess(saved.address)
             val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date())
             WatchDiagnosticLog.info(
@@ -831,8 +914,14 @@ class WatchAutoSyncService : Service() {
                 mapOf(
                     "success" to workSucceeded,
                     "background" to background,
+                    "health_pull" to pullHealthThisSession,
+                    "health_result" to healthResult,
+                    "interaction_result" to interactionResult,
+                    "connection_result" to "connected",
+                    "history_pending" to outcome.healthFollowUp,
                     "notifications" to hasNotificationWork,
                     "reminders" to hasReminderWork,
+                    "reminder_result" to reminderDispatch.status.code,
                     "live_window" to hasLiveWork,
                     "interactive" to handledInteractiveWork,
                     "wifi_sync" to hasWifiWork,
@@ -840,14 +929,19 @@ class WatchAutoSyncService : Service() {
                 ),
             )
             val label = when {
-                hasReminderWork -> "提醒交互已完成 · $time"
+                reminderDispatch.status == WatchReminderDispatchStatus.SKIPPED_UNSUPPORTED ->
+                    reminderDispatch.message
+                reminderDispatch.status == WatchReminderDispatchStatus.WRITTEN ->
+                    "已通过蓝牙发送设备提醒 · $time"
+                reminderDispatch.status == WatchReminderDispatchStatus.CLOSED ->
+                    "已通过蓝牙撤回设备提醒 · $time"
                 hasBatteryWork -> "电量提醒已同步到 ${saved.name} · $time"
                 hasWifiWork -> "Wi-Fi 同步已处理并发送到 ${saved.name} · $time"
                 hasLiveWork -> "实况窗已同步到 ${saved.name} · $time"
                 handledInteractiveWork -> "穿戴设备交互已同步 · $time"
                 batteryOnlyRefresh -> "设备空间电量已刷新 ${saved.name} · $time"
                 !background && deviceSpace -> "设备空间已更新 ${saved.name} · $time"
-                background -> "已同步 ${saved.name} · $time · 电量 ${outcome.batteryPercent}%"
+                pullHealthThisSession -> "已同步 ${saved.name} · $time · 电量 ${outcome.batteryPercent}%"
                 periodicBatterySampling -> "设备电量已检查 · ${outcome.batteryPercent}% · $time"
                 else -> "通知已镜像到 ${saved.name} · $time"
             }
@@ -855,20 +949,20 @@ class WatchAutoSyncService : Service() {
                 if (workSucceeded) {
                     label
                 } else if (continuingImmediately) {
-                    "正在继续同步剩余数据…"
+                    "有剩余交互，稍后继续"
                 } else {
                     outcome.failureMessage
                 },
             )
             workSucceeded
         } catch (error: WatchProtocolException) {
-            failSync("后台认证失败：${error.message ?: "设备未确认"}", error)
+            failAttempt("后台认证失败：${error.message ?: "设备未确认"}", error)
             false
         } catch (error: SecurityException) {
-            failSync("附近设备权限不可用", error)
+            failAttempt("附近设备权限不可用", error)
             false
         } catch (error: GeneralSecurityException) {
-            failSync("本应用保存的设备绑定无法解密", error)
+            failAttempt("本应用保存的设备绑定无法解密", error)
             false
         } catch (error: IOException) {
             if (stopped) {
@@ -877,7 +971,7 @@ class WatchAutoSyncService : Service() {
                 updateStatus("正在切换设备会话")
                 false
             } else {
-                failSync("经典蓝牙通道暂不可用，稍后重试", error)
+                failAttempt("经典蓝牙通道暂不可用，稍后重试", error)
                 false
             }
         } finally {
@@ -892,22 +986,24 @@ class WatchAutoSyncService : Service() {
         }
     }
 
-    private fun failSync(message: String, error: Exception?) {
+    private fun failSync(message: String, error: Exception?, healthAttempted: Boolean, interactionRequested: Boolean) {
         if (error != null) {
             android.util.Log.w("WatchAutoSync", message, error)
         }
-        WatchDevicePreferences.recordSync(
-            applicationContext,
-            message,
-            success = false,
-        )
+        WatchDevicePreferences.recordConnection(applicationContext, success = false)
+        if (healthAttempted) WatchDevicePreferences.recordHealthSync(applicationContext, message, success = false)
+        if (interactionRequested) WatchDevicePreferences.recordInteraction(applicationContext, "connection_failed")
         WatchDeviceSpacePublisher.publishDisconnected(applicationContext)
         WatchDiagnosticLog.error(
             applicationContext,
             "sync",
             "sync_failed",
             error,
-            mapOf("success" to false),
+            mapOf(
+                "success" to false, "connection_result" to "failed",
+                "health_result" to WatchBackgroundSyncPolicy.healthResult(healthAttempted, false),
+                "interaction_result" to if (interactionRequested) "connection_failed" else "not_requested",
+            ),
         )
         updateStatus(message)
     }
@@ -1026,10 +1122,11 @@ class WatchAutoSyncService : Service() {
         )
         val device = WatchDevicePreferences.device(this)
         val lastSyncMs = WatchDevicePreferences.lastSyncMs(this)
+        val lastSuccessfulMs = WatchDevicePreferences.lastSuccessfulHealthSyncMs(this)
         val syncFailed = lastSyncMs > 0L && !WatchDevicePreferences.lastSyncSucceeded(this)
-        val lastSyncLabel = if (lastSyncMs > 0L) {
+        val lastSyncLabel = if (lastSuccessfulMs > 0L) {
             java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date(lastSyncMs))
+                .format(java.util.Date(lastSuccessfulMs))
         } else {
             null
         }

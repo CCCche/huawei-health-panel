@@ -21,17 +21,62 @@ class WatchPulseArrhythmiaImportTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def payload(self, capability, records=None, progress=None, device_name=None):
+    def payload(self, capability, records=None, progress=None, device_name=None, device_key=None):
         return json.dumps(
             {
                 "source": "watch_independent_v1",
                 "captured_at_ms": self.now_ms,
                 "watch_device_name": device_name,
+                "watch_checkpoint_key": device_key,
                 "pulse_arrhythmia_capability": capability,
                 "pulse_arrhythmia_records": records or [],
                 "pulse_arrhythmia_progress": progress,
             }
         )
+
+    def test_completed_empty_scan_only_rechecks_recent_data_on_the_same_device(self):
+        device_a, device_b = "a" * 64, "b" * 64
+        first = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms, device_a))
+        self.assertEqual("history", first["mode"])
+        progress = {
+            "mode": "history", "floor_ms": first["floor_ms"], "resume_end_ms": first["floor_ms"],
+            "window_start_ms": first["start_ms"], "window_end_ms": self.now_ms, "history_complete": True,
+        }
+        import_watch_health(self.database, self.payload(
+            {"state": "supported", "reason_code": "no_records"}, progress=progress, device_key=device_a,
+        ))
+        a = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms + 600_000, device_a))
+        b = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms + 600_000, device_b))
+        self.assertEqual("incremental", a["mode"])
+        self.assertEqual(self.now_ms - 15 * 60_000, a["start_ms"])
+        self.assertEqual("history", b["mode"])
+        self.assertEqual(30 * 86_400_000, b["end_ms"] - b["start_ms"])
+        import_watch_health(self.database, self.payload({"state": "unsupported"}, device_key=device_b))
+        self.assertEqual("deferred", json.loads(watch_pulse_arrhythmia_sync_hint(
+            self.database, self.now_ms + 600_000, device_b,
+        ))["mode"])
+        self.assertEqual(a, json.loads(watch_pulse_arrhythmia_sync_hint(
+            self.database, self.now_ms + 600_000, device_a,
+        )))
+
+    def test_paused_recent_range_resumes_its_own_bounds_without_advancing_coverage(self):
+        key = "a" * 64
+        floor = self.now_ms - 29 * 86_400_000
+        start = self.now_ms - 30 * 60_000
+        middle = self.now_ms - 10 * 60_000
+        supported = {"state": "supported", "reason_code": "partial"}
+        part = {
+            "mode": "incremental", "floor_ms": floor, "resume_end_ms": middle,
+            "window_start_ms": start, "window_end_ms": self.now_ms, "history_complete": False,
+        }
+        import_watch_health(self.database, self.payload(supported, progress=part, device_key=key))
+        resume = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms + 60_000, key))
+        self.assertEqual((start, middle, self.now_ms), (resume["start_ms"], resume["end_ms"], resume["window_end_ms"]))
+        import_watch_health(self.database, self.payload(
+            supported, progress={**part, "resume_end_ms": middle, "history_complete": True}, device_key=key,
+        ))
+        next_hint = json.loads(watch_pulse_arrhythmia_sync_hint(self.database, self.now_ms + 120_000, key))
+        self.assertEqual(self.now_ms - 15 * 60_000, next_hint["start_ms"])
 
     def test_supported_record_is_stored_as_local_algorithm_data(self):
         intervals = [800, 760, 820, 780, 800, 740, 800, 780, 760, 800]

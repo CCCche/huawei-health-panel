@@ -12,9 +12,14 @@ internal object WatchDevicePreferences {
     private const val PREFERENCES = "watch_device_prefs"
     private const val KEY_ADDRESS = "address"
     private const val KEY_NAME = "name"
-    private const val KEY_LAST_SYNC = "last_sync_ms"
-    private const val KEY_LAST_MESSAGE = "last_message"
-    private const val KEY_LAST_SUCCESS = "last_success"
+    private const val KEY_HEALTH_AT = "health_attempt_ms"
+    private const val KEY_HEALTH_MESSAGE = "health_message"
+    private const val KEY_HEALTH_SUCCESS = "health_success"
+    private const val KEY_HEALTH_SUCCESS_AT = "health_success_ms"
+    private const val KEY_CONNECTION_AT = "connection_attempt_ms"
+    private const val KEY_CONNECTION_SUCCESS = "connection_success"
+    private const val KEY_INTERACTION_AT = "interaction_attempt_ms"
+    private const val KEY_INTERACTION_RESULT = "interaction_result"
     private const val KEY_LAST_BATTERY = "last_battery"
     private const val KEY_COMPATIBILITY = "compatibility_profile"
 
@@ -31,25 +36,46 @@ internal object WatchDevicePreferences {
 
     fun remember(context: Context, address: String, name: String?) {
         if (!BluetoothAddress.isValid(address)) return
-        preferences(context).edit()
+        val preferences = preferences(context)
+        val editor = preferences.edit()
             .putString(KEY_ADDRESS, address.uppercase())
             .putString(KEY_NAME, name?.takeIf { it.isNotBlank() } ?: "华为穿戴设备")
-            .commit()
+        if (!address.equals(preferences.getString(KEY_ADDRESS, null), ignoreCase = true)) {
+            for (key in listOf(KEY_HEALTH_AT, KEY_HEALTH_MESSAGE, KEY_HEALTH_SUCCESS, KEY_HEALTH_SUCCESS_AT,
+                KEY_CONNECTION_AT, KEY_CONNECTION_SUCCESS, KEY_INTERACTION_AT, KEY_INTERACTION_RESULT, KEY_LAST_BATTERY)) {
+                editor.remove(key)
+            }
+        }
+        editor.commit()
     }
 
-    fun recordSync(
+    fun recordHealthSync(
         context: Context,
         message: String,
         success: Boolean,
-        battery: Int? = null,
         timestamp: Long = System.currentTimeMillis(),
     ) {
         val editor = preferences(context).edit()
-            .putLong(KEY_LAST_SYNC, timestamp)
-            .putString(KEY_LAST_MESSAGE, message.take(600))
-            .putBoolean(KEY_LAST_SUCCESS, success)
-        if (battery != null) editor.putInt(KEY_LAST_BATTERY, battery)
+            .putLong(KEY_HEALTH_AT, timestamp)
+            .putString(KEY_HEALTH_MESSAGE, message.take(600))
+            .putBoolean(KEY_HEALTH_SUCCESS, success)
+        if (success) editor.putLong(KEY_HEALTH_SUCCESS_AT, timestamp)
         editor.commit()
+    }
+
+    fun recordConnection(context: Context, success: Boolean, battery: Int? = null) {
+        val editor = preferences(context).edit()
+            .putLong(KEY_CONNECTION_AT, System.currentTimeMillis())
+            .putBoolean(KEY_CONNECTION_SUCCESS, success)
+        if (battery != null) editor.putInt(KEY_LAST_BATTERY, battery)
+        editor.apply()
+    }
+
+    fun recordInteraction(context: Context, status: String) {
+        preferences(context).edit()
+            .putLong(KEY_INTERACTION_AT, System.currentTimeMillis())
+            .putString(KEY_INTERACTION_RESULT, status)
+            .apply()
     }
 
     fun status(context: Context, backgroundRunning: Boolean): JSONObject {
@@ -59,12 +85,17 @@ internal object WatchDevicePreferences {
             .put("address", device?.address ?: JSONObject.NULL)
             .put("name", device?.name ?: JSONObject.NULL)
             .put("watch_linked", device != null)
-            .put("last_sync_ms", preferences.getLong(KEY_LAST_SYNC, 0L))
+            .put("last_sync_ms", preferences.getLong(KEY_HEALTH_AT, 0L))
+            .put("last_health_success_ms", preferences.getLong(KEY_HEALTH_SUCCESS_AT, 0L))
             .put(
                 "last_message",
-                preferences.getString(KEY_LAST_MESSAGE, null) ?: JSONObject.NULL,
+                preferences.getString(KEY_HEALTH_MESSAGE, null) ?: JSONObject.NULL,
             )
-            .put("last_success", preferences.getBoolean(KEY_LAST_SUCCESS, false))
+            .put("last_success", preferences.getBoolean(KEY_HEALTH_SUCCESS, false))
+            .put("last_connection_ms", preferences.getLong(KEY_CONNECTION_AT, 0L))
+            .put("last_connection_success", preferences.getBoolean(KEY_CONNECTION_SUCCESS, false))
+            .put("last_interaction_ms", preferences.getLong(KEY_INTERACTION_AT, 0L))
+            .put("last_interaction_result", preferences.getString(KEY_INTERACTION_RESULT, null) ?: JSONObject.NULL)
             .put(
                 "last_battery",
                 preferences.contains(KEY_LAST_BATTERY)
@@ -95,13 +126,16 @@ internal object WatchDevicePreferences {
     }
 
     fun lastSyncMs(context: Context): Long =
-        preferences(context).getLong(KEY_LAST_SYNC, 0L)
+        preferences(context).getLong(KEY_HEALTH_AT, 0L)
+
+    fun lastSuccessfulHealthSyncMs(context: Context): Long =
+        preferences(context).getLong(KEY_HEALTH_SUCCESS_AT, 0L)
 
     fun lastSyncSucceeded(context: Context): Boolean =
-        preferences(context).getBoolean(KEY_LAST_SUCCESS, false)
+        preferences(context).getBoolean(KEY_HEALTH_SUCCESS, false)
 
     fun lastSyncMessage(context: Context): String? =
-        preferences(context).getString(KEY_LAST_MESSAGE, null)
+        preferences(context).getString(KEY_HEALTH_MESSAGE, null)
 
     private fun preferences(context: Context) = context.applicationContext.getSharedPreferences(
         PREFERENCES,

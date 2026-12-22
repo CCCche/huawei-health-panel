@@ -60,6 +60,19 @@ class WatchTrueSleepParserTest {
         assertEquals("真睡眠字典编号不匹配", error.message)
     }
 
+    @Test
+    fun keepsExplicitNapSeparateFromAdjacentLightSleep() {
+        val start = 1_800_000_000
+        val details = ByteArrayOutputStream().apply {
+            stage(this, 1200, 5)
+            stage(this, 1800, 1)
+        }.toByteArray()
+        val file = buildFile(start, start + 3000, ByteArray(0), details)
+        val stages = WatchTrueSleepParser.parse(file, supportsBedTime = true).single().stages
+        assertEquals(listOf("nap", "light"), stages.map { it.stage })
+        assertEquals((start + 1200) * 1000L, stages[1].startMs)
+    }
+
     private fun buildFile(
         startSeconds: Int,
         endSeconds: Int,

@@ -39,6 +39,8 @@ internal data class WatchFitnessData(
     val pulseArrhythmiaRecords: List<WatchPulseArrhythmiaRecord> = emptyList(),
     val pulseArrhythmiaCapability: WatchPulseArrhythmiaCapability? = null,
     val pulseArrhythmiaProgress: WatchPulseArrhythmiaProgress? = null,
+    val historyCheckpoints: Map<WatchHealthStream, Long> = emptyMap(),
+    val workoutBacklog: List<WatchWorkoutBacklog> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = samples.isEmpty() &&
@@ -51,12 +53,18 @@ internal data class WatchFitnessData(
             ecgRecords.isEmpty() &&
             pulseArrhythmiaRecords.isEmpty() &&
             pulseArrhythmiaCapability == null &&
-            pulseArrhythmiaProgress == null
+            pulseArrhythmiaProgress == null &&
+            workoutBacklog.isEmpty()
 
     fun toPayloadJson(capturedAtMs: Long = System.currentTimeMillis()): String {
         val root = JSONObject()
             .put("source", "watch_independent_v1")
             .put("captured_at_ms", capturedAtMs)
+        if (workoutBacklog.isNotEmpty()) {
+            root.put("watch_workout_backlog", JSONArray().also { out ->
+                workoutBacklog.forEach { out.put(it.toJson()) }
+            })
+        }
         root.put(
             "activity_samples",
             JSONArray().also { array ->
@@ -162,6 +170,7 @@ internal data class WatchFitnessData(
                         .put("distance_m", workout.distanceM)
                         .put("calories_kcal", workout.caloriesKcal)
                         .put("steps", workout.steps)
+                    if (workout.heartRatesComplete) item.put("heart_rate_complete", true)
                     if (workout.heartRates.isNotEmpty()) {
                         item.put(
                             "heart_rate_samples",

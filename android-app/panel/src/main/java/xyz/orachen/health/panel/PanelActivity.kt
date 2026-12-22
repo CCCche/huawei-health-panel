@@ -1036,6 +1036,9 @@ class PanelActivity : AppCompatActivity() {
                 if (!enabled) WatchWifiSyncQueue.clear()
                 WatchAutoSyncService.wifiSettingsChanged(applicationContext)
             }
+            if (saved && key == "background_sync") {
+                WatchAutoSyncService.healthScheduleChanged(applicationContext)
+            }
             if (saved && key in watchKeys) {
                 val preferences = WatchFeaturePreferences.read(applicationContext)
                 val anyEnabled = watchKeys.any { preferences.optBoolean(it, false) }
