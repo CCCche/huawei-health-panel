@@ -74,6 +74,37 @@ class WatchDictionaryTest {
         assertEquals(WatchDictionaryWire.AVAILABLE, reply.code)
     }
 
+    @Test
+    fun parsesCompactDictionaryAltitudePage() {
+        val startMs = 1_798_090_000_000L
+        val keys = ByteBuffer.allocate(4).putInt(WatchDictionaryMetric.ALTITUDE.valueType).array()
+        val values = ByteBuffer.allocate(16).putDouble(18.5).putDouble(21.2).array()
+        val body = WatchFields()
+            .put(3, ByteBuffer.allocate(8).putLong(startMs).array())
+            .integer(5, 60)
+            .put(6, keys)
+            .put(7, values)
+            .encode()
+        val response = WatchFields()
+            .integer(1, WatchDictionaryMetric.ALTITUDE.dictionary)
+            .put(0x82, body)
+        val page = WatchCompactDictionaryParser.read(
+            response,
+            WatchDictionaryMetric.ALTITUDE,
+            startMs - 60_000L,
+            startMs + 300_000L,
+        )
+        assertNotNull(page)
+        assertEquals(2, page!!.entries)
+        assertEquals(2, page.samples.size)
+        assertEquals("altitude", page.samples[0].metric)
+        assertEquals(startMs, page.samples[0].startMs)
+        assertEquals(18.5, page.samples[0].value, 0.01)
+        assertEquals(startMs + 60_000L, page.samples[1].startMs)
+        assertEquals(21.2, page.samples[1].value, 0.01)
+        assertEquals(startMs + 60_000L, page.watermark)
+    }
+
     private fun dictionaryPage(
         metric: WatchDictionaryMetric,
         timestamp: Long,

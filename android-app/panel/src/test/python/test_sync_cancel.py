@@ -5,10 +5,22 @@ from contextlib import closing
 from pathlib import Path
 
 from db import open_health_db
-from local_panel import import_snapshot
+from local_panel import import_snapshot, _prepare_incremental_base
 
 
 class SyncCancelTest(unittest.TestCase):
+    def test_incremental_base_includes_committed_wal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            panel = Path(directory) / "panel.sqlite"
+            base = Path(directory) / "base.sqlite"
+            with closing(open_health_db(panel)) as writer:
+                writer.execute("INSERT INTO sync_meta VALUES ('last_source_modified_ms', '100')")
+                writer.execute("INSERT INTO daily_summary(date, steps, updated_at_ms) VALUES ('2026-12-23', 123, 0)")
+                writer.commit()
+                self.assertEqual(100, _prepare_incremental_base(panel, base))
+                with closing(sqlite3.connect(base)) as reader:
+                    self.assertEqual(123, reader.execute("SELECT steps FROM daily_summary").fetchone()[0])
+
     def test_cancel_marker_aborts_before_replacing_database(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

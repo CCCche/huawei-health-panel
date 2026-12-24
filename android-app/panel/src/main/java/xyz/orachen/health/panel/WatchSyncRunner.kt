@@ -66,6 +66,7 @@ internal object WatchSyncRunner {
             input = input,
             output = output,
             progress = progress,
+            accountId = WatchDevicePreferences.accountId(context.applicationContext),
         )
         val summary = session.authenticateAndInspect(
             identity,

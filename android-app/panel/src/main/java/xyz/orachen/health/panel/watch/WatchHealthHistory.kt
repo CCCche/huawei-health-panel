@@ -6,6 +6,7 @@ import java.time.ZoneId
 
 internal enum class WatchHealthStream(val key: String, val initialDays: Int, val overlapDays: Long) {
     ACTIVITY("activity", 7, 0),
+    ACTIVITY_BACKFILL("activity_backfill", 7, 0),
     BASIC_SLEEP("basic_sleep", 30, 1),
     TRUE_SLEEP("true_sleep", 30, 1),
     STRESS("stress", 7, 0),
@@ -14,10 +15,16 @@ internal enum class WatchHealthStream(val key: String, val initialDays: Int, val
     HRV("hrv", 30, 0),
     SKIN("skin_temperature", 30, 0),
     BODY("body_temperature", 30, 0),
+    ALTITUDE("altitude", 2, 0),
+    EMOTION("emotion", 7, 0),
+    OSA("osa", 14, 0),
     WORKOUT("workout", 90, 1),
     HRV_RECHECK("hrv_recheck", 1, 0),
     SKIN_RECHECK("skin_recheck", 1, 0),
     BODY_RECHECK("body_recheck", 1, 0),
+    ALTITUDE_RECHECK("altitude_recheck", 1, 0),
+    EMOTION_RECHECK("emotion_recheck", 1, 0),
+    OSA_RECHECK("osa_recheck", 1, 0),
 }
 
 internal data class WatchWorkoutWindow(val startMs: Long, val endMs: Long)
@@ -94,6 +101,18 @@ internal class WatchHealthHistory(
 
     fun checkedThroughMs(stream: WatchHealthStream): Long? =
         previous[stream]?.takeIf { it in startMs(stream)..endMs }
+
+    // The live cursor can cover only the newest pages. Keep an independent
+    // cursor for older windows, including devices synced before this fix.
+    fun activityBackfillRange(): IntRange? {
+        val live = checkedThroughMs(WatchHealthStream.ACTIVITY) ?: return null
+        val floor = endSeconds - 7 * 86400
+        val saved = previous[WatchHealthStream.ACTIVITY_BACKFILL]?.div(1000)?.toInt()
+        val start = maxOf(floor, saved ?: floor)
+        val end = minOf(live.div(1000).toInt(), endSeconds - 7200)
+        if (end - start < 3600) return null
+        return start..minOf(start + 86400, end)
+    }
 
     fun confirmPageWindow(stream: WatchHealthStream, endSeconds: Int, capped: Boolean, oldestMs: Long?) {
         val previousEnd = checkedThroughMs(stream)

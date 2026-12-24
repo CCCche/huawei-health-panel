@@ -283,6 +283,7 @@
     });
 
     ["heart_rate", "hrv", "spo2", "temperature"].forEach((m) => queueMetricPreload(m, "W", { endDate: "" }));
+    queueMetricPreload("altitude", "D", { endDate: "" });
     document.querySelectorAll("#summary-cards-grid .metric-card").forEach((el) => {
       if (el.dataset.metric) {
         queueMetricPreload(el.dataset.metric, el.dataset.scope || defaultMetricScope(el.dataset.metric), { endDate: "" });
@@ -419,6 +420,7 @@
     distance: { title: "距离", colorVar: "var(--apple-vivid-orange)" },
     sleep: { title: "睡眠", colorVar: "var(--apple-indigo)" },
     spo2: { title: "血氧饱和度", colorVar: "var(--apple-teal)" },
+    altitude: { title: "全天海拔", colorVar: "var(--apple-blue)" },
     stress: { title: "压力与心理状态", colorVar: "var(--apple-purple)" },
     activity: { title: "健身记录", colorVar: "var(--ring-move)" },
     vo2max: { title: "最大摄氧量", colorVar: "var(--apple-red)" },
@@ -5842,16 +5844,32 @@
         sheet.style.transform = "";
         sheet.style.opacity = "";
         geomAnim.onfinish = complete;
-        transition.timer = setTimeout(complete, duration + 250);
+        // Wait until the compositor has actually started the animation before
+        // arming the short completion fallback; otherwise a slow initial paint
+        // can expire the timer mid-flight and cut the expansion short.
+        transition.timer = setTimeout(complete, duration + 1200);
+        geomAnim.ready?.then(() => {
+          if (activeCt !== transition) return;
+          startTime = performance.now();
+          clearTimeout(transition.timer);
+          transition.timer = setTimeout(complete, duration + 300);
+        }).catch(() => {});
       } else {
         transition.frameId = requestAnimationFrame(step);
         transition.timer = setTimeout(complete, duration + 300);
       }
     };
 
-    // WAAPI applies its first keyframe before the next paint. Starting both
-    // effects now lets Chromium prepare their layers in the same transaction.
-    launch(performance.now());
+    if (opening) {
+      // Let the newly un-hidden sheet complete its initial layout and paint
+      // while pinned at startPose (opacity 0) so WAAPI's startTime begins
+      // after rasterization instead of expiring during the first paint.
+      transition.timer = setTimeout(() => launch(performance.now()), 500);
+      transition.frameId = requestAnimationFrame((now) => launch(now));
+    } else {
+      // Closing sheets are already painted; start immediately.
+      launch(performance.now());
+    }
 
   }
 
@@ -7726,9 +7744,9 @@
     dateStepperMarkup({end, max}) {
       if (!end) return "";
       return `<div class="period-stepper" data-research-stepper>
-        <button type="button" class="stepper-arrow" data-research-step="-1" aria-label="前一周期">‹</button>
+        <button type="button" class="stepper-arrow" data-research-step="-1" aria-label="前一周期"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.5L5.25 8l4.5 4.5"/></svg></button>
         <input class="ios-date-input" type="date" aria-label="周期结束日期" value="${escapeHtml(end)}" max="${escapeHtml(max || "")}">
-        <button type="button" class="stepper-arrow" data-research-step="1" aria-label="后一周期" ${max && end >= max ? "disabled" : ""}>›</button>
+        <button type="button" class="stepper-arrow" data-research-step="1" aria-label="后一周期" ${max && end >= max ? "disabled" : ""}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.5L10.75 8l-4.5 4.5"/></svg></button>
       </div>`;
     },
     bindDateStepper(element, {end, max, scope}, onChange) {
@@ -8289,7 +8307,7 @@
   }
 
   function defaultMetricScope(metric) {
-    return metric === "activity" || metric === "sleep" || metric === "stress" || metric === "active_energy" || metric === "distance"
+    return metric === "activity" || metric === "sleep" || metric === "stress" || metric === "active_energy" || metric === "distance" || metric === "altitude"
       ? "D"
       : metric === "vo2max" || metric === "running_index"
         ? "6M"
@@ -8956,6 +8974,15 @@
         </svg>
       `;
     }
+    if (metric === "altitude") {
+      // Apple Health Altitude / Elevation (mountain.2.fill style)
+      return `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 18.5L9.2 7.5l4.4 7.4 2.8-4.2L21 18.5Z" fill="currentColor" fill-opacity="0.18"/>
+          <path d="M3 18.5h18"/>
+        </svg>
+      `;
+    }
     if (metric === "vo2max") {
       // Apple Cardio Fitness (heart + ascending VO2 wave)
       return `
@@ -9483,6 +9510,7 @@
     const bePick = pickLatestValid(daysDesc, (d) => d.basal_metabolism_kcal);
     const distPick = pickLatestValid(daysDesc, (d) => d.distance_m);
     const spo2Pick = pickLatestValid(daysDesc, (d) => d.spo2_avg);
+    const altPick = pickLatestValid(daysDesc, (d) => d.altitude_last_m ?? d.altitude_avg_m ?? d.altitude_max_m);
     const stressPick = pickLatestValid(daysDesc, (d) => d.stress_avg);
 
     const hrRow = hrPick.row || latest;
@@ -9581,6 +9609,16 @@
         subTop: "最新",
         valueHtml: fmtSplitValHtml(fmtNum(spo2Pick.value, 0), "%"),
         svg: renderAppleHollowLineMiniSvg(days14.map(d => d.spo2_avg ?? d.spo2_last), p.teal),
+      },
+      {
+        metric: "altitude",
+        scope: "D",
+        title: "全天海拔",
+        color: "var(--apple-blue)",
+        dateLabel: fmtRelDate(altPick.row?.date, refDate),
+        subTop: altPick.row?.altitude_min_m != null && altPick.row?.altitude_max_m != null ? `${fmtNum(altPick.row.altitude_min_m, 0)}–${fmtNum(altPick.row.altitude_max_m, 0)}m` : "最新",
+        valueHtml: fmtSplitValHtml(fmtNum(altPick.value, 0), "米"),
+        svg: renderAppleHollowLineMiniSvg(days14.map((d) => d.altitude_avg_m ?? d.altitude_last_m ?? (d.altitude_min_m != null && d.altitude_max_m != null ? (Number(d.altitude_min_m) + Number(d.altitude_max_m)) / 2 : null)), p.blue),
       },
       {
         metric: "stress",
@@ -10638,6 +10676,7 @@
     const hrvPick = pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last);
     const stepPick = pickLatestValid(daysDesc, (d) => d.steps);
     const spo2Pick = pickLatestValid(daysDesc, (d) => d.spo2_avg);
+    const altPick = pickLatestValid(daysDesc, (d) => d.altitude_last_m ?? d.altitude_avg_m ?? d.altitude_max_m);
     const stressPick = pickLatestValid(daysDesc, (d) => d.stress_avg);
 
     const kpis = data.kpis || {};
@@ -10711,6 +10750,23 @@
       },
     ];
 
+    const hasAltData = altPick.value != null;
+    if (hasAltData) {
+      const altRow = altPick.row || {};
+      const altSub = altRow.altitude_min_m != null && altRow.altitude_max_m != null
+        ? `范围 ${fmtNum(altRow.altitude_min_m, 0)}–${fmtNum(altRow.altitude_max_m, 0)} 米${altRow.altitude_avg_m != null ? ` · 均 ${fmtNum(altRow.altitude_avg_m, 0)} 米` : ""}`
+        : "海拔记录";
+      cards.push({
+        metric: "altitude",
+        scope: "D",
+        title: "全天海拔",
+        color: "var(--apple-blue)",
+        dateLabel: fmtRelDate(altRow.date, refDate),
+        valueHtml: fmtSplitValHtml(fmtNum(altPick.value, 0), "米"),
+        sub: altSub,
+        svg: renderAppleHollowLineMiniSvg(days14.map((d) => d.altitude_avg_m ?? d.altitude_last_m ?? (d.altitude_min_m != null && d.altitude_max_m != null ? (Number(d.altitude_min_m) + Number(d.altitude_max_m)) / 2 : null)), p.blue),
+      });
+    }
     const bodyCard = bodyCompositionCard(data);
     if (bodyCard) cards.push(bodyCard);
     const grid = $("summary-cards-grid");
@@ -10728,7 +10784,11 @@
     const legacyOrder = Array.isArray(stored.order) ? stored.order : [];
     const legacyHidden = new Set(Array.isArray(stored.hidden) ? stored.hidden : []);
     const selected = Array.isArray(stored.selected)
-      ? [...stored.selected, ...(!stored.bodyCompositionCustomized && bodyCard ? ["body_composition"] : [])]
+      ? [
+          ...stored.selected,
+          ...(!stored.altitudeCustomized && hasAltData ? ["altitude"] : []),
+          ...(!stored.bodyCompositionCustomized && bodyCard ? ["body_composition"] : []),
+        ]
       : [...legacyOrder, ...defaults].filter((metric) => defaults.includes(metric) && !legacyHidden.has(metric));
     const pinned = [...new Set(selected.map(normalizeTemperatureMetric))].filter((metric) => catalog.has(metric));
 
@@ -10772,7 +10832,9 @@
         const savedPins = [...pinned];
         if (!bodyCard && selected.includes("body_composition")) savedPins.push("body_composition");
         localStorage.setItem("health-pins", JSON.stringify({
-          selected: savedPins, bodyCompositionCustomized: Boolean(stored.bodyCompositionCustomized || bodyCard),
+          selected: savedPins,
+          altitudeCustomized: Boolean(stored.altitudeCustomized || hasAltData),
+          bodyCompositionCustomized: Boolean(stored.bodyCompositionCustomized || bodyCard),
         }));
       } catch {}
       drawPins();
@@ -10820,6 +10882,7 @@
     };
     drawPins();
     renderSummaryHighlights(data, refDate);
+    applyLayoutCustom("summary");
 
     // Athletic Performance Grid (VO2 Max, Training Index, Running Index)
     const ath = data.athletic_summary || {};
@@ -10969,9 +11032,9 @@
       </div>
       <div class="apple-chart-card temperature-chart">
         <div class="period-stepper">
-          <button class="stepper-arrow" type="button" data-temp-step="prev" aria-label="上一周期" ${data.prev_end ? "" : "disabled"}>‹</button>
+          <button class="stepper-arrow" type="button" data-temp-step="prev" aria-label="上一周期" ${data.prev_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.5L5.25 8l4.5 4.5"/></svg></button>
           <div class="stepper-label">${escapeHtml(data.range_label || data.title)}</div>
-          <button class="stepper-arrow" type="button" data-temp-step="next" aria-label="下一周期" ${data.next_end ? "" : "disabled"}>›</button>
+          <button class="stepper-arrow" type="button" data-temp-step="next" aria-label="下一周期" ${data.next_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.5L10.75 8l-4.5 4.5"/></svg></button>
         </div>
         <div class="temperature-readouts">
           <div class="temperature-body"><span>体温</span><strong id="temperature-body">—</strong></div>
@@ -13112,7 +13175,7 @@
     const subMetricsHtml = !isStress && (data.sub_metrics || []).length
       ? `
         <div class="card ${lowerAnimCls}" style="--card-idx:${cardSeq++}">
-          <div class="card-header" style="margin-bottom:6px;"><h3 class="card-title">相关生理细节</h3></div>
+          <div class="card-header" style="margin-bottom:6px;"><h3 class="card-title">相关细节</h3></div>
           <div class="kv-list">
             ${data.sub_metrics.map((m) => `<div class="kv-row"><span class="kv-k">${escapeHtml(m.label)}</span><span class="kv-v">${escapeHtml(m.value)}</span></div>`).join("")}
           </div>
@@ -13153,9 +13216,9 @@
       const chartCardHtml = `
         <div id="detail-chart-card" class="apple-chart-card stagger-card metric-chart-card ${isStress ? "stress-chart-card" : ""}" style="--card-idx:0;--metric-label:${labelColor}">
           <div id="md-period-stepper" class="period-stepper">
-            <button id="md-prev-btn" class="stepper-arrow" type="button" aria-label="上一周期" ${data.prev_end ? "" : "disabled"}>‹</button>
+            <button id="md-prev-btn" class="stepper-arrow" type="button" aria-label="上一周期" ${data.prev_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.5L5.25 8l4.5 4.5"/></svg></button>
             <div id="md-stepper-label" class="stepper-label">${escapeHtml(data.range_label || "")}</div>
-            <button id="md-next-btn" class="stepper-arrow" type="button" aria-label="下一周期" ${data.next_end ? "" : "disabled"}>›</button>
+            <button id="md-next-btn" class="stepper-arrow" type="button" aria-label="下一周期" ${data.next_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.5L10.75 8l-4.5 4.5"/></svg></button>
           </div>
           ${isStress ? '<div id="stress-hero" class="stress-hero"></div>' : `<div id="md-scrub-hero" class="scrub-hero">
             <div class="scrub-kicker-row">
@@ -14335,10 +14398,135 @@
     });
   }
 
+  function drawAltitudeLineChartSvg(wrapEl, data, p) {
+    if (!wrapEl) return;
+    const accent = METRIC_META.altitude.colorVar;
+    const W = Math.max(300, Math.round(wrapEl.clientWidth || 340));
+    const H = isNarrowPhone() ? 205 : 235;
+    const pLeft = 4;
+    const pRight = W - 44;
+    const pTop = 14;
+    const pBot = H - 24;
+    const plotW = Math.max(100, pRight - pLeft);
+    const plotH = Math.max(80, pBot - pTop);
+    const defaultHero = {
+      kicker: data.hero?.kicker || "海拔范围",
+      primary: data.hero?.primary || "-",
+      unit: data.hero?.unit || "米",
+      sub: getDefaultHeroSub(data),
+    };
+    const series = data.altitude_series || [];
+    const vals = series.map((pt) => Number(pt.v));
+    const rawMin = Math.min(...vals);
+    const rawMax = Math.max(...vals);
+    const pad = Math.max(5, (rawMax - rawMin) * 0.15);
+    const [yLo, yHi, yTicks] = niceBounds([rawMin - pad, rawMax + pad], 0, 100);
+    const mapX = (m) => pLeft + (Math.max(0, Math.min(1440, Number(m))) / 1440) * plotW;
+    const mapY = (v) => pTop + ((yHi - Number(v)) / Math.max(yHi - yLo, 1e-6)) * plotH;
+
+    const gridSvg = yTicks
+      .filter((t) => t >= yLo && t <= yHi)
+      .map((t) => {
+        const y = mapY(t).toFixed(1);
+        return `<line x1="${pLeft}" y1="${y}" x2="${pRight}" y2="${y}" stroke="${p.grid}" stroke-width="1"/><text x="${W - 2}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${p.text2}">${Math.round(t)}m</text>`;
+      })
+      .join("");
+    const xTicksSvg = [0, 360, 720, 1080, 1440]
+      .map((m) => {
+        const x = mapX(m).toFixed(1);
+        const lbl = m === 1440 ? "24时" : `${Math.round(m / 60)}时`;
+        const anchor = m === 0 ? "start" : m === 1440 ? "end" : "middle";
+        return `<line x1="${x}" y1="${pTop}" x2="${x}" y2="${pBot}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="2 3"/><text x="${x}" y="${H - 6}" text-anchor="${anchor}" font-size="10.5" font-weight="600" fill="${p.text2}">${lbl}</text>`;
+      })
+      .join("");
+
+    const pts = series.map((pt) => ({ x: mapX(pt.m), y: mapY(pt.v), rawY: Number(pt.v), pt }));
+    const groups = [];
+    for (const node of pts) {
+      const cur = groups.at(-1);
+      if (!cur || node.pt.m - cur.at(-1).pt.m > 65) groups.push([node]);
+      else cur.push(node);
+    }
+    const linePaths = groups.map((g) => buildSmoothSvgPath(g, 0.16)).filter(Boolean);
+    const areaPaths = groups.map((g, idx) => `${linePaths[idx]} L${g.at(-1).x.toFixed(1)} ${pBot} L${g[0].x.toFixed(1)} ${pBot} Z`).join(" ");
+    const lowPt = pts.reduce((a, b) => (a.rawY <= b.rawY ? a : b));
+    const highPt = pts.reduce((a, b) => (a.rawY >= b.rawY ? a : b));
+    const uid = ++svgUid;
+
+    wrapEl.innerHTML = `
+      <svg class="apple-svg-chart" viewBox="0 0 ${W} ${H}">
+        <defs>
+          <linearGradient id="alt-day-grad-${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${accent}" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="${accent}" stop-opacity="0.02"/>
+          </linearGradient>
+        </defs>
+        ${gridSvg}
+        ${xTicksSvg}
+        <path class="svg-line-draw" d="${areaPaths}" fill="url(#alt-day-grad-${uid})"/>
+        ${linePaths.map((lp) => `<path class="svg-line-draw" d="${lp}" fill="none" stroke="${accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`).join("")}
+        ${extremeDots(lowPt, highPt, accent, (k) => k.x, (k) => k.y, false)}
+        <line id="alt-day-cursor-${uid}" x1="0" y1="${pTop}" x2="0" y2="${pBot}" stroke="${p.text2}" stroke-width="1.4" opacity="0"/>
+        <circle id="alt-day-dot-${uid}" cx="0" cy="0" r="4.2" fill="${accent}" stroke="${p.surfaceSolid}" stroke-width="1.6" opacity="0"/>
+      </svg>
+      <div class="chart-legend-row">
+        <span class="chart-legend-item"><span class="ring-swatch" style="background:${accent}"></span>全天海拔曲线</span>
+      </div>
+    `;
+
+    const svgEl = wrapEl.querySelector("svg");
+    const cursorLine = $(`alt-day-cursor-${uid}`);
+    const cursorDot = $(`alt-day-dot-${uid}`);
+    let lastHitPt = null;
+    bindChartScrubGesture(
+      svgEl,
+      (clientX, pointerType) => {
+        const rect = svgEl.getBoundingClientRect();
+        const svgX = Math.max(pLeft, Math.min(pRight, ((clientX - rect.left) * W) / Math.max(rect.width, 1)));
+        let best = pts[0];
+        let bestDist = Infinity;
+        for (let i = 0; i < pts.length; i += 1) {
+          const d = Math.abs(pts[i].x - svgX);
+          if (d < bestDist) {
+            bestDist = d;
+            best = pts[i];
+          }
+        }
+        if (!best) return;
+        cursorLine.setAttribute("x1", best.x.toFixed(1));
+        cursorLine.setAttribute("x2", best.x.toFixed(1));
+        cursorLine.setAttribute("opacity", "1");
+        cursorDot.setAttribute("cx", best.x.toFixed(1));
+        cursorDot.setAttribute("cy", best.y.toFixed(1));
+        cursorDot.setAttribute("opacity", "1");
+        if (lastHitPt !== best.pt) {
+          if (pointerType === "touch") hapticLight();
+          lastHitPt = best.pt;
+          updateDetailHero({
+            kicker: `${data.end_date || ""} ${best.pt.t}`,
+            primary: `${fmtNum(best.pt.v, 1)}`,
+            unit: "米",
+            sub: `当日区间 ${data.hero?.primary || "-"} 米`,
+          });
+        }
+      },
+      () => {
+        lastHitPt = null;
+        cursorLine.setAttribute("opacity", "0");
+        cursorDot.setAttribute("opacity", "0");
+        updateDetailHero(defaultHero);
+      }
+    );
+  }
+
   function drawDetailSvgChart(wrapEl, data, p) {
     if (!wrapEl) return;
     if (data.metric === "stress") {
       drawStressChart(wrapEl, data);
+      return;
+    }
+    if (data.metric === "altitude" && data.scope === "D" && (data.altitude_series || []).length >= 2) {
+      drawAltitudeLineChartSvg(wrapEl, data, p);
       return;
     }
     if (data.metric === "heart_rate" && detailState?.hrMode === "line") {
@@ -14412,7 +14600,7 @@
     }
 
     const fallbackMin =
-      isBarMetric || data.metric === "sleep" || data.metric === "training_index"
+      isBarMetric || data.metric === "sleep" || data.metric === "training_index" || data.metric === "altitude"
         ? 0
         : data.metric === "vo2max" || data.metric === "running_index"
           ? 35
@@ -14420,7 +14608,9 @@
     const fallbackMax =
       data.metric === "spo2"
         ? 100
-        : data.metric === "steps"
+        : data.metric === "altitude"
+          ? 100
+          : data.metric === "steps"
           ? 10000
           : data.metric === "active_energy"
             ? 600
@@ -14721,6 +14911,16 @@
           primary: b.min != null && b.max != null ? (b.min === b.max ? `${b.min}%` : `${b.min}–${b.max}%`) : "-",
           unit: "",
           sub: b.avg != null ? `平均血氧 ${b.avg}%` : "暂无记录",
+        };
+      }
+      if (data.metric === "altitude") {
+        return {
+          kicker: b.scrub_title,
+          primary: b.min != null && b.max != null
+            ? (Math.round(b.min) === Math.round(b.max) ? `${Math.round(b.min)}` : `${Math.round(b.min)}–${Math.round(b.max)}`)
+            : (b.avg != null ? `${fmtNum(b.avg, 1)}` : "-"),
+          unit: "米",
+          sub: b.avg != null ? `平均海拔 ${fmtNum(b.avg, 1)} 米` : "暂无记录",
         };
       }
       if (data.metric === "vo2max") {
@@ -15143,9 +15343,9 @@
     const weekCardHtml = keepWeek ? "" : `
       <div class="fitness-week-card ${weekCardAnim}" style="--card-idx:0">
         <div class="period-stepper" style="margin-bottom:4px;">
-          <button id="act-prev-wk" class="stepper-arrow" type="button" ${data.prev_week_end ? "" : "disabled"}>‹</button>
+          <button id="act-prev-wk" class="stepper-arrow" type="button" ${data.prev_week_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 3.5L5.25 8l4.5 4.5"/></svg></button>
           <div class="stepper-label">${escapeHtml(data.week_label || data.range_label)}</div>
-          <button id="act-next-wk" class="stepper-arrow" type="button" ${data.next_week_end ? "" : "disabled"}>›</button>
+          <button id="act-next-wk" class="stepper-arrow" type="button" ${data.next_week_end ? "" : "disabled"}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.5L10.75 8l-4.5 4.5"/></svg></button>
         </div>
         <div class="fitness-week-grid" data-week="${weekKey}" role="group" aria-label="健身记录日期">
           ${week
@@ -15318,6 +15518,7 @@
       { metric: "resting_hr", scope: "W", title: "静息心率", color: "var(--apple-red)", bg: "rgba(255,45,85,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hr_rest).value, 0)} 次/分` },
       { metric: "hrv", scope: "W", title: "心率变异性", color: "var(--apple-green)", bg: "rgba(40,205,65,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.hrv_avg ?? d.hrv_last).value, 1)} 毫秒` },
       { metric: "spo2", scope: "W", title: "血氧饱和度", color: "var(--apple-teal)", bg: "rgba(48,176,199,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.spo2_avg).value, 1)}%` },
+      { metric: "altitude", scope: "D", title: "全天海拔", color: "var(--apple-blue)", bg: "rgba(0,122,255,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.altitude_last_m ?? d.altitude_avg_m ?? d.altitude_max_m).value, 0)} 米` },
       { metric: "stress", scope: "D", title: "压力与心理状态", color: "var(--apple-purple)", bg: "rgba(175,82,222,0.12)", val: `${fmtNum(pickLatestValid(daysDesc, (d) => d.stress_avg).value, 1)} 分` },
       { metric: "vo2max", scope: "6M", title: "最大摄氧量", color: "var(--apple-red)", bg: "rgba(255,59,48,0.12)", val: ath.vo2max?.latest != null ? `${fmtNum(ath.vo2max.latest, 1)} mL/kg·min` : "-" },
       { metric: "training_index", scope: "M", title: "训练指数", color: "var(--apple-blue)", bg: "rgba(0,122,255,0.12)", val: ath.training_index?.tsb != null ? `${ath.training_index.tsb >= 0 ? "+" : ""}${fmtNum(ath.training_index.tsb, 1)} 分` : "-" },
@@ -15414,6 +15615,7 @@
       { metric: "heart_rate", color: "var(--apple-red)", lbl: "心率 (静/极值)", val: `${fmtNum(d.hr_rest, 0)} (${fmtNum(d.hr_min, 0)}~${fmtNum(d.hr_max, 0)})` },
       { metric: "hrv", color: "var(--apple-green)", lbl: "HRV 均值", val: `${fmtNum(d.hrv_avg ?? d.hrv_last, 1)} 毫秒` },
       { metric: "spo2", color: "var(--apple-teal)", lbl: "血氧 均 / 低", val: `${fmtNum(d.spo2_avg, 1)}% / ${fmtNum(d.spo2_min, 0)}%` },
+      { metric: "altitude", color: "var(--apple-blue)", lbl: "海拔 低 / 高", val: d.altitude_min_m != null && d.altitude_max_m != null ? `${fmtNum(d.altitude_min_m, 0)}~${fmtNum(d.altitude_max_m, 0)} 米` : `${fmtNum(d.altitude_avg_m, 0)} 米` },
       { metric: "stress", color: "var(--apple-purple)", lbl: "压力 均 / 峰", val: `${fmtNum(d.stress_avg, 1)} / ${fmtNum(d.stress_max, 0)}` },
       { metric: "activity", color: "var(--ring-ex)", lbl: "锻炼 / 活跃", val: `${fmtNum(d.moderate_high_min, 0)}分 · ${fmtNum(d.active_hours, 0)}小时` },
     ];
@@ -17868,10 +18070,13 @@
   let draggedAt = -Infinity;
 
   function roundedRectPath(x, y, width, height, radius) {
-    const r = Math.min(radius, width / 2, height / 2);
+    const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+    if (r <= 0.01) {
+      return `M${x} ${y}H${x + width}V${y + height}H${x}Z`;
+    }
     const right = x + width;
     const bottom = y + height;
-    return `M${x + r} ${y}H${right - r}Q${right} ${y} ${right} ${y + r}V${bottom - r}Q${right} ${bottom} ${right - r} ${bottom}H${x + r}Q${x} ${bottom} ${x} ${bottom - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`;
+    return `M${x + r} ${y}H${right - r}A${r} ${r} 0 0 1 ${right} ${y + r}V${bottom - r}A${r} ${r} 0 0 1 ${right - r} ${bottom}H${x + r}A${r} ${r} 0 0 1 ${x} ${bottom - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
   }
 
   let surface = null;
@@ -17951,8 +18156,11 @@
     bounds = surface.getBoundingClientRect();
     const width = layer.clientWidth;
     const height = layer.clientHeight;
-    const radius = Number.parseFloat(layer.style.borderRadius) || 0;
-    const thickness = 2;
+    const rawRadStr = layer.style.borderRadius || "0px";
+    const radius = rawRadStr.endsWith("%")
+      ? (Math.min(width, height) * (Number.parseFloat(rawRadStr) || 0)) / 100
+      : (Number.parseFloat(rawRadStr) || 0);
+    const thickness = 1.5;
     if (width > thickness * 2 && height > thickness * 2) {
       const outer = roundedRectPath(0, 0, width, height, radius);
       const inner = roundedRectPath(thickness, thickness, width - thickness * 2, height - thickness * 2, Math.max(0, radius - thickness));

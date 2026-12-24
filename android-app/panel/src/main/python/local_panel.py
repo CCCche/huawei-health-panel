@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 from threading import RLock
 from urllib.parse import parse_qs
@@ -100,7 +99,9 @@ def _prepare_incremental_base(database, temporary):
                 ).fetchone() and existing.execute("SELECT 1 FROM body_composition LIMIT 1").fetchone()
                 if not (has_daily or has_body):
                     return None
-            shutil.copy2(database, temporary)
+                # A file copy omits committed watch records still in the WAL.
+                with closing(sqlite3.connect(temporary)) as target:
+                    existing.backup(target)
             return last_mod
         except (sqlite3.Error, ValueError, OSError):
             _remove_database(temporary)
@@ -168,6 +169,13 @@ def import_snapshot(
 
                     last_mod = _prepare_incremental_base(database, temporary) if allow_incremental else None
                     check_cancel()
+                    if last_mod is None and database.exists():
+                        # A full Huawei scan may follow independent watch sync.
+                        # Keep prior history, but still scan the entire source.
+                        with _db_lock, closing(open_health_db(database, readonly=True)) as existing:
+                            if existing.execute("SELECT 1 FROM sync_meta WHERE key='watch_independent_source'").fetchone():
+                                with closing(sqlite3.connect(temporary)) as target:
+                                    existing.backup(target)
                     if last_mod is not None:
                         incremental = True
                         min_mod_ms = max(0, last_mod - 86400_000)
@@ -199,6 +207,17 @@ def import_snapshot(
                         body_since = min_mod_ms
                         if not target.execute("SELECT 1 FROM body_composition LIMIT 1").fetchone():
                             body_since = None
+                        need_altitude_backfill = (
+                            incremental
+                            and target.execute(
+                                "SELECT 1 FROM vitals_points WHERE metric='altitude' LIMIT 1"
+                            ).fetchone() is None
+                            and target.execute(
+                                "SELECT 1 FROM daily_summary WHERE altitude_max_m IS NOT NULL LIMIT 1"
+                            ).fetchone() is None
+                        )
+                        daily_since = None if need_altitude_backfill else min_date_str
+                        vitals_since = None if need_altitude_backfill else min_mod_ms
                         workouts, workout_stats = extract_workouts(
                             source_db, timezone, now_ms, True, window_start_ms, min_mod_ms
                         )
@@ -206,7 +225,7 @@ def import_snapshot(
                         upsert_batch(target, {"workouts": workouts})
                         upsert_batch(target, {
                             "daily_summary": extract_daily_summary(
-                                source_db, timezone, now_ms, min_date_str, workout_stats
+                                source_db, timezone, now_ms, daily_since, workout_stats
                             ),
                             "sleep_sessions": extract_sleep_sessions(
                                 source_db, timezone, now_ms, window_start_ms
@@ -220,7 +239,8 @@ def import_snapshot(
                             (_temperature_source_meta,),
                         ).fetchone()
                         vitals = extract_vitals(
-                            source_db, timezone, now_ms, min_mod_ms, hourly_start_ms,
+                            source_db, timezone, now_ms, vitals_since,
+                            None if need_altitude_backfill else hourly_start_ms,
                             backfill_temperature=backfill_temperature,
                         )
                         check_cancel()
@@ -251,8 +271,22 @@ def import_snapshot(
                                 summary.update(temp_min=min(points), temp_max=max(points),
                                                temp_avg=sum(points) / len(points), temp_last=points[-1])
                             temperature_summary.append(summary)
+                        altitude_days = sorted({point["date"] for point in vitals
+                                                if point["metric"] == "altitude"})
+                        altitude_summary = []
+                        for day in altitude_days:
+                            points = [row[0] for row in target.execute(
+                                "SELECT value FROM vitals_points WHERE metric='altitude' AND date=? ORDER BY ts_ms", (day,))]
+                            if points:
+                                altitude_summary.append({
+                                    "date": day,
+                                    "altitude_min_m": round(min(points), 1),
+                                    "altitude_max_m": round(max(points), 1),
+                                    "altitude_avg_m": round(sum(points) / len(points), 1),
+                                    "altitude_last_m": round(points[-1], 1),
+                                })
                         upsert_batch(target, {
-                            "daily_summary": temperature_summary,
+                            "daily_summary": temperature_summary + altitude_summary,
                             "sync_meta": {_temperature_source_meta: "1"},
                             "synced_at_ms": now_ms,
                         })

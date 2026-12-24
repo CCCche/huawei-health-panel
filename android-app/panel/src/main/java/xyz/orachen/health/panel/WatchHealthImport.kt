@@ -154,6 +154,15 @@ internal object WatchHealthImport {
         if (result.optInt("body_temperature_samples", 0) > 0) {
             parts += "推测体温 ${result.optInt("body_temperature_samples")} 条"
         }
+        if (result.optInt("altitude_samples", 0) > 0) {
+            parts += "全天海拔 ${result.optInt("altitude_samples")} 条"
+        }
+        if (result.optInt("emotion_samples", 0) > 0) {
+            parts += "情绪 ${result.optInt("emotion_samples")} 条"
+        }
+        if (result.optInt("osa_samples", 0) > 0) {
+            parts += "呼吸暂停 ${result.optInt("osa_samples")} 条"
+        }
         if (result.optInt("workouts", 0) > 0) {
             parts += "运动 ${result.optInt("workouts")} 次"
         }

@@ -456,6 +456,20 @@ class WatchAutoSyncService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        if (!hasBtPermission) {
+            statusText = "缺少蓝牙权限，后台同步已暂停"
+            WatchDiagnosticLog.warn(
+                applicationContext,
+                "sync",
+                "missing_bluetooth_permission",
+                mapOf("operation" to command),
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startForeground(
             NOTIFICATION_ID,
             notification(statusText),

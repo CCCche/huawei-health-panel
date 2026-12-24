@@ -32,6 +32,9 @@ internal class WatchCapabilities(raw: ByteArray) {
             199 to "睡眠卧床时间",
             235 to "日间 HRV",
             29 to "腕温",
+            72 to "全天海拔",
+            107 to "睡眠呼吸暂停",
+            206 to "情绪健康",
             106 to "心电图",
             226 to "心电图扩展",
             241 to "新 Wi-Fi 能力",
@@ -84,6 +87,7 @@ internal class WatchSession(
     private val progress: (String) -> Unit = {},
     private val random: WatchRandomSource = WatchCrypto.random,
     private val requestId: Long = System.currentTimeMillis(),
+    private val accountId: String? = null,
 ) : WatchExchange, WatchReminderTransport {
     private val input = DataInputStream(input)
     private var fragmentSize = 244
@@ -93,6 +97,7 @@ internal class WatchSession(
     private var authenticationProtocol = WatchAuthenticationProtocol.HICHAIN
     private var ivGenerator = WatchIvGenerator(0, 0L, random)
     private var authenticated = false
+    private var accountVerified = false
     private var pendingPhoneInfo: WatchFields? = null
     private var inspectedHealthCapabilities: WatchHealthCapabilities.Report? = null
     private var extendedCapabilities: WatchCapabilities? = null
@@ -272,7 +277,35 @@ internal class WatchSession(
             }
         }
         authenticated = true
+        accountVerified = false
         progress("本应用已完成设备认证（${authenticationProtocol.label}）")
+
+        val validAccountId = accountId?.trim()?.takeIf { it.length >= 6 && it.all(Char::isDigit) }
+        if (validAccountId != null) {
+            runCatching {
+                request(0x07, WatchFields().put(1).put(2).put(3).put(4), "读取设备版本")
+            }
+            runCatching {
+                val nowSec = (System.currentTimeMillis() / 1000L).toInt()
+                val tz = java.util.TimeZone.getDefault()
+                val offsetSec = tz.getOffset(System.currentTimeMillis()) / 1000
+                val tzHour = offsetSec / 3600
+                val tzMin = kotlin.math.abs((offsetSec % 3600) / 60)
+                val tzHourByte = if (tzHour < 0) (0x80 or kotlin.math.abs(tzHour)) else tzHour
+                val timeFields = WatchFields()
+                    .integer(1, nowSec)
+                    .put(2, byteArrayOf(tzHourByte.toByte(), tzMin.toByte()))
+                request(0x05, timeFields, "同步设备时间")
+            }
+            runCatching {
+                val svcList = byteArrayOf(
+                    2, 7, 9, 10, 12, 15, 22, 23, 24, 26, 27, 28,
+                    32, 33, 35, 39, 40, 44, 48, 50, 52, 53, 55, 57,
+                )
+                request(0x02, WatchFields().put(1, svcList), "查询设备服务能力")
+                request(0x03, commandsQuery(0x34, 1), "查询体征字典通道能力")
+            }
+        }
 
         val capabilityReply = request(
             0x37,
@@ -280,6 +313,29 @@ internal class WatchSession(
             "查询设备扩展能力",
         )
         val capabilities = WatchCapabilities(capabilityReply.requireBytes(1))
+        if (validAccountId != null) {
+            runCatching {
+                val acctFields = WatchFields().put(1, validAccountId.toByteArray(Charsets.UTF_8))
+                if (capabilities.supports(172)) {
+                    acctFields.number(3, 1)
+                }
+                val acctReply = requestService(0x1a, 0x05, acctFields, "校验账号会话状态")
+                val mode = acctReply.unsigned(2, -1)
+                if (mode == 0 || mode == 4) {
+                    accountVerified = true
+                }
+            }
+            runCatching {
+                request(
+                    0x31,
+                    WatchFields().put(1).put(2).put(3).put(4).put(5).put(6),
+                    "查询设备设置能力",
+                )
+            }
+            runCatching {
+                write(1, 0x35, WatchFields().number(1, 1))
+            }
+        }
         extendedCapabilities = capabilities
         var healthCapabilities: WatchHealthCapabilities.Report? = null
         try {
@@ -329,7 +385,8 @@ internal class WatchSession(
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
         if (pulseOnly && pulseArrhythmiaHint != null) {
             val pulse = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
-            return WatchFitnessData(
+            val pulseArrhythmia = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
+        return WatchFitnessData(
                 samples = emptyList(),
                 sleepSegments = emptyList(),
                 dailyTotals = null,
@@ -368,6 +425,14 @@ internal class WatchSession(
                 WatchHealthStream.ACTIVITY, window.end, window.count > 14,
                 samples.minOfOrNull { it.startMs },
             )
+            history.activityBackfillRange()?.let { range ->
+                try {
+                    val older = readActivityBackfill(range, history)
+                    samples.addAll(0, older)
+                } catch (error: WatchProtocolException) {
+                    progress("历史活动补读未完成，下次重试")
+                }
+            }
         } else {
             progress("设备未声明步数/体征分页命令，已跳过")
         }
@@ -469,24 +534,104 @@ internal class WatchSession(
             progress("设备未声明原始日间 HRV 文件命令，已跳过")
             emptyList()
         }
+        val supportsCompactBit = extendedCapabilities?.supports(WatchCompactDictionaryWire.CAPABILITY_BIT) == true
+        runCatching {
+            android.util.Log.i(
+                "WatchAutoSync",
+                "dict_ext_caps: bytes=${extendedCapabilities?.byteCount ?: -1} bit307=$supportsCompactBit bit72=${extendedCapabilities?.supports(72)} bit107=${extendedCapabilities?.supports(107)} bit206=${extendedCapabilities?.supports(206)} bit235=${extendedCapabilities?.supports(235)} bit29=${extendedCapabilities?.supports(29)}",
+            )
+        }
+        val compactDictionary = if (supportsCompactBit) {
+            val compactSupported = ArrayList<WatchDictionaryMetric>()
+            if (extendedCapabilities?.supports(WatchDictionaryMetric.ALTITUDE.capabilityBit) == true) {
+                compactSupported += WatchDictionaryMetric.ALTITUDE
+            }
+            if (extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true) {
+                compactSupported += WatchDictionaryMetric.EMOTION
+            }
+            if (extendedCapabilities?.supports(WatchDictionaryMetric.OSA.capabilityBit) == true) {
+                compactSupported += WatchDictionaryMetric.OSA
+            }
+            if (
+                rawDaytimeHrv.isEmpty() &&
+                extendedCapabilities?.supports(WatchDictionaryMetric.HRV.capabilityBit) == true
+            ) {
+                compactSupported += WatchDictionaryMetric.HRV
+            }
+            if (extendedCapabilities?.supports(WatchDictionaryMetric.WRIST_TEMPERATURE.capabilityBit) == true) {
+                compactSupported += WatchDictionaryMetric.WRIST_TEMPERATURE
+                compactSupported += WatchDictionaryMetric.BODY_TEMPERATURE
+            }
+            runCatching {
+                android.util.Log.i(
+                    "WatchAutoSync",
+                    "dict_compact_caps: bit307=$supportsCompactBit supported=${compactSupported.map { it.kind }}",
+                )
+            }
+            try {
+                pullCompactDictionaryData(compactSupported, history)
+            } catch (error: WatchProtocolException) {
+                progress("紧凑体征字典未完成：${error.message ?: "设备未返回有效数据"}")
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val compactKinds = compactDictionary.mapTo(HashSet()) { it.metric }
         val dictionary = if (
             capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true
         ) {
             val supported = ArrayList<WatchDictionaryMetric>()
             if (
                 rawDaytimeHrv.isEmpty() &&
+                WatchDictionaryMetric.HRV.kind !in compactKinds &&
                 extendedCapabilities?.supports(WatchDictionaryMetric.HRV.capabilityBit) == true &&
                 history.scheduled(WatchHealthStream.HRV_RECHECK, 2 * 3_600_000L)
             ) {
                 supported += WatchDictionaryMetric.HRV
             }
             if (extendedCapabilities?.supports(WatchDictionaryMetric.WRIST_TEMPERATURE.capabilityBit) == true) {
-                if (history.scheduled(WatchHealthStream.SKIN_RECHECK, 86_400_000L)) {
+                if (
+                    WatchDictionaryMetric.WRIST_TEMPERATURE.kind !in compactKinds &&
+                    history.scheduled(WatchHealthStream.SKIN_RECHECK, 86_400_000L)
+                ) {
                     supported += WatchDictionaryMetric.WRIST_TEMPERATURE
                 }
-                if (history.scheduled(WatchHealthStream.BODY_RECHECK, 86_400_000L)) {
+                if (
+                    WatchDictionaryMetric.BODY_TEMPERATURE.kind !in compactKinds &&
+                    history.scheduled(WatchHealthStream.BODY_RECHECK, 86_400_000L)
+                ) {
                     supported += WatchDictionaryMetric.BODY_TEMPERATURE
                 }
+            }
+            val altitudeBitSupported =
+                extendedCapabilities?.supports(WatchDictionaryMetric.ALTITUDE.capabilityBit) == true
+            if (
+                altitudeBitSupported &&
+                WatchDictionaryMetric.ALTITUDE.kind !in compactKinds &&
+                history.scheduled(WatchHealthStream.ALTITUDE_RECHECK, 2 * 3_600_000L)
+            ) {
+                supported += WatchDictionaryMetric.ALTITUDE
+            }
+            if (
+                extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true &&
+                WatchDictionaryMetric.EMOTION.kind !in compactKinds &&
+                history.scheduled(WatchHealthStream.EMOTION_RECHECK, 2 * 3_600_000L)
+            ) {
+                supported += WatchDictionaryMetric.EMOTION
+            }
+            if (
+                extendedCapabilities?.supports(WatchDictionaryMetric.OSA.capabilityBit) == true &&
+                WatchDictionaryMetric.OSA.kind !in compactKinds &&
+                history.scheduled(WatchHealthStream.OSA_RECHECK, 2 * 3_600_000L)
+            ) {
+                supported += WatchDictionaryMetric.OSA
+            }
+            runCatching {
+                android.util.Log.i(
+                    "WatchAutoSync",
+                    "dict_caps: altitudeBit72=$altitudeBitSupported supported=${supported.map { it.kind }}",
+                )
             }
             try {
                 pullDictionaryData(supported, history)
@@ -499,7 +644,7 @@ internal class WatchSession(
             emptyList()
         }
         val combinedDictionary = LinkedHashMap<String, WatchDictionarySample>()
-        for (sample in dictionary + rawDaytimeHrv) {
+        for (sample in dictionary + compactDictionary + rawDaytimeHrv) {
             combinedDictionary["${sample.metric}:${sample.startMs}"] = sample
         }
         val ecg = if (
@@ -1015,6 +1160,71 @@ internal class WatchSession(
         return Triple(routes, points, false)
     }
 
+    private fun pullCompactDictionaryData(
+        metrics: List<WatchDictionaryMetric>,
+        history: WatchHealthHistory,
+    ): List<WatchDictionarySample> {
+        if (metrics.isEmpty()) return emptyList()
+        val until = history.nowMs
+        val result = ArrayList<WatchDictionarySample>()
+        for (metric in metrics) {
+            val stream = when (metric) {
+                WatchDictionaryMetric.HRV -> WatchHealthStream.HRV
+                WatchDictionaryMetric.WRIST_TEMPERATURE -> WatchHealthStream.SKIN
+                WatchDictionaryMetric.BODY_TEMPERATURE -> WatchHealthStream.BODY
+                WatchDictionaryMetric.ALTITUDE -> WatchHealthStream.ALTITUDE
+                WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
+                WatchDictionaryMetric.OSA -> WatchHealthStream.OSA
+            }
+            var from = history.startMs(stream)
+            var pages = 0
+            val maxPages = if (accountVerified) 160 else 16
+            while (pages < maxPages && from < until) {
+                dispatchHealthBoundary()
+                pages++
+                progress("同步${metric.label}（紧凑字典）$pages")
+                writePacket(
+                    WatchCompactDictionaryWire.SERVICE,
+                    WatchCompactDictionaryWire.COMMAND,
+                    encrypted(WatchCompactDictionaryWire.read(metric, from, until)),
+                )
+                val payload = try {
+                    receiveResponseBytes(
+                        WatchCompactDictionaryWire.SERVICE,
+                        WatchCompactDictionaryWire.COMMAND,
+                        firstByteTimeoutMs = DICTIONARY_REPLY_TIMEOUT_MS,
+                    )
+                } catch (_: SocketTimeoutException) {
+                    runCatching {
+                        android.util.Log.w("WatchAutoSync", "dict_compact_timeout metric=${metric.kind} page=$pages")
+                    }
+                    break
+                }
+                val clear = clear(WatchFields.parse(payload))
+                val page = WatchCompactDictionaryParser.read(clear, metric, from, until)
+                runCatching {
+                    android.util.Log.i(
+                        "WatchAutoSync",
+                        "dict_compact_page metric=${metric.kind} page=$pages rc=${if (clear.has(127)) clear.resultCode() else 0} bytes=${payload.size} entries=${page?.entries ?: -1} samples=${page?.samples?.size ?: 0} watermark=${page?.watermark ?: 0}",
+                    )
+                }
+                if (page == null || page.entries <= 0) {
+                    if (pages > 1) history.confirm(stream)
+                    break
+                }
+                result += page.samples
+                val next = page.watermark + 1_000L
+                if (page.watermark > 0L) history.confirm(stream, page.watermark)
+                if (next <= from || next >= until) {
+                    history.confirm(stream)
+                    break
+                }
+                from = next
+            }
+        }
+        return result
+    }
+
     private fun pullDictionaryData(
         metrics: List<WatchDictionaryMetric>,
         history: WatchHealthHistory,
@@ -1029,7 +1239,11 @@ internal class WatchSession(
         )
         var available = false
         for (attempt in 0 until 8) {
-            val reply = readDictionaryReply() ?: continue
+            val reply = try {
+                readDictionaryReply(DICTIONARY_REPLY_TIMEOUT_MS)
+            } catch (_: SocketTimeoutException) {
+                break
+            } ?: continue
             if (reply.sequence == sequence &&
                 reply.type == WatchDictionaryWire.ACK &&
                 reply.code == WatchDictionaryWire.AVAILABLE
@@ -1050,20 +1264,22 @@ internal class WatchSession(
                 WatchDictionaryMetric.HRV -> WatchHealthStream.HRV
                 WatchDictionaryMetric.WRIST_TEMPERATURE -> WatchHealthStream.SKIN
                 WatchDictionaryMetric.BODY_TEMPERATURE -> WatchHealthStream.BODY
+                WatchDictionaryMetric.ALTITUDE -> WatchHealthStream.ALTITUDE
+                WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
+                WatchDictionaryMetric.OSA -> WatchHealthStream.OSA
             }
             var from = history.startMs(stream)
             var pages = 0
-            while (pages < 8 && from < until) {
+            val maxPages = if (accountVerified) 160 else 16
+            while (pages < maxPages && from < until) {
                 dispatchHealthBoundary()
                 pages++
                 sequence++
-                progress("同步${metric.label} ${pages}/4")
+                progress("同步${metric.label} $pages")
                 writePacket(
                     WatchDictionaryWire.SERVICE,
                     WatchDictionaryWire.COMMAND,
-                    encrypted(
-                        WatchDictionaryWire.read(sequence, metric, from, until),
-                    ),
+                    encrypted(WatchDictionaryWire.read(sequence, metric, from, until)),
                 )
                 val page = awaitDictionaryPage(sequence, metric, from, until)
                 if (page == null) {
@@ -1073,6 +1289,9 @@ internal class WatchSession(
                         WatchHealthStream.HRV -> history.confirm(WatchHealthStream.HRV_RECHECK)
                         WatchHealthStream.SKIN -> history.confirm(WatchHealthStream.SKIN_RECHECK)
                         WatchHealthStream.BODY -> history.confirm(WatchHealthStream.BODY_RECHECK)
+                        WatchHealthStream.ALTITUDE -> history.confirm(WatchHealthStream.ALTITUDE_RECHECK)
+                        WatchHealthStream.EMOTION -> history.confirm(WatchHealthStream.EMOTION_RECHECK)
+                        WatchHealthStream.OSA -> history.confirm(WatchHealthStream.OSA_RECHECK)
                         else -> Unit
                     }
                     progress("${metric.label}：设备未返回新数据")
@@ -1082,7 +1301,7 @@ internal class WatchSession(
                 if (page.samples.isEmpty()) {
                     progress("${metric.label}：本次没有新记录")
                 }
-                val next = page.watermark + 1
+                val next = page.watermark + 1_000L
                 if (page.samples.isNotEmpty() || page.entries > 0) history.confirm(stream, page.watermark)
                 if (page.entries <= 0 || next >= until) {
                     history.confirm(stream)
@@ -1101,10 +1320,28 @@ internal class WatchSession(
         fromMs: Long,
         untilMs: Long,
     ): WatchDictionaryPage? {
+        var receivedAck = false
         repeat(8) {
-            val reply = readDictionaryReply() ?: return@repeat
-            if (reply.sequence != sequence) return@repeat
+            val timeout = if (receivedAck) DICTIONARY_DATA_AFTER_ACK_TIMEOUT_MS else DICTIONARY_REPLY_TIMEOUT_MS
+            val reply = try {
+                readDictionaryReply(timeout)
+            } catch (_: SocketTimeoutException) {
+                runCatching {
+                    android.util.Log.w(
+                        "WatchAutoSync",
+                        "dict_timeout metric=${metric.kind} seq=$sequence afterAck=$receivedAck",
+                    )
+                }
+                return null
+            } ?: return@repeat
+            runCatching {
+                android.util.Log.i(
+                    "WatchAutoSync",
+                    "dict_reply metric=${metric.kind} seq=${reply.sequence}/$sequence type=${reply.type} code=${reply.code} bytes=${reply.payload.size}",
+                )
+            }
             if (reply.type == WatchDictionaryWire.ACK) {
+                if (reply.sequence != sequence) return@repeat
                 if (reply.code !in setOf(
                         0,
                         WatchDictionaryWire.RECEIVED,
@@ -1113,10 +1350,16 @@ internal class WatchSession(
                 ) {
                     return null
                 }
-                // WatchLink's validated flow treats an empty acknowledgement as "no page for
-                // this metric" and advances immediately; some firmware never sends a DATA
-                // packet after it.
-                if (reply.payload.isEmpty()) return null
+                if (reply.payload.isEmpty()) {
+                    // Wear Engine P2P replies with transport ACK(RECEIVED=207) first
+                    // to acknowledge the query and then sends a separate DATA message
+                    // carrying the watch's own sequence number.
+                    if (reply.code == WatchDictionaryWire.RECEIVED && !receivedAck) {
+                        receivedAck = true
+                        return@repeat
+                    }
+                    return null
+                }
             }
             if (reply.type == WatchDictionaryWire.DATA &&
                 (reply.payload.isEmpty() ||
@@ -1131,26 +1374,42 @@ internal class WatchSession(
                 fromMs,
                 untilMs,
             )
+            runCatching {
+                android.util.Log.i(
+                    "WatchAutoSync",
+                    "dict_page metric=${metric.kind} entries=${page.entries} samples=${page.samples.size} watermark=${page.watermark}",
+                )
+            }
             writePacket(
                 WatchDictionaryWire.SERVICE,
                 WatchDictionaryWire.COMMAND,
-                encrypted(WatchDictionaryWire.acknowledge(sequence)),
+                encrypted(WatchDictionaryWire.acknowledge(reply.sequence)),
             )
             return page
         }
         return null
     }
 
-    private fun readDictionaryReply(): WatchDictionaryReply? {
+    private fun readDictionaryReply(timeoutMs: Int = DICTIONARY_REPLY_TIMEOUT_MS): WatchDictionaryReply? {
         val payload = receiveResponseBytes(
             WatchDictionaryWire.SERVICE,
             WatchDictionaryWire.COMMAND,
+            firstByteTimeoutMs = timeoutMs,
         )
         val clear = clear(WatchFields.parse(payload))
         if (clear.has(127) && clear.resultCode() != 100000) {
             throw WatchProtocolException("设备未接受体征字典请求（${clear.resultCode()}）")
         }
-        return WatchDictionaryWire.parse(clear)
+        val parsed = WatchDictionaryWire.parse(clear)
+        if (parsed == null) {
+            runCatching {
+                android.util.Log.i(
+                    "WatchAutoSync",
+                    "dict_raw_unparsed: t1=${clear.unsigned(1, -1)} t3=${String(clear.bytesOrEmpty(3))} t4=${String(clear.bytesOrEmpty(4))} t6=${String(clear.bytesOrEmpty(6))} t7len=${clear.bytesOrEmpty(7).size} t8=${WatchDictionaryWire.integerValue(clear.bytesOrEmpty(8))}",
+                )
+            }
+        }
+        return parsed
     }
 
     private fun pullStressFile(history: WatchHealthHistory): List<WatchStressSample> {
@@ -1248,14 +1507,25 @@ internal class WatchSession(
                     hint.mode == WatchPulseArrhythmiaSyncHint.INCREMENTAL
             }
             val recordsByStart = LinkedHashMap<Long, WatchPulseArrhythmiaRecord>()
-            val failure = collectPulseTimeRange(
-                fileName,
-                start,
-                nowSeconds,
-                state,
-                recordsByStart,
-                0,
-            )
+            var failure: WatchPulseFileRead? = null
+            var chunkEnd = nowSeconds
+            while (chunkEnd >= start) {
+                val chunkStart = maxOf(
+                    start.toLong(),
+                    chunkEnd.toLong() - MAX_INITIAL_PULSE_CHUNK_SECONDS.toLong(),
+                ).toInt()
+                failure = collectPulseTimeRange(
+                    fileName,
+                    chunkStart,
+                    chunkEnd,
+                    state,
+                    recordsByStart,
+                    0,
+                )
+                if (failure != null || state.pausedEndSeconds != null) break
+                if (chunkStart <= start) break
+                chunkEnd = chunkStart - 1
+            }
             if (failure == null) {
                 val records = recordsByStart.values.sortedBy { it.startMs }
                 val partial = state.pausedEndSeconds != null
@@ -1364,6 +1634,20 @@ internal class WatchSession(
                     .integer(6, endSeconds)
                     .integer(12, WatchPulseArrhythmiaProtocol.DICTIONARY_CLASS),
                 "初始化脉搏波心律失常文件",
+                firstByteTimeoutMs = PULSE_INIT_TIMEOUT_MS,
+            )
+        } catch (_: SocketTimeoutException) {
+            if (state.confirmedSupport) {
+                state.pausedEndSeconds = maxOf(
+                    state.pausedEndSeconds ?: 0,
+                    endSeconds,
+                )
+                progress("脉搏波心律失常初始化暂未响应，将在下次同步继续")
+                return null
+            }
+            return WatchPulseFileRead.Failed(
+                "文件初始化等待超时",
+                deviceSupported = false,
             )
         } catch (error: WatchProtocolException) {
             return WatchPulseFileRead.Failed(
@@ -1373,6 +1657,14 @@ internal class WatchSession(
         }
         if (offer.has(127) && offer.resultCode() != 100000) {
             val code = offer.resultCode()
+            if (code == 100004) {
+                state.pausedEndSeconds = maxOf(
+                    state.pausedEndSeconds ?: 0,
+                    endSeconds,
+                )
+                progress("脉搏波心律失常会话已到期，将在下次同步继续")
+                return null
+            }
             if (state.confirmedSupport && code in EMPTY_PULSE_RESULTS) return null
             return WatchPulseFileRead.Rejected(code)
         }
@@ -1400,7 +1692,14 @@ internal class WatchSession(
             return null
         }
         if (WatchPulseArrhythmiaProtocol.requiresWindowSplit(fileSize)) {
-            checkPulseComplete(fileId, success = false, state)?.let { return it }
+            val releaseError = checkPulseComplete(fileId, success = false, state)
+            if (releaseError != null) {
+                if (state.confirmedSupport) {
+                    state.pausedEndSeconds = maxOf(state.pausedEndSeconds ?: 0, endSeconds)
+                    return null
+                }
+                return releaseError
+            }
             if (startSeconds >= endSeconds) {
                 return WatchPulseFileRead.Failed(
                     "单条脉搏波记录超过单次传输安全上限",
@@ -1843,6 +2142,34 @@ internal class WatchSession(
 
     private data class FitnessPageWindow(val count: Int, val end: Int)
 
+    private fun readActivityBackfill(range: IntRange, history: WatchHealthHistory): List<WatchFitnessSample> {
+        var end = range.last
+        // Never acknowledge a truncated window. Narrow the time range before
+        // fetching pages so a busy day can be resumed over several syncs.
+        while (end > range.first) {
+            val count = pageCount(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT,
+                range.first, end, "查询历史活动页数")
+            if (count > 14) {
+                if (end - range.first <= 900) return emptyList()
+                end = range.first + (end - range.first) / 2
+                continue
+            }
+            val rows = mutableListOf<WatchFitnessSample>()
+            for (page in 0 until count) {
+                progress("补读历史步数、心率与血氧 ${page + 1}/$count")
+                val batch = WatchFitnessProtocol.stepPage(readFitnessPage(
+                    WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_DATA,
+                    pageRequest(page), "补读历史活动",
+                ))
+                if (batch.isEmpty()) return emptyList()
+                rows += batch
+            }
+            history.confirm(WatchHealthStream.ACTIVITY_BACKFILL, end * 1000L)
+            return rows
+        }
+        return emptyList()
+    }
+
     private fun fitnessPageWindow(
         history: WatchHealthHistory,
         stream: WatchHealthStream,
@@ -1890,8 +2217,9 @@ internal class WatchSession(
         command: Int,
         fields: WatchFields,
         stage: String,
+        firstByteTimeoutMs: Int = 0,
     ): WatchFields = WatchFields.parse(
-        exchangeBytes(service, command, command, fields, stage),
+        exchangeBytes(service, command, command, fields, stage, firstByteTimeoutMs),
     )
 
     private fun exchangeBytes(
@@ -1900,11 +2228,12 @@ internal class WatchSession(
         responseCommand: Int,
         fields: WatchFields,
         stage: String,
+        firstByteTimeoutMs: Int = 0,
     ): ByteArray {
         if (fileExchangeDepth == 0) dispatchHealthBoundary()
         progress(stage)
         writePacket(service, requestCommand, fields)
-        return receiveResponseBytes(service, responseCommand)
+        return receiveResponseBytes(service, responseCommand, firstByteTimeoutMs)
     }
 
     private fun writePacket(service: Int, command: Int, fields: WatchFields) {
@@ -1943,6 +2272,13 @@ internal class WatchSession(
             }
             if (replyService == 1 && replyCommand == 0x10) {
                 pendingPhoneInfo = WatchFields.parse(payload)
+                runCatching {
+                    val plain = clearBytes(pendingPhoneInfo!!)
+                    val tags = WatchWire.records(plain).map { it.tag }
+                    if (127 !in tags && tags.isNotEmpty()) {
+                        writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                    }
+                }
                 return@repeat
             }
             if (replyService == (service and 0xff) &&
@@ -1952,6 +2288,41 @@ internal class WatchSession(
             }
         }
         throw WatchProtocolException("设备未返回预期指令 $command")
+    }
+
+    private fun buildPhoneInfoReply(tags: List<Int>): WatchFields {
+        val fields = WatchFields()
+        val nowSec = (System.currentTimeMillis() / 1000L).toInt()
+        val offsetSec = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        val tzHour = offsetSec / 3600
+        val tzMin = kotlin.math.abs((offsetSec % 3600) / 60)
+        val tzHourByte = if (tzHour < 0) (0x80 or kotlin.math.abs(tzHour)) else tzHour
+        for (tag in tags) {
+            when (tag) {
+                1 -> fields.put(1, android.os.Build.BOARD.toByteArray(Charsets.UTF_8))
+                2 -> fields.put(2, android.os.Build.BRAND.toByteArray(Charsets.UTF_8))
+                3 -> fields.put(3, android.os.Build.DEVICE.toByteArray(Charsets.UTF_8))
+                4 -> fields.put(4, android.os.Build.MODEL.toByteArray(Charsets.UTF_8))
+                5 -> fields.put(5, android.os.Build.HARDWARE.toByteArray(Charsets.UTF_8))
+                6 -> fields.put(6, android.os.Build.PRODUCT.toByteArray(Charsets.UTF_8))
+                7 -> fields.put(7, android.os.Build.MANUFACTURER.toByteArray(Charsets.UTF_8))
+                8 -> fields.put(8, android.os.Build.VERSION.RELEASE.toByteArray(Charsets.UTF_8))
+                9 -> fields.number(9, android.os.Build.VERSION.SDK_INT)
+                10 -> fields.put(10, "16.0.10.300".toByteArray(Charsets.UTF_8))
+                11 -> fields.integer(11, nowSec)
+                12 -> fields.put(12, byteArrayOf(tzHourByte.toByte(), tzMin.toByte()))
+                13 -> fields.number(13, 2)
+                14 -> fields.number(14, 1)
+                16 -> fields.number(16, 0)
+                17 -> fields.number(17, 1)
+                18 -> fields.put(18, "CN".toByteArray(Charsets.UTF_8))
+                19 -> fields.number(19, 0)
+                20 -> fields.number(20, 0)
+                21 -> fields.put(21, ByteArray(0))
+                22 -> fields.number(22, 0)
+            }
+        }
+        return fields
     }
 
     private fun encrypted(fields: WatchFields): WatchFields {
@@ -2014,7 +2385,8 @@ internal class WatchSession(
         command: Int,
         data: WatchFields,
         stage: String,
-    ): WatchFields = clear(exchange(service, command, encrypted(data), stage))
+        firstByteTimeoutMs: Int = 0,
+    ): WatchFields = clear(exchange(service, command, encrypted(data), stage, firstByteTimeoutMs))
 
     companion object {
         private const val FILE_SERVICE = 0x2c
@@ -2028,7 +2400,11 @@ internal class WatchSession(
         private const val MAX_HEALTH_FILE_BYTES = 4 * 1024 * 1024
         private const val PULSE_BLOCK_REQUEST_BYTES = 1_952
         private const val PULSE_BLOCK_RESPONSE_TIMEOUT_MS = 3_500
+        private const val PULSE_INIT_TIMEOUT_MS = 8_000
+        private const val DICTIONARY_REPLY_TIMEOUT_MS = 6_000
+        private const val DICTIONARY_DATA_AFTER_ACK_TIMEOUT_MS = 3_000
         private const val MAX_PULSE_BLOCK_TIMEOUTS = 1
+        private const val MAX_INITIAL_PULSE_CHUNK_SECONDS = 6 * 3_600
         private const val LIVE_SERVICE = 0x37
         private const val LIVE_COMMAND = 0x02
         private const val LIVE_EVENT_ID = 800100013

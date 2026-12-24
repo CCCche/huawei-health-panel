@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.2-orange.svg" alt="Version v1.7.2" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.3-orange.svg" alt="Version v1.7.3" /></a>
   </p>
 </div>
 
@@ -156,6 +156,11 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.3`（`versionCode = 93`）
+
+- 增加了海拔数据获取与显示。
+- 优化了部分动画。
 
 ### `v1.7.2`（`versionCode = 92`）
 

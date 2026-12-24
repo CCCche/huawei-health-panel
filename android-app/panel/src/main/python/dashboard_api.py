@@ -2714,6 +2714,7 @@ METRIC_TITLES = {
     "distance": "距离",
     "hrv": "心率变异性",
     "spo2": "血氧饱和度",
+    "altitude": "全天海拔",
     "stress": "压力与心理状态",
     "activity": "健身记录",
     "vo2max": "最大摄氧量",
@@ -3068,6 +3069,18 @@ def get_metric_detail(
             ).fetchone()
             if slp_max and slp_max["date"]:
                 anchor_end = dt.date.fromisoformat(slp_max["date"])
+        elif mtype == "altitude" and sc == "D":
+            alt_max = con.execute(
+                "SELECT MAX(date) AS max_d FROM vitals_points WHERE metric = 'altitude';"
+            ).fetchone()
+            if alt_max and alt_max["max_d"]:
+                anchor_end = dt.date.fromisoformat(alt_max["max_d"])
+            else:
+                alt_day = con.execute(
+                    "SELECT MAX(date) AS max_d FROM daily_summary WHERE altitude_max_m IS NOT NULL OR altitude_avg_m IS NOT NULL;"
+                ).fetchone()
+                if alt_day and alt_day["max_d"]:
+                    anchor_end = dt.date.fromisoformat(alt_day["max_d"])
 
         if anchor_end > db_max_d:
             anchor_end = db_max_d
@@ -3202,7 +3215,7 @@ def get_metric_detail(
 
         # ------------------------------------------------------------------
         point_metric = {"heart_rate":"heart_rate","resting_hr":"resting_hr","hrv":"hrv_rmssd",
-                        "spo2":"spo2","steps":"steps_hourly","active_energy":"calories_hourly"}.get(mtype)
+                        "spo2":"spo2","altitude":"altitude","steps":"steps_hourly","active_energy":"calories_hourly"}.get(mtype)
         if point_metric and sc == "D":
             base_resp["source_points"] = [dict(r) for r in con.execute(
                 "SELECT ts_iso,value,unit FROM vitals_points WHERE metric=? AND date=? ORDER BY ts_ms",
@@ -4215,15 +4228,17 @@ def get_metric_detail(
                 })
                 return base_resp
 
-            # heart_rate / hrv / spo2 single-day vitals
+            # heart_rate / hrv / spo2 / altitude single-day vitals
             vital_metric_map = {
                 "heart_rate": "heart_rate",
                 "hrv": "hrv_rmssd",
                 "spo2": "spo2",
+                "altitude": "altitude",
             }
             vm = vital_metric_map[mtype]
             all_vals: list[float] = []
             raw_hr_pts: list[tuple[int, str, float]] = []
+            last_alt_val: float | None = None
             for vr in con.execute(
                 "SELECT ts_iso, value, unit FROM vitals_points WHERE date = ? AND metric = ? ORDER BY ts_ms ASC;",
                 (str(anchor_end), vm),
@@ -4234,13 +4249,28 @@ def get_metric_detail(
                 v = float(vr["value"])
                 hourly_pts[hr].append(v)
                 all_vals.append(v)
-                if mtype == "heart_rate":
+                if mtype in ("heart_rate", "altitude"):
                     raw_hr_pts.append((hr * 60 + mm, str(vr["ts_iso"][11:16]), round(v, 1)))
-                raw_records.append({
-                    "time": vr["ts_iso"][11:19],
-                    "label": METRIC_TITLES[mtype],
-                    "value": f"{round(v, 1):g} {'次/分' if mtype == 'heart_rate' else ('毫秒' if mtype == 'hrv' else ('%' if mtype == 'spo2' else '分'))}",
-                })
+                if mtype == "altitude":
+                    rv = round(v, 1)
+                    if last_alt_val is None or abs(rv - last_alt_val) >= 0.5:
+                        last_alt_val = rv
+                        raw_records.append({
+                            "time": vr["ts_iso"][11:19],
+                            "label": METRIC_TITLES[mtype],
+                            "value": f"{rv:g} 米",
+                        })
+                else:
+                    raw_records.append({
+                        "time": vr["ts_iso"][11:19],
+                        "label": METRIC_TITLES[mtype],
+                        "value": f"{round(v, 1):g} {'次/分' if mtype == 'heart_rate' else ('毫秒' if mtype == 'hrv' else ('%' if mtype == 'spo2' else '分'))}",
+                    })
+            if mtype == "altitude" and raw_hr_pts:
+                last_t = raw_hr_pts[-1][1] + ":00"
+                last_v = f"{raw_hr_pts[-1][2]:g} 米"
+                if not raw_records or raw_records[-1]["time"][:5] != raw_hr_pts[-1][1]:
+                    raw_records.append({"time": last_t, "label": "最新海拔", "value": last_v})
             raw_records.reverse()
 
             buckets = []
@@ -4378,6 +4408,71 @@ def get_metric_detail(
                     "ref_line": 95.0,
                     "hourly_available": hourly_available,
                     "buckets": buckets,
+                    "highlights": highlights,
+                    "sub_metrics": sub_metrics,
+                    "records": raw_records[:60],
+                })
+                return base_resp
+
+            if mtype == "altitude":
+                lo = round(min(all_vals), 1) if all_vals else (round(float(d_row["altitude_min_m"]), 1) if d_row.get("altitude_min_m") is not None else None)
+                hi = round(max(all_vals), 1) if all_vals else (round(float(d_row["altitude_max_m"]), 1) if d_row.get("altitude_max_m") is not None else None)
+                avg_v = round(sum(all_vals) / len(all_vals), 1) if all_vals else (
+                    round(float(d_row["altitude_avg_m"]), 1) if d_row.get("altitude_avg_m") is not None else (
+                        round((lo + hi) / 2.0, 1) if (lo is not None and hi is not None) else None
+                    )
+                )
+                last_v = round(all_vals[-1], 1) if all_vals else (round(float(d_row["altitude_last_m"]), 1) if d_row.get("altitude_last_m") is not None else avg_v)
+                span_v = round(hi - lo, 1) if (lo is not None and hi is not None) else None
+                primary = (
+                    f"{int(round(lo))}–{int(round(hi))}"
+                    if (lo is not None and hi is not None and int(round(lo)) != int(round(hi)))
+                    else (f"{int(round(lo))}" if lo is not None else "-")
+                )
+                if len(raw_hr_pts) > 288:
+                    alt_bins: dict[int, list[float]] = defaultdict(list)
+                    for m_day, _t, val in raw_hr_pts:
+                        alt_bins[m_day // 5].append(val)
+                    altitude_series = [
+                        {"m": b * 5 + 2, "t": f"{(b * 5) // 60:02d}:{(b * 5) % 60:02d}", "v": round(sum(vs) / len(vs), 1)}
+                        for b, vs in sorted(alt_bins.items())
+                    ]
+                else:
+                    altitude_series = [{"m": m_day, "t": t_str, "v": val} for m_day, t_str, val in raw_hr_pts]
+
+                def _day_alt_ref(r: dict[str, Any]) -> float | None:
+                    if r.get("altitude_avg_m") is not None:
+                        return float(r["altitude_avg_m"])
+                    if r.get("altitude_min_m") is not None and r.get("altitude_max_m") is not None:
+                        return (float(r["altitude_min_m"]) + float(r["altitude_max_m"])) / 2.0
+                    return None
+
+                prev7_alt = _avg([_day_alt_ref(r) for r in comp_days], 1)
+                highlights = []
+                if avg_v is not None:
+                    highlights.append(_build_highlight(
+                        "全天海拔变化",
+                        f"落差 {span_v:g} 米" if span_v is not None else f"均 {avg_v:g} 米",
+                        f"当日海拔处于 {primary} 米（均值 {avg_v:g} 米）。",
+                        float(avg_v),
+                        prev7_alt,
+                        "当日均值",
+                        "近 7 天均值",
+                        f"{avg_v:g} 米",
+                        f"{prev7_alt:g} 米" if prev7_alt is not None else "-",
+                        "#007AFF",
+                    ))
+                sub_metrics = [
+                    {"label": "最新海拔", "value": f"{last_v:g} 米" if last_v is not None else "-"},
+                    {"label": "全天平均海拔", "value": f"{avg_v:g} 米" if avg_v is not None else "-"},
+                    {"label": "日内最高 / 最低", "value": f"{hi:g} / {lo:g} 米" if (hi is not None and lo is not None) else "-"},
+                    {"label": "日内海拔落差", "value": f"{span_v:g} 米" if span_v is not None else "-"},
+                ]
+                base_resp.update({
+                    "hero": {"kicker": "海拔范围", "primary": primary, "unit": "米", "range_label": base_resp["range_label"]},
+                    "hourly_available": hourly_available,
+                    "buckets": buckets,
+                    "altitude_series": altitude_series,
                     "highlights": highlights,
                     "sub_metrics": sub_metrics,
                     "records": raw_records[:60],
@@ -4614,6 +4709,87 @@ def get_metric_detail(
             base_resp.update({
                 "hero": {"kicker": "血氧饱和度范围", "primary": primary, "unit": "", "range_label": base_resp["range_label"]},
                 "ref_line": 95.0,
+                "buckets": buckets,
+                "highlights": highlights,
+                "sub_metrics": sub_metrics,
+                "records": records[:60],
+            })
+            return base_resp
+
+        if mtype == "altitude":
+            def _day_alt_avg(r: dict[str, Any]) -> float | None:
+                if r.get("altitude_avg_m") is not None:
+                    return float(r["altitude_avg_m"])
+                if r.get("altitude_min_m") is not None and r.get("altitude_max_m") is not None:
+                    return (float(r["altitude_min_m"]) + float(r["altitude_max_m"])) / 2.0
+                return None
+
+            buckets = []
+            for key, tick, scrub, rs in slots:
+                mins = [float(r["altitude_min_m"]) for r in rs if r.get("altitude_min_m") is not None]
+                maxs = [float(r["altitude_max_m"]) for r in rs if r.get("altitude_max_m") is not None]
+                avgs = [v for v in (_day_alt_avg(r) for r in rs) if v is not None]
+                buckets.append({
+                    "key": key,
+                    "tick": tick,
+                    "scrub_title": scrub,
+                    "min": round(min(mins), 1) if mins else (round(min(avgs), 1) if avgs else None),
+                    "max": round(max(maxs), 1) if maxs else (round(max(avgs), 1) if avgs else None),
+                    "avg": round(sum(avgs) / len(avgs), 1) if avgs else None,
+                })
+            cur_mins = [float(r["altitude_min_m"]) for r in cur_days if r.get("altitude_min_m") is not None]
+            cur_maxs = [float(r["altitude_max_m"]) for r in cur_days if r.get("altitude_max_m") is not None]
+            cur_avgs = [v for v in (_day_alt_avg(r) for r in cur_days) if v is not None]
+            cur_avg = _avg(cur_avgs, 1)
+            prev_avg = _avg([v for v in (_day_alt_avg(r) for r in comp_days) if v is not None], 1)
+            lo = round(min(cur_mins), 1) if cur_mins else (round(min(cur_avgs), 1) if cur_avgs else None)
+            hi = round(max(cur_maxs), 1) if cur_maxs else (round(max(cur_avgs), 1) if cur_avgs else None)
+            primary = (
+                f"{int(round(lo))}–{int(round(hi))}"
+                if (lo is not None and hi is not None and int(round(lo)) != int(round(hi)))
+                else (f"{int(round(lo))}" if lo is not None else "-")
+            )
+            max_day_span = max(
+                (round(float(r["altitude_max_m"]) - float(r["altitude_min_m"]), 1)
+                 for r in cur_days
+                 if r.get("altitude_min_m") is not None and r.get("altitude_max_m") is not None),
+                default=None,
+            )
+            highlights = []
+            if cur_avg is not None:
+                highlights.append(_build_highlight(
+                    "海拔趋势对比",
+                    f"均 {cur_avg:g} 米",
+                    f"本周期海拔范围 {primary} 米，最高 {hi:g} 米，最低 {lo:g} 米。" if (hi is not None and lo is not None) else f"本周期平均海拔 {cur_avg:g} 米。",
+                    cur_avg,
+                    prev_avg,
+                    "本周期均值",
+                    "上一周期均值",
+                    f"{cur_avg:g} 米",
+                    f"{prev_avg:g} 米" if prev_avg is not None else "-",
+                    "#007AFF",
+                ))
+            sub_metrics = [
+                {"label": "周期最高海拔", "value": f"{hi:g} 米" if hi is not None else "-"},
+                {"label": "周期最低海拔", "value": f"{lo:g} 米" if lo is not None else "-"},
+                {"label": "周期平均海拔", "value": f"{cur_avg:g} 米" if cur_avg is not None else "-"},
+                {"label": "最大单日落差", "value": f"{max_day_span:g} 米" if max_day_span is not None else "-"},
+            ]
+            records = [
+                {
+                    "time": r["date"],
+                    "label": f"均值 {round(float(r['altitude_avg_m']), 1):g} 米" if r.get("altitude_avg_m") is not None else "日海拔范围",
+                    "value": (
+                        f"{int(round(float(r['altitude_min_m'])))}–{int(round(float(r['altitude_max_m'])))} 米"
+                        if (r.get("altitude_min_m") is not None and r.get("altitude_max_m") is not None)
+                        else "-"
+                    ),
+                }
+                for r in reversed(cur_days)
+                if r.get("altitude_min_m") is not None or r.get("altitude_max_m") is not None or r.get("altitude_avg_m") is not None
+            ]
+            base_resp.update({
+                "hero": {"kicker": "海拔范围", "primary": primary, "unit": "米", "range_label": base_resp["range_label"]},
                 "buckets": buckets,
                 "highlights": highlights,
                 "sub_metrics": sub_metrics,

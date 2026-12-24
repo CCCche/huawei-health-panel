@@ -11,6 +11,7 @@ internal data class WatchFitnessSample(
     val distanceM: Int?,
     val heartRate: Int?,
     val oxygen: Int?,
+    val restingHeartRate: Int? = null,
 )
 
 internal data class WatchSleepSegment(
@@ -75,6 +76,7 @@ internal data class WatchFitnessData(
                     sample.distanceM?.let { item.put("distance_m", it) }
                     sample.heartRate?.let { item.put("heart_rate", it) }
                     sample.oxygen?.let { item.put("spo2", it) }
+                    sample.restingHeartRate?.let { item.put("resting_hr", it) }
                     array.put(item)
                 }
             },
@@ -257,6 +259,7 @@ internal object WatchFitnessProtocol {
         val distance: Int,
         val heartRate: Int,
         val oxygen: Int,
+        val restingHeartRate: Int,
     )
 
     fun pageCount(response: WatchFields): Int {
@@ -306,7 +309,8 @@ internal object WatchFitnessProtocol {
                 sample.calories in 0..100_000
             val heart = sample.heartRate.takeIf { it in 1..250 }
             val oxygen = sample.oxygen.takeIf { it in 1..100 }
-            if (!activityValid && heart == null && oxygen == null) continue
+            val restingHeart = sample.restingHeartRate.takeIf { it in 25..220 }
+            if (!activityValid && heart == null && oxygen == null && restingHeart == null) continue
             result += WatchFitnessSample(
                 startMs = start,
                 steps = sample.steps.takeIf { activityValid },
@@ -314,6 +318,7 @@ internal object WatchFitnessProtocol {
                 distanceM = sample.distance.takeIf { activityValid },
                 heartRate = heart,
                 oxygen = oxygen,
+                restingHeartRate = restingHeart,
             )
         }
         return result
@@ -396,6 +401,7 @@ internal object WatchFitnessProtocol {
         var distance = -1
         var heart = -1
         var oxygen = -1
+        var restingHeart = -1
         var bit = 1
         while (bit <= 0x40) {
             if (first and bit != 0) {
@@ -423,10 +429,11 @@ internal object WatchFitnessProtocol {
                 if (cursor >= data.size) throw WatchProtocolException("步数第二特征越界")
                 val value = data[cursor++].toInt() and 0xff
                 if (bit == 0x01) oxygen = value
+                if (bit == 0x02) restingHeart = value
             }
             bit = bit shl 1
         }
-        return StepSample(steps, calories, distance, heart, oxygen)
+        return StepSample(steps, calories, distance, heart, oxygen, restingHeart)
     }
 
     private fun number(fields: WatchFields, tag: Int, length: Int): Long {

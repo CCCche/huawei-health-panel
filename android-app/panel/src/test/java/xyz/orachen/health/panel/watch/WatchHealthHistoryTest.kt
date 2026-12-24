@@ -25,6 +25,18 @@ class WatchHealthHistoryTest {
     }
 
     @Test
+    fun backfillResumesIndependentlyOfLiveActivity() {
+        val live = WatchHealthStream.ACTIVITY to now
+        val first = WatchHealthHistory(now, mapOf(live)).activityBackfillRange()!!
+        assertEquals((now / 1000 - 7 * 86400).toInt(), first.first)
+        val partial = first.first + 21600
+        val resumed = WatchHealthHistory(now, mapOf(live, WatchHealthStream.ACTIVITY_BACKFILL to partial * 1000L))
+        assertEquals(partial, resumed.activityBackfillRange()!!.first)
+        assertEquals(null, WatchHealthHistory(now, mapOf(live,
+            WatchHealthStream.ACTIVITY_BACKFILL to now - 7200000L)).activityBackfillRange())
+    }
+
+    @Test
     fun cappedTailCannotAdvancePastUnreadDataAfterBootstrap() {
         val last = now - 3_600_000L
         val history = WatchHealthHistory(now, mapOf(WatchHealthStream.ACTIVITY to last), zone = zone)

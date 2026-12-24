@@ -25,6 +25,8 @@ SPH_METRICS: dict[int, tuple[str, str, int]] = {
     500031347: ("emotion_valence", "score", 3),
     500031842: ("emotion_arousal", "score", 3),
     500044831: ("hrv_rmssd", "ms", 1),
+    # DicDataTypeUtil.DataType.ALTITUDE_TYPE (parent 200003 ALTITUDE)
+    200003586: ("altitude", "m", 1),
 }
 
 # Absolute Celsius readings in the Huawei Health dictionary. The overnight
@@ -348,7 +350,11 @@ def extract_vitals(
         metric, unit, ndigits = SPH_METRICS[int(r["type_id"])]
         ts_ms = int(r["start_time"])
         val = _clean_float(r["value"])
-        if val is None or (metric == "body_temperature" and not 25 <= val <= 45):
+        if (
+            val is None
+            or (metric == "body_temperature" and not 25 <= val <= 45)
+            or (metric == "altitude" and not -1000 <= val <= 10000)
+        ):
             continue
         points.append({
             "metric": metric,
@@ -928,10 +934,10 @@ def extract_daily_summary(
         d_str = int_date_to_str(int(r["date"]))
         stats_by_date[d_str][int(r["stat_type"])] = float(r["value"])
 
-    # Supplement daily HR avg/last, HRV avg, and basal metabolism from sample_point_health
+    # Supplement daily HR avg/last, HRV avg, altitude avg/last, and basal metabolism from sample_point_health
     supp_sql = (
         "SELECT type_id, start_time, value FROM sample_point_health "
-        "WHERE merged = 0 AND type_id IN (2002, 500044831, 500018055, 500025628)"
+        "WHERE merged = 0 AND type_id IN (2002, 500044831, 500018055, 500025628, 200003586)"
     )
     supp_params: list[Any] = []
     if min_date_str is not None:
@@ -942,6 +948,7 @@ def extract_daily_summary(
 
     hr_by_date: dict[str, list[float]] = defaultdict(list)
     hrv_by_date: dict[str, list[float]] = defaultdict(list)
+    altitude_by_date: dict[str, list[float]] = defaultdict(list)
     basal_by_date: dict[str, float] = {}
 
     for r in con.execute(supp_sql, supp_params):
@@ -955,6 +962,8 @@ def extract_daily_summary(
             hr_by_date[d_str].append(val)
         elif tid == 500044831:
             hrv_by_date[d_str].append(val)
+        elif tid == 200003586 and -1000 <= val <= 10000:
+            altitude_by_date[d_str].append(val)
         elif tid == 500018055:
             basal_by_date[d_str] = round(val / 1000.0, 1)
         elif tid == 500025628 and d_str not in basal_by_date:
@@ -963,6 +972,7 @@ def extract_daily_summary(
     all_dates = sorted(
         set(stats_by_date.keys())
         | set(hr_by_date.keys())
+        | set(altitude_by_date.keys())
         | set(basal_by_date.keys())
         | {d for d in daily_workout_stats if min_date_str is None or d >= min_date_str}
     )
@@ -1019,6 +1029,19 @@ def extract_daily_summary(
         set_float("spo2_avg", 47203, ndigits=2)
         set_float("spo2_max", 47201, ndigits=1)
         set_float("spo2_last", 47204, ndigits=1)
+
+        if 200003236 in st and -1000 <= st[200003236] <= 10000:
+            row["altitude_min_m"] = round(st[200003236], 1)
+        if 200003642 in st and -1000 <= st[200003642] <= 10000:
+            row["altitude_max_m"] = round(st[200003642], 1)
+        if d_str in altitude_by_date:
+            avals = altitude_by_date[d_str]
+            row["altitude_avg_m"] = round(sum(avals) / len(avals), 1)
+            row["altitude_last_m"] = round(avals[-1], 1)
+            if "altitude_min_m" not in row:
+                row["altitude_min_m"] = round(min(avals), 1)
+            if "altitude_max_m" not in row:
+                row["altitude_max_m"] = round(max(avals), 1)
 
         set_float("stress_min", 44304, ndigits=1)
         set_float("stress_max", 44305, ndigits=1)

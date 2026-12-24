@@ -20,7 +20,7 @@ MAX_SAMPLES = 5000
 MAX_SLEEP_SEGMENTS = 20000
 MAX_TRUE_SLEEP_NIGHTS = 1000
 MAX_STRESS_SAMPLES = 5000
-MAX_DICTIONARY_SAMPLES = 10000
+MAX_DICTIONARY_SAMPLES = 60000
 MAX_WORKOUTS = 1000
 MAX_WORKOUT_HR_SAMPLES = 4096
 MAX_TOTAL_WORKOUT_HR_SAMPLES = 16384
@@ -32,8 +32,10 @@ MAX_ECG_WAVEFORM_B64 = 65536
 MAX_PAYLOAD_BYTES = 8_000_000
 ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
 CHECKPOINT_STREAMS = {
-    "activity", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
-    "skin_temperature", "body_temperature", "workout", "hrv_recheck", "skin_recheck", "body_recheck",
+    "activity", "activity_backfill", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
+    "skin_temperature", "body_temperature", "altitude", "emotion", "osa", "workout",
+    "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck",
+    "emotion_recheck", "osa_recheck",
 }
 SPORT_NAMES = {
     140: "力量训练",
@@ -99,6 +101,8 @@ def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
             "hr_count": 0,
             "hr_last": None,
             "_hr_last_ms": 0,
+            "hr_rest": None,
+            "_hr_rest_last_ms": 0,
             "spo2_min": None,
             "spo2_max": None,
             "spo2_sum": 0.0,
@@ -119,6 +123,12 @@ def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
             "temp_sum": 0.0,
             "temp_count": 0,
             "temp_last": None,
+            "altitude_min": None,
+            "altitude_max": None,
+            "altitude_sum": 0.0,
+            "altitude_count": 0,
+            "altitude_last": None,
+            "_altitude_last_ms": 0,
             "sleep_total_min": 0.0,
             "sleep_deep_min": 0.0,
             "sleep_light_min": 0.0,
@@ -410,6 +420,10 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     hrv_count = 0
     wrist_count = 0
     body_temperature_count = 0
+    altitude_count = 0
+    emotion_count = 0
+    osa_count = 0
+    sleep_apnea_rows: list[dict] = []
     workout_heart_rate_count = 0
     workout_gps_point_count = 0
     workout_rows: list[dict] = []
@@ -489,6 +503,20 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "ts_iso": _iso(start),
                 "value": float(heart_rate),
                 "unit": "次/分",
+            }
+
+        resting_hr = _integer(item.get("resting_hr"), 220, 25)
+        if resting_hr is not None:
+            if start >= bucket["_hr_rest_last_ms"]:
+                bucket["hr_rest"] = float(resting_hr)
+                bucket["_hr_rest_last_ms"] = start
+            vitals[("resting_hr", start)] = {
+                "metric": "resting_hr",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(resting_hr),
+                "unit": "bpm",
             }
 
         spo2 = _integer(item.get("spo2"), 100, 50)
@@ -587,6 +615,64 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(value),
                 "unit": "°C",
             }
+        elif metric == "altitude" and -1000 <= value <= 10000:
+            alt_val = round(float(value), 1)
+            altitude_count += 1
+            dictionary_count += 1
+            _extreme(bucket, "altitude", alt_val)
+            bucket["altitude_sum"] += alt_val
+            bucket["altitude_count"] += 1
+            if start >= bucket["_altitude_last_ms"]:
+                bucket["_altitude_last_ms"] = start
+                bucket["altitude_last"] = alt_val
+            vitals[("altitude", start)] = {
+                "metric": "altitude",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": alt_val,
+                "unit": "m",
+            }
+        elif metric == "emotion_status" and 1 <= round(float(value)) <= 3:
+            emo_val = float(round(float(value)))
+            emotion_count += 1
+            dictionary_count += 1
+            vitals[("emotion_status", start)] = {
+                "metric": "emotion_status",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": emo_val,
+                "unit": "level",
+            }
+        elif metric in ("emotion_valence", "emotion_arousal") and 0 <= float(value) <= 100:
+            score_val = round(float(value), 3)
+            dictionary_count += 1
+            vitals[(metric, start)] = {
+                "metric": metric,
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": score_val,
+                "unit": "score",
+            }
+        elif metric == "osa_level" and 0 <= round(float(value)) <= 10:
+            osa_code = int(round(float(value)))
+            osa_count += 1
+            dictionary_count += 1
+            vitals[("osa_level", start)] = {
+                "metric": "osa_level",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": float(osa_code),
+                "unit": "level",
+            }
+            sleep_apnea_rows.append({
+                "start_ms": start,
+                "end_ms": start,
+                "risk_code": osa_code,
+            })
 
     for item in raw_workouts:
         if not isinstance(item, dict):
@@ -827,12 +913,10 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     )
 
     totals = payload.get("daily_totals")
-    exact_day = None
     if isinstance(totals, dict):
         start = _valid_ms(totals.get("start_ms"), now_ms)
         if start is not None:
             date = _date(start)
-            exact_day = date
             bucket = _daily_bucket(daily, date)
             steps = _integer(totals.get("steps"), 200_000)
             calories = _integer(totals.get("calories_kcal"), 100_000_000)
@@ -866,6 +950,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             else None,
             "hr_max": bucket["hr_max"],
             "hr_last": bucket["hr_last"],
+            "hr_rest": bucket["hr_rest"],
             "spo2_min": bucket["spo2_min"],
             "spo2_avg": round(bucket["spo2_sum"] / bucket["spo2_count"], 1)
             if bucket["spo2_count"]
@@ -891,6 +976,12 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             else None,
             "temp_max": bucket["temp_max"],
             "temp_last": bucket["temp_last"],
+            "altitude_min_m": bucket["altitude_min"],
+            "altitude_avg_m": round(bucket["altitude_sum"] / bucket["altitude_count"], 1)
+            if bucket["altitude_count"]
+            else None,
+            "altitude_max_m": bucket["altitude_max"],
+            "altitude_last_m": bucket["altitude_last"],
             "sleep_total_min": round(bucket["sleep_total_min"], 1) or None,
             "sleep_deep_min": round(bucket["sleep_deep_min"], 1) or None,
             "sleep_light_min": round(bucket["sleep_light_min"], 1) or None,
@@ -929,6 +1020,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "vitals_points": vital_rows,
         "workouts": workout_rows,
         "ecg_records": ecg_rows,
+        "sleep_apnea_results": sleep_apnea_rows,
         "sync_meta": {
             "watch_independent_last_sync_ms": str(now_ms),
             "watch_independent_source": "watch_independent_v1",
@@ -936,7 +1028,6 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "synced_at_ms": now_ms,
         "watch_sync_checkpoints": checkpoints,
         "watch_activity_minutes": cached_activity,
-        "watch_activity_exact_day": exact_day,
         "watch_workout_heart_ready": ready_workouts,
         "watch_workout_heart_samples": workout_heart_rows,
         "watch_workout_backlog": workout_backlog,
@@ -961,6 +1052,9 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "hrv_samples": hrv_count,
         "wrist_temperature_samples": wrist_count,
         "body_temperature_samples": body_temperature_count,
+        "altitude_samples": altitude_count,
+        "emotion_samples": emotion_count,
+        "osa_samples": osa_count,
         "workouts": len(workout_rows),
         "workout_heart_rate_samples": workout_heart_rate_count,
         "workout_gps_points": workout_gps_point_count,

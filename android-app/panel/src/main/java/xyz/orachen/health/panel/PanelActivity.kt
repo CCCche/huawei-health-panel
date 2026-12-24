@@ -585,8 +585,19 @@ class PanelActivity : AppCompatActivity() {
             clearCacheIfAppUpgraded(this)
             addJavascriptInterface(PanelNativeBridge(), "__panelNative")
             webViewClient = object : WebViewClient() {
+                // WebView also finishes same-document history updates. A card tap
+                // does both replaceState and pushState, neither loads a new page.
+                private var needsPageSetup = true
+
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    needsPageSetup = true
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
+                    if (!needsPageSetup) return
+                    needsPageSetup = false
                     pushSafeInsetsToWeb()
                     pushSyncStateToWeb(PanelSyncManager.currentState(applicationContext))
                     view.evaluateJavascript(NativeBackBridge.SYNC_STATE_JS, null)

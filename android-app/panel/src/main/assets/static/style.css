@@ -8267,3 +8267,35 @@ html[data-theme-reveal="zoom"]::view-transition-new(root) {
   font-size: 12.5px;
   padding: 2px 0;
 }
+
+/* Date stepper circular arrows: centered SVG chevron & crisp circular rim in both light/dark themes */
+:is(.stepper-arrow, .circle-step-btn) {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--glass-control);
+  background-clip: border-box;
+  box-shadow: var(--glass-outline-shadow);
+  color: var(--text);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+:is(.stepper-arrow, .circle-step-btn) svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  flex-shrink: 0;
+}
+
+:is(.stepper-arrow, .circle-step-btn):disabled {
+  opacity: 0.34;
+  cursor: default;
+}

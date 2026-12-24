@@ -22,6 +22,10 @@ internal object WatchDevicePreferences {
     private const val KEY_INTERACTION_RESULT = "interaction_result"
     private const val KEY_LAST_BATTERY = "last_battery"
     private const val KEY_COMPATIBILITY = "compatibility_profile"
+    private const val KEY_ACCOUNT_ID = "huawei_account_id"
+    private const val KEY_ACCOUNT_ID_PROBED_AT = "huawei_account_id_probed_at_ms"
+    private const val ACCOUNT_ID_RETRY_INTERVAL_MS = 60 * 60 * 1000L
+    private val OLD_USER_ID_REGEX = Regex("""name="old_user_id">([0-9]{6,32})</string>""")
 
     fun device(context: Context): SavedWatchDevice? {
         val preferences = preferences(context)
@@ -133,6 +137,52 @@ internal object WatchDevicePreferences {
 
     fun lastSyncSucceeded(context: Context): Boolean =
         preferences(context).getBoolean(KEY_HEALTH_SUCCESS, false)
+
+    fun accountId(context: Context): String? {
+        val preferences = preferences(context)
+        val cached = preferences.getString(KEY_ACCOUNT_ID, null)?.trim()
+        if (!cached.isNullOrEmpty() && cached.length >= 6 && cached.all(Char::isDigit)) {
+            return cached
+        }
+        val now = System.currentTimeMillis()
+        val lastProbed = preferences.getLong(KEY_ACCOUNT_ID_PROBED_AT, 0L)
+        if (lastProbed > 0L && now - lastProbed < ACCOUNT_ID_RETRY_INTERVAL_MS) {
+            return null
+        }
+        val probed = probeHuaweiHealthAccountId()
+        preferences.edit()
+            .putLong(KEY_ACCOUNT_ID_PROBED_AT, now)
+            .apply {
+                if (probed != null) putString(KEY_ACCOUNT_ID, probed)
+            }
+            .apply()
+        return probed
+    }
+
+    fun setAccountId(context: Context, accountId: String?) {
+        val cleaned = accountId?.trim()?.takeIf { it.length >= 6 && it.all(Char::isDigit) }
+        preferences(context).edit()
+            .putLong(KEY_ACCOUNT_ID_PROBED_AT, System.currentTimeMillis())
+            .apply {
+                if (cleaned != null) putString(KEY_ACCOUNT_ID, cleaned)
+                else remove(KEY_ACCOUNT_ID)
+            }
+            .commit()
+    }
+
+    private fun probeHuaweiHealthAccountId(): String? = runCatching {
+        val process = ProcessBuilder(
+            "su",
+            "-M",
+            "-c",
+            "cat /data/data/com.huawei.health/shared_prefs/login_data.xml",
+        ).redirectErrorStream(true).start()
+        val xml = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val exit = process.waitFor()
+        if (exit != 0) return null
+        OLD_USER_ID_REGEX.find(xml)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.length >= 6 && it.all(Char::isDigit) }
+    }.getOrNull()
 
     fun lastSyncMessage(context: Context): String? =
         preferences(context).getString(KEY_HEALTH_MESSAGE, null)

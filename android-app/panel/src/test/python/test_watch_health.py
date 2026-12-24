@@ -370,6 +370,29 @@ class WatchHealthImportTest(unittest.TestCase):
                 ).fetchall(),
             )
 
+    def test_partial_watch_totals_and_nap_preserve_imported_day(self):
+        with closing(open_health_db(self.database)) as con, con:
+            con.execute("""INSERT INTO daily_summary
+                (date, steps, distance_m, calories_kcal, sleep_total_min, sleep_rem_min, updated_at_ms)
+                VALUES ('2026-12-19', 8000, 4500, 320, 420, 80, 0)""")
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "watch_checkpoint_key": "1" * 64,
+            "watch_history_checks": {"activity_backfill": self.day_0505},
+            "daily_totals": {"start_ms": self.day_start, "steps": 12, "distance_m": 0},
+            "activity_samples": [{"start_ms": self.day_0505, "steps": 20, "calories_mcal": 1000}],
+            "sleep_segments": [{"start_ms": self.day_start, "end_ms": self.day_start + 1200000, "stage": "nap"}],
+        }
+        for _ in range(2):
+            import_watch_health(self.database, json.dumps(payload))
+        with closing(sqlite3.connect(self.database)) as con:
+            self.assertEqual((8000, 4500, 320, 420, 80, 20), con.execute("""
+                SELECT steps, distance_m, calories_kcal, sleep_total_min, sleep_rem_min,
+                sleep_nap_min FROM daily_summary""").fetchone())
+        state = json.loads(watch_health_sync_state(self.database, "1" * 64, self.captured))
+        self.assertEqual(self.day_0505, state["checks"]["activity_backfill"])
+
     def test_incremental_minutes_and_vitals_update_without_erasing_the_day(self):
         key = "1" * 64
         base = {

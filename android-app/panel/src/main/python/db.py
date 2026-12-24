@@ -110,6 +110,10 @@ CREATE TABLE IF NOT EXISTS daily_summary (
     temp_max REAL,
     temp_last REAL,
     skin_temp_baseline_delta REAL,
+    altitude_min_m REAL,
+    altitude_avg_m REAL,
+    altitude_max_m REAL,
+    altitude_last_m REAL,
     updated_at_ms INTEGER NOT NULL
 );
 
@@ -317,6 +321,7 @@ DAILY_COLS = [
     "sleep_avg_spo2", "sleep_avg_breath_rate", "sleep_snore_freq",
     "vo2max", "training_load", "running_index",
     "temp_min", "temp_avg", "temp_max", "temp_last", "skin_temp_baseline_delta",
+    "altitude_min_m", "altitude_avg_m", "altitude_max_m", "altitude_last_m",
     "updated_at_ms",
 ]
 
@@ -361,7 +366,8 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
     con.executescript(BODY_COMP_SCHEMA_SQL)
     existing = {r[1] for r in con.execute("PRAGMA table_info(daily_summary);").fetchall()}
     for col in ("vo2max", "training_load", "running_index", "temp_min", "temp_avg", "temp_max",
-                "temp_last", "skin_temp_baseline_delta"):
+                "temp_last", "skin_temp_baseline_delta",
+                "altitude_min_m", "altitude_avg_m", "altitude_max_m", "altitude_last_m"):
         if col not in existing:
             con.execute(f"ALTER TABLE daily_summary ADD COLUMN {col} REAL;")
     con.commit()
@@ -390,6 +396,7 @@ def _build_upsert_sql(
     pk_cols: list[str],
     coalesce_cols: set[str] | None = None,
     preserve_positive_cols: set[str] | None = None,
+    cumulative_cols: tuple[str, ...] = (),
 ) -> str:
     placeholders = ",".join("?" for _ in cols)
     col_list = ",".join(cols)
@@ -400,7 +407,10 @@ def _build_upsert_sql(
     for c in cols:
         if c in pk_cols:
             continue
-        if c in preserve_positive_cols:
+        if c in cumulative_cols:
+            updates.append(f"{c} = CASE WHEN {table}.{c} > excluded.{c} THEN {table}.{c} "
+                           f"ELSE coalesce(excluded.{c}, {table}.{c}) END")
+        elif c in preserve_positive_cols:
             updates.append(
                 f"{c} = CASE WHEN excluded.{c} > 0 THEN excluded.{c} ELSE {table}.{c} END"
             )
@@ -430,7 +440,18 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         daily_rows = payload.get("daily_summary") or []
         if daily_rows:
             # Preserve existing non-null columns when partial updates arrive
-            sql = _build_upsert_sql("daily_summary", DAILY_COLS, ["date"], coalesce_cols=set(DAILY_COLS) - {"date", "updated_at_ms"})
+            watch = "watch_activity_minutes" in payload
+            cumulative = ("steps", "distance_m", "calories_kcal", "active_duration_s", "active_hours")
+            sql = _build_upsert_sql(
+                "daily_summary", DAILY_COLS, ["date"],
+                coalesce_cols=set(DAILY_COLS) - {"date", "updated_at_ms"},
+                cumulative_cols=cumulative if watch else (),
+            )
+            if watch:
+                # Only accepted sleep sessions may change stage totals.
+                stages = {"sleep_total_min", "sleep_deep_min", "sleep_light_min",
+                          "sleep_rem_min", "sleep_awake_min", "sleep_nap_min"}
+                daily_rows = [{k: v for k, v in row.items() if k not in stages} for row in daily_rows]
             vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in DAILY_COLS) for row in daily_rows]
             con.executemany(sql, vals)
             counts["daily_summary"] = len(vals)
@@ -470,7 +491,6 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                        distance_m = coalesce(excluded.distance_m, watch_activity_minutes.distance_m)""",
                 watch_activity,
             )
-            exact_day = payload.get("watch_activity_exact_day")
             for device_key, date in {(item[0], item[2]) for item in watch_activity}:
                 totals = con.execute(
                     """SELECT sum(steps), round(sum(calories_mcal) / 1000.0, 2), sum(distance_m),
@@ -479,17 +499,16 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                        FROM watch_activity_minutes WHERE device_key = ? AND date = ?""",
                     (device_key, date),
                 ).fetchone()
-                if date != exact_day:
-                    # The first cached day may only cover the tail of a device history window.
-                    # Preserve previously stored totals that include uncached minutes.
-                    con.execute(
-                        """UPDATE daily_summary SET
-                               steps = max(coalesce(steps, ?), coalesce(?, steps)),
-                               calories_kcal = max(coalesce(calories_kcal, ?), coalesce(?, calories_kcal)),
-                               distance_m = max(coalesce(distance_m, ?), coalesce(?, distance_m))
-                           WHERE date = ?""",
-                        (totals[0], totals[0], totals[1], totals[1], totals[2], totals[2], date),
-                    )
+                # The first cached day may only cover the tail of a device history window.
+                # Preserve previously stored totals that include uncached minutes.
+                con.execute(
+                    """UPDATE daily_summary SET
+                           steps = max(coalesce(steps, ?), coalesce(?, steps)),
+                           calories_kcal = max(coalesce(calories_kcal, ?), coalesce(?, calories_kcal)),
+                           distance_m = max(coalesce(distance_m, ?), coalesce(?, distance_m))
+                       WHERE date = ?""",
+                    (totals[0], totals[0], totals[1], totals[1], totals[2], totals[2], date),
+                )
                 con.execute(
                     """UPDATE daily_summary SET active_duration_s = max(coalesce(active_duration_s, 0), ?),
                               active_hours = max(coalesce(active_hours, 0), ?) WHERE date = ?""",
@@ -525,13 +544,44 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         # Incremental payloads contain only the new or revised samples. Recompute touched
         # summaries from all saved points; traffic from an unrelated stream cannot zero a day.
         watch_metrics = {
-            "heart_rate": ("hr", 1), "spo2": ("spo2", 1), "stress": ("stress", 1),
-            "hrv_rmssd": ("hrv", 1), "body_temperature": ("temp", 2),
+            "heart_rate": ("hr", "", 1), "spo2": ("spo2", "", 1), "stress": ("stress", "", 1),
+            "hrv_rmssd": ("hrv", "", 1), "body_temperature": ("temp", "", 2),
+            "altitude": ("altitude", "_m", 1),
         }
         for date, metric in payload.get("refresh_watch_vitals_days") or ():
+            if metric == "resting_hr":
+                rhr = con.execute(
+                    """SELECT value FROM vitals_points
+                       WHERE date = ? AND metric = 'resting_hr'
+                       ORDER BY ts_ms DESC LIMIT 1""",
+                    (date,),
+                ).fetchone()
+                if rhr and rhr[0] is not None:
+                    con.execute(
+                        "UPDATE daily_summary SET hr_rest = ? WHERE date = ?",
+                        (round(float(rhr[0]), 1), date),
+                    )
+                continue
+            if metric == "emotion_status":
+                emo = con.execute(
+                    """SELECT count(*),
+                              sum(CASE WHEN round(value) = 2 THEN 1 ELSE 0 END),
+                              sum(CASE WHEN round(value) = 3 THEN 1 ELSE 0 END),
+                              sum(CASE WHEN round(value) = 1 THEN 1 ELSE 0 END)
+                       FROM vitals_points WHERE date = ? AND metric = 'emotion_status'""",
+                    (date,),
+                ).fetchone()
+                if emo and emo[0]:
+                    con.execute(
+                        """UPDATE daily_summary SET emotion_total_count = ?,
+                           emotion_peace_count = ?, emotion_pleasant_count = ?,
+                           emotion_unpleasant_count = ? WHERE date = ?""",
+                        (emo[0], emo[1] or 0, emo[2] or 0, emo[3] or 0, date),
+                    )
+                continue
             if metric not in watch_metrics:
                 continue
-            prefix, digits = watch_metrics[metric]
+            prefix, suffix, digits = watch_metrics[metric]
             summary = con.execute(
                 """SELECT min(value), round(avg(value), ?), max(value), count(*),
                           (SELECT value FROM vitals_points WHERE date = ? AND metric = ?
@@ -546,12 +596,12 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             if metric == "stress":
                 values.append(summary[3])
             con.execute(
-                f"""UPDATE daily_summary SET {prefix}_min = ?, {prefix}_avg = ?,
-                   {prefix}_max = ?, {prefix}_last = ?{count_column} WHERE date = ?""",
+                f"""UPDATE daily_summary SET {prefix}_min{suffix} = ?, {prefix}_avg{suffix} = ?,
+                   {prefix}_max{suffix} = ?, {prefix}_last{suffix} = ?{count_column} WHERE date = ?""",
                 (*values, date),
             )
 
-        for date in payload.get("refresh_watch_sleep_days") or ():
+        for date in {row["date"] for row in sleep_rows}.intersection(payload.get("refresh_watch_sleep_days") or ()):
             summary = con.execute(
                 """SELECT sum(CASE WHEN session_type = 'night' THEN total_sleep_min END),
                           sum(CASE WHEN session_type = 'night' THEN deep_min END),
@@ -570,8 +620,8 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 (date,),
             ).fetchone()
             con.execute(
-                """UPDATE daily_summary SET sleep_total_min = ?, sleep_deep_min = ?, sleep_light_min = ?,
-                   sleep_rem_min = ?, sleep_awake_min = ?, sleep_nap_min = ? WHERE date = ?""",
+                """UPDATE daily_summary SET sleep_total_min = coalesce(?, sleep_total_min), sleep_deep_min = coalesce(?, sleep_deep_min), sleep_light_min = coalesce(?, sleep_light_min),
+                   sleep_rem_min = coalesce(?, sleep_rem_min), sleep_awake_min = coalesce(?, sleep_awake_min), sleep_nap_min = coalesce(?, sleep_nap_min) WHERE date = ?""",
                 (*summary, date),
             )
 
