@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Rect
@@ -111,6 +112,58 @@ class PanelActivity : AppCompatActivity() {
 
     private val watchPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         watchSync.onPermissionResult(granted)
+    }
+
+    private val customBackgroundImagePicker = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            notifyUser("正在处理背景图片…")
+            worker.execute {
+                val dataUrl = runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    var sample = 1
+                    val maxSide = 1280
+                    while (bounds.outWidth / sample > maxSide * 2 || bounds.outHeight / sample > maxSide * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val decoded = contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    } ?: return@runCatching null
+                    val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
+                        val ratio = maxSide.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                        val nw = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                        val nh = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    } else {
+                        decoded
+                    }
+                    val baos = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    scaled.recycle()
+                    "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                }.getOrNull()
+                if (dataUrl.isNullOrEmpty()) {
+                    notifyUser("无法读取这张图片，请换一张图片重试")
+                } else {
+                    val quoted = JSONObject.quote(dataUrl)
+                    runOnUiThread {
+                        if (::web.isInitialized && !isDestroyed) {
+                            web.evaluateJavascript(
+                                "window.__onCustomBackgroundPicked?.($quoted)",
+                                null,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private val watchDeviceImagePicker = registerForActivityResult(
@@ -765,6 +818,13 @@ class PanelActivity : AppCompatActivity() {
                         )
                     }
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun pickCustomBackgroundImage() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                customBackgroundImagePicker.launch("image/*")
             }
         }
 

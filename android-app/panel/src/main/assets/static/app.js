@@ -878,6 +878,263 @@
   document.querySelectorAll("#more-theme-segmented .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTheme(btn.dataset.themeVal, btn));
   });
+
+  // ── Custom Background Settings ──────────────────────────────────────
+  const CUSTOM_BG_KEY = "hwh_custom_bg";
+  const CUSTOM_BG_IMG_KEY = "hwh_custom_bg_image";
+  const CUSTOM_BG_LABELS = {
+    default: "默认液态渐变",
+    aurora: "极光青蓝",
+    sunset: "暖霞珊瑚",
+    forest: "林间翠绿",
+    lavender: "暮色薰衣草",
+    minimal: "纯净极简",
+  };
+
+  function readCustomBgConfig() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CUSTOM_BG_KEY) || "null");
+      if (parsed && typeof parsed === "object") {
+        return {
+          type: parsed.type === "image" ? "image" : "preset",
+          preset: CUSTOM_BG_LABELS[parsed.preset] ? parsed.preset : "default",
+          blur: Number.isFinite(Number(parsed.blur)) ? Math.max(0, Math.min(24, Number(parsed.blur))) : 8,
+          dim: Number.isFinite(Number(parsed.dim)) ? Math.max(0, Math.min(70, Number(parsed.dim))) : 25,
+        };
+      }
+    } catch (_) {}
+    return { type: "preset", preset: "default", blur: 8, dim: 25 };
+  }
+
+  function saveCustomBgConfig(cfg) {
+    try {
+      localStorage.setItem(CUSTOM_BG_KEY, JSON.stringify(cfg));
+    } catch (_) {}
+  }
+
+  function applyCustomBackground(cfg) {
+    const config = cfg || readCustomBgConfig();
+    const imgData = (() => {
+      try { return localStorage.getItem(CUSTOM_BG_IMG_KEY) || ""; } catch (_) { return ""; }
+    })();
+    const docEl = document.documentElement;
+    const bgImgEl = $("custom-bg-image");
+    const useImage = config.type === "image" && Boolean(imgData);
+
+    if (useImage) {
+      docEl.dataset.bgMode = "image";
+      delete docEl.dataset.bgPreset;
+      docEl.style.setProperty("--custom-bg-blur", `${config.blur}px`);
+      docEl.style.setProperty("--custom-bg-dim", (config.dim / 100).toFixed(2));
+      if (bgImgEl) bgImgEl.style.backgroundImage = `url("${imgData.replace(/"/g, "%22")}")`;
+    } else {
+      delete docEl.dataset.bgMode;
+      if (config.preset && config.preset !== "default") {
+        docEl.dataset.bgPreset = config.preset;
+      } else {
+        delete docEl.dataset.bgPreset;
+      }
+      if (bgImgEl) bgImgEl.style.backgroundImage = "";
+    }
+
+    const summaryEl = $("custom-bg-summary");
+    if (summaryEl) {
+      summaryEl.textContent = useImage
+        ? `自定义图片（模糊 ${config.blur}px · 遮罩 ${config.dim}%）`
+        : (CUSTOM_BG_LABELS[config.preset] || CUSTOM_BG_LABELS.default);
+    }
+
+    document.querySelectorAll("#custom-bg-presets .custom-bg-swatch").forEach((btn) => {
+      const active = !useImage && btn.dataset.bgPreset === config.preset;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+
+    const previewWrap = $("custom-bg-preview-wrap");
+    const previewImg = $("custom-bg-preview-img");
+    const imgControls = $("custom-bg-image-controls");
+    const clearBtn = $("custom-bg-clear-btn");
+    const imgStatus = $("custom-bg-image-status");
+    if (imgData) {
+      if (previewImg) previewImg.src = imgData;
+      previewWrap?.classList.remove("hidden");
+      imgControls?.classList.remove("hidden");
+      clearBtn?.classList.remove("hidden");
+      if (imgStatus) imgStatus.textContent = useImage ? "当前正在使用自定义图片" : "已保存自定义图片，点击可重新启用";
+    } else {
+      if (previewImg) previewImg.removeAttribute("src");
+      previewWrap?.classList.add("hidden");
+      imgControls?.classList.add("hidden");
+      clearBtn?.classList.add("hidden");
+      if (imgStatus) imgStatus.textContent = "未选择自定义图片";
+    }
+
+    const blurRange = $("custom-bg-blur-range");
+    const blurVal = $("custom-bg-blur-val");
+    const dimRange = $("custom-bg-dim-range");
+    const dimVal = $("custom-bg-dim-val");
+    if (blurRange) blurRange.value = String(config.blur);
+    if (blurVal) blurVal.textContent = `${config.blur} px`;
+    if (dimRange) dimRange.value = String(config.dim);
+    if (dimVal) dimVal.textContent = `${config.dim}%`;
+  }
+
+  function setCustomBackgroundImageData(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) {
+      showToast("无法读取该图片，请换一张图片重试");
+      return;
+    }
+    try {
+      localStorage.setItem(CUSTOM_BG_IMG_KEY, dataUrl);
+    } catch (_) {
+      showToast("图片体积过大，请选择较小的图片");
+      return;
+    }
+    const cfg = readCustomBgConfig();
+    cfg.type = "image";
+    saveCustomBgConfig(cfg);
+    applyCustomBackground(cfg);
+    showToast("自定义背景已更新");
+  }
+
+  function compressImageFileToDataUrl(file, cb) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1280;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxSide || h > maxSide) {
+          const scale = maxSide / Math.max(w, h);
+          w = Math.max(1, Math.round(w * scale));
+          h = Math.max(1, Math.round(h * scale));
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          cb(String(reader.result || ""));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        cb(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.onerror = () => cb("");
+      img.src = String(reader.result || "");
+    };
+    reader.onerror = () => cb("");
+    reader.readAsDataURL(file);
+  }
+
+  window.__onCustomBackgroundPicked = (dataUrl) => {
+    setCustomBackgroundImageData(dataUrl);
+  };
+
+  const customBgDialog = $("custom-bg-dialog");
+  $("custom-bg-settings-open")?.addEventListener("click", () => {
+    applyCustomBackground();
+    if (customBgDialog && !customBgDialog.open) customBgDialog.showModal();
+  });
+  $("custom-bg-dialog-close")?.addEventListener("click", () => customBgDialog?.close());
+  customBgDialog?.addEventListener("click", (event) => {
+    if (event.target === customBgDialog) customBgDialog.close();
+  });
+
+  document.querySelectorAll("#custom-bg-presets .custom-bg-swatch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cfg = readCustomBgConfig();
+      cfg.type = "preset";
+      cfg.preset = btn.dataset.bgPreset || "default";
+      saveCustomBgConfig(cfg);
+      applyCustomBackground(cfg);
+    });
+  });
+
+  $("custom-bg-pick-btn")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.pickCustomBackgroundImage === "function") {
+      window.__panelNative.pickCustomBackgroundImage();
+      return;
+    }
+    $("custom-bg-file-input")?.click();
+  });
+
+  $("custom-bg-file-input")?.addEventListener("change", (event) => {
+    const file = event.target?.files?.[0];
+    if (event.target) event.target.value = "";
+    if (!file) return;
+    compressImageFileToDataUrl(file, (dataUrl) => setCustomBackgroundImageData(dataUrl));
+  });
+
+  $("custom-bg-preview-img")?.addEventListener("click", () => {
+    const cfg = readCustomBgConfig();
+    if (cfg.type !== "image") {
+      cfg.type = "image";
+      saveCustomBgConfig(cfg);
+      applyCustomBackground(cfg);
+    }
+  });
+
+  $("custom-bg-clear-btn")?.addEventListener("click", () => {
+    try { localStorage.removeItem(CUSTOM_BG_IMG_KEY); } catch (_) {}
+    const cfg = readCustomBgConfig();
+    cfg.type = "preset";
+    saveCustomBgConfig(cfg);
+    applyCustomBackground(cfg);
+    showToast("已清除自定义背景图片");
+  });
+
+  $("custom-bg-blur-range")?.addEventListener("input", (event) => {
+    const cfg = readCustomBgConfig();
+    cfg.type = "image";
+    cfg.blur = Math.max(0, Math.min(24, Number(event.target.value) || 0));
+    saveCustomBgConfig(cfg);
+    applyCustomBackground(cfg);
+  });
+
+  $("custom-bg-dim-range")?.addEventListener("input", (event) => {
+    const cfg = readCustomBgConfig();
+    cfg.type = "image";
+    cfg.dim = Math.max(0, Math.min(70, Number(event.target.value) || 0));
+    saveCustomBgConfig(cfg);
+    applyCustomBackground(cfg);
+  });
+
+  applyCustomBackground();
+
+  // ── Scroll-Driven Top Bar Morph (Capsule -> Progressive Blur) ───────
+  (() => {
+    const docEl = document.documentElement;
+    let rafId = 0;
+    const MAX_SCROLL = 72;
+
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+    function updateHeaderMorph() {
+      rafId = 0;
+      const y = Math.max(0, window.scrollY || document.documentElement.scrollTop || 0);
+      const raw = Math.min(1, y / MAX_SCROLL);
+      const p = easeOutCubic(raw);
+      const shift = easeInOutCubic(raw);
+      docEl.style.setProperty("--hdr-p", p.toFixed(4));
+      docEl.style.setProperty("--hdr-shift", shift.toFixed(4));
+      if (raw > 0.005) {
+        docEl.dataset.hdrScrolled = "1";
+      } else {
+        delete docEl.dataset.hdrScrolled;
+      }
+    }
+
+    function scheduleHeaderMorph() {
+      if (!rafId) rafId = requestAnimationFrame(updateHeaderMorph);
+    }
+
+    window.addEventListener("scroll", scheduleHeaderMorph, { passive: true });
+    window.addEventListener("resize", scheduleHeaderMorph, { passive: true });
+    updateHeaderMorph();
+  })();
   const onSystemThemeChange = () => {
     if (getThemeMode() === "system" && resolveTheme("system") !== getTheme()) {
       applyTheme("system", { persist: false });
@@ -11011,8 +11268,98 @@
   function syncSleepBreakdownSlot(data, p) {
     const brSlot = $("md-sleep-breakdown-slot");
     if (!brSlot) return;
-    const show = data && data.metric === "sleep" && data.scope === "D" && detailState?.sleepMode !== "summary";
-    brSlot.innerHTML = show ? renderSleepStageBreakdownHtml(data.sleep_detail, p) : "";
+    brSlot.innerHTML = "";
+  }
+
+  function renderSleepRingCard(data, p, cardIdx, animCls) {
+    const slp = data?.sleep_detail;
+    if (!slp) return "";
+    const stages = [
+      { label: "深度睡眠", min: Number(slp.deep_min || 0), color: p.deep },
+      { label: "核心睡眠", min: Number(slp.light_min || 0), color: p.lightSleep },
+      { label: "快速眼动", min: Number(slp.rem_min || 0), color: p.rem },
+      { label: "清醒", min: Number(slp.awake_min || 0), color: p.awake },
+    ];
+    const totalMin = stages.reduce((sum, s) => sum + s.min, 0);
+    const positiveCount = stages.filter((s) => s.min > 0).length;
+    let offset = 0;
+    const stageSegments = totalMin > 0
+      ? stages.map((s) => {
+          const pct = (s.min / totalMin) * 100;
+          if (pct <= 0) return "";
+          const gap = positiveCount <= 1 ? 0 : Math.min(3.3, pct * 0.8);
+          const ring = `<circle cx="64" cy="64" r="50" pathLength="100" stroke="${s.color}"
+            stroke-dasharray="${(pct - gap).toFixed(3)} 100" stroke-dashoffset="${(-offset - gap / 2).toFixed(3)}"/>`;
+          offset += pct;
+          return ring;
+        }).join("")
+      : "";
+
+    const rawScore = data?.hero?.score ?? slp.score;
+    const hasScore = rawScore != null && Number.isFinite(Number(rawScore));
+    const scoreVal = hasScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : 0;
+    const scoreColor = scoreVal >= 80 ? p.green : scoreVal >= 60 ? p.indigo : p.orange;
+    const scoreRing = hasScore && scoreVal > 0
+      ? `<circle cx="64" cy="64" r="50" pathLength="100" stroke="${scoreColor}"
+          stroke-dasharray="${scoreVal} 100" stroke-dashoffset="0"/>`
+      : "";
+
+    const sleepTotalMin = Math.round(Number(slp.deep_min || 0) + Number(slp.light_min || 0) + Number(slp.rem_min || 0));
+    const sleepHrs = sleepTotalMin > 0 ? `${Math.floor(sleepTotalMin / 60)}h ${sleepTotalMin % 60}m` : "—";
+    const scoreGrade = !hasScore
+      ? "暂无评分"
+      : scoreVal >= 85
+        ? "睡眠质量优秀"
+        : scoreVal >= 70
+          ? "睡眠质量良好"
+          : scoreVal >= 60
+            ? "睡眠质量一般"
+            : "睡眠有待改善";
+    const deepPct = totalMin > 0 ? Math.round((Number(slp.deep_min || 0) / totalMin) * 100) : 0;
+
+    const fmtCompactHm = (m) => {
+      const n = Math.max(0, Math.round(Number(m || 0)));
+      const h = Math.floor(n / 60);
+      const r = n % 60;
+      return h > 0 ? `${h}h${r}m` : `${r}m`;
+    };
+    const legendHtml = stages.map((s) => {
+      const pct = totalMin > 0 ? Math.round((s.min / totalMin) * 100) : 0;
+      return `<div>
+        <dt><span class="sleep-ring-dot" style="background:${s.color}"></span>${s.label}</dt>
+        <dd><span class="sleep-ring-dur">${fmtCompactHm(s.min)}</span><span class="sleep-ring-pct">${pct}%</span></dd>
+      </div>`;
+    }).join("");
+
+    const isDayScope = data?.scope === "D";
+    return `<section class="card sleep-ring-card ${animCls}" style="--card-idx:${cardIdx}">
+      <h3 class="card-title">睡眠构成与评分</h3>
+      <div class="sleep-ring-section">
+        <svg class="bc-donut sleep-ring-svg" viewBox="0 0 128 128" role="img" aria-label="各阶段睡眠时长占比环形图">
+          <g transform="rotate(-90 64 64)" fill="none" stroke-width="9" stroke-linecap="round">
+            <circle cx="64" cy="64" r="50" stroke="var(--border)"/>
+            ${stageSegments}
+          </g>
+          <text x="64" y="57" class="bc-donut-caption">${isDayScope ? "总睡眠" : "日均睡眠"}</text>
+          <text x="64" y="76" class="bc-donut-total sleep-ring-total-sm">${escapeHtml(sleepHrs)}</text>
+        </svg>
+        <dl class="bc-comp-legend sleep-ring-legend">${legendHtml}</dl>
+      </div>
+      <div class="sleep-ring-divider"></div>
+      <div class="sleep-ring-section">
+        <svg class="bc-donut sleep-ring-svg" viewBox="0 0 128 128" role="img" aria-label="睡眠评分环形图">
+          <g transform="rotate(-90 64 64)" fill="none" stroke-width="9" stroke-linecap="round">
+            <circle cx="64" cy="64" r="50" stroke="var(--border)"/>
+            ${scoreRing}
+          </g>
+          <text x="64" y="57" class="bc-donut-caption">${isDayScope ? "睡眠评分" : "平均评分"}</text>
+          <text x="64" y="78" class="bc-donut-total">${hasScore ? `${scoreVal}` : "—"}</text>
+        </svg>
+        <div class="sleep-score-meta">
+          <div class="sleep-score-grade">${scoreGrade}</div>
+        </div>
+      </div>
+    </section>`;
   }
 
   function signedTemperature(value) {
@@ -13055,7 +13402,7 @@
       ? `<span class="status-pill" style="color:${p.green}">${escapeHtml(data.baseline.status)}</span>`
       : data.classification?.label
         ? `<span class="status-pill" style="color:${escapeHtml(data.classification.color || p.green)}">${escapeHtml(data.classification.label)}</span>`
-        : data.hero?.score != null
+        : !isSleep && data.hero?.score != null
           ? `<span class="status-pill sleep-score-badge"><span>睡眠评分</span>${fmtNum(data.hero.score, 0)}</span>`
           : "";
 
@@ -13145,10 +13492,144 @@
                 <span class="dot-badge" style="background:${meta.colorVar}"></span>
                 ${escapeHtml(h.title)}
               </span>
-              <span class="card-note">${escapeHtml(h.badge || "")}</span>
+              <span class="card-note">${isSleep ? "" : escapeHtml(h.badge || "")}</span>
             </div>
             ${h.insight ? `<p class="highlight-insight">${escapeHtml(h.insight)}</p>` : ""}`}
-            <div class="hl-bars">
+            ${
+              isSleep && h.chart_type === "bedtime_line" && Array.isArray(h.bedtime_series) && h.bedtime_series.length
+                ? (() => {
+                    const series = h.bedtime_series;
+                    const avgH = h.avg_bed_h != null ? Number(h.avg_bed_h) : null;
+                    const W = 310;
+                    const H = 152;
+                    const pLeft = 38;
+                    const pRight = W - 10;
+                    const pTop = 22;
+                    const pBot = 122;
+                    const plotW = pRight - pLeft;
+                    const plotH = pBot - pTop;
+                    const validPts = series
+                      .map((s, idx) => ({ ...s, idx }))
+                      .filter((s) => s.hour != null && Number.isFinite(Number(s.hour)));
+                    if (!validPts.length) return "";
+                    const allHs = validPts.map((s) => Number(s.hour));
+                    if (avgH != null) allHs.push(avgH);
+                    let yMin = Math.floor(Math.min(...allHs) - 0.5);
+                    let yMax = Math.ceil(Math.max(...allHs) + 0.5);
+                    if (yMax - yMin < 2) { yMin -= 1; yMax += 1; }
+                    const n = series.length;
+                    const slotW = plotW / Math.max(n, 1);
+                    const mapX = (i) => pLeft + (i + 0.5) * slotW;
+                    const mapY = (hr) => pTop + ((hr - yMin) / Math.max(yMax - yMin, 1e-6)) * plotH;
+                    const fmtHr = (hr) => `${String(((Math.round(hr) % 24) + 24) % 24).padStart(2, "0")}:00`;
+                    const yTicks = [yMin, (yMin + yMax) / 2, yMax];
+                    const gridSvg = yTicks
+                      .map((hr, gi) => {
+                        const y = mapY(hr);
+                        return `
+                          <line x1="${pLeft}" y1="${y.toFixed(1)}" x2="${pRight}" y2="${y.toFixed(1)}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="${gi === 2 ? "none" : "2 3"}"/>
+                          <text x="${pLeft - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="600" fill="${p.text2}">${fmtHr(hr)}</text>
+                        `;
+                      })
+                      .join("");
+                    const coords = validPts.map((pt) => ({ ...pt, x: mapX(pt.idx), y: mapY(Number(pt.hour)) }));
+                    let pathD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+                    for (let i = 0; i < coords.length - 1; i++) {
+                      const p0 = coords[Math.max(0, i - 1)];
+                      const p1 = coords[i];
+                      const p2 = coords[i + 1];
+                      const p3 = coords[Math.min(coords.length - 1, i + 2)];
+                      const cp1x = p1.x + (p2.x - p0.x) / 6;
+                      const cp1y = Math.max(pTop, Math.min(pBot, p1.y + (p2.y - p0.y) / 6));
+                      const cp2x = p2.x - (p3.x - p1.x) / 6;
+                      const cp2y = Math.max(pTop, Math.min(pBot, p2.y - (p3.y - p1.y) / 6));
+                      pathD += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+                    }
+                    const areaD = `${pathD} L ${coords[coords.length - 1].x.toFixed(1)} ${pBot} L ${coords[0].x.toFixed(1)} ${pBot} Z`;
+                    const gradId = `bed-grad-${++svgUid}`;
+                    let avgLineSvg = "";
+                    if (avgH != null) {
+                      const ay = mapY(avgH);
+                      avgLineSvg = `
+                        <line x1="${pLeft}" y1="${ay.toFixed(1)}" x2="${pRight}" y2="${ay.toFixed(1)}" stroke="${p.orange}" stroke-width="1.5" stroke-dasharray="4 3"/>
+                        <text x="${pRight - 2}" y="${(ay - 5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="${p.orange}">均值 ${escapeHtml(h.avg_bed_hm || "")}</text>
+                      `;
+                    }
+                    const dotsSvg = coords
+                      .map((c) => `
+                        <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${c.is_current ? "4.2" : "2.8"}" fill="${c.is_current ? meta.colorVar : p.indigo}" stroke="var(--bg)" stroke-width="1.5"/>
+                        ${c.is_current && c.hm ? `<text x="${c.x.toFixed(1)}" y="${(c.y - 8).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${p.text}">${escapeHtml(c.hm)}</text>` : ""}
+                      `)
+                      .join("");
+                    const xLabelsSvg = series
+                      .map((s, idx) => `<text x="${mapX(idx).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9.5" font-weight="${s.is_current ? "700" : "600"}" fill="${s.is_current ? p.text : p.text2}">${escapeHtml(s.label || "")}</text>`)
+                      .join("");
+                    return `<svg class="hl-compare-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="近7天入睡时间趋势">
+                      <defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${meta.colorVar}" stop-opacity="0.28"/><stop offset="100%" stop-color="${meta.colorVar}" stop-opacity="0.01"/></linearGradient></defs>
+                      ${gridSvg}
+                      <path d="${areaD}" fill="url(#${gradId})"/>
+                      <path d="${pathD}" fill="none" stroke="${meta.colorVar}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                      ${avgLineSvg}
+                      ${dotsSvg}
+                      ${xLabelsSvg}
+                    </svg>`;
+                  })()
+                : isSleep && Array.isArray(h.recent_series) && h.recent_series.length
+                ? (() => {
+                    const series = h.recent_series;
+                    const avgMin = h.avg_min != null ? Number(h.avg_min) : null;
+                    const W = 310;
+                    const H = 148;
+                    const pLeft = 8;
+                    const pRight = W - 8;
+                    const pTop = 24;
+                    const pBot = 120;
+                    const plotW = pRight - pLeft;
+                    const plotH = pBot - pTop;
+                    const vals = series.map((s) => Number(s.min || 0));
+                    const maxV = Math.max(...vals, avgMin || 0, 60) * 1.12;
+                    const n = series.length;
+                    const slotW = plotW / n;
+                    const barW = Math.max(4, Math.min(22, slotW * (n > 14 ? 0.62 : 0.52)));
+                    const showBarVals = n <= 8;
+                    const tickStride = n <= 7 ? 1 : Math.ceil(n / 5);
+                    const gridY = [pTop, pTop + plotH * 0.5, pBot];
+                    const gridSvg = gridY
+                      .map((y) => `<line x1="${pLeft}" y1="${y.toFixed(1)}" x2="${pRight}" y2="${y.toFixed(1)}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="${y === pBot ? "none" : "2 3"}"/>`)
+                      .join("");
+                    const barsSvg = series
+                      .map((s, idx) => {
+                        const v = Number(s.min || 0);
+                        const bh = v > 0 ? Math.max(5, (v / maxV) * plotH) : 3;
+                        const cx = pLeft + (idx + 0.5) * slotW;
+                        const x = cx - barW / 2;
+                        const y = pBot - bh;
+                        const fill = s.is_current ? meta.colorVar : p.indigo;
+                        const op = s.is_current ? "0.96" : (v > 0 ? "0.42" : "0.14");
+                        const hrsText = showBarVals && v > 0 ? `${(v / 60).toFixed(1)}h` : "";
+                        const showTick = idx % tickStride === 0;
+                        const tickSvg = showTick && s.label
+                          ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" font-weight="${s.is_current ? "700" : "600"}" fill="${s.is_current ? p.text : p.text2}">${escapeHtml(s.label)}</text>`
+                          : "";
+                        return `
+                          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="${Math.min(barW / 2, 6).toFixed(1)}" fill="${fill}" opacity="${op}"/>
+                          ${hrsText ? `<text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${s.is_current ? "700" : "600"}" fill="${s.is_current ? p.text : p.text2}">${hrsText}</text>` : ""}
+                          ${tickSvg}
+                        `;
+                      })
+                      .join("");
+                    let avgLineSvg = "";
+                    if (avgMin != null && avgMin > 0) {
+                      const ay = pBot - (avgMin / maxV) * plotH;
+                      const avgLbl = `均值 ${(avgMin / 60).toFixed(1)}h`;
+                      avgLineSvg = `
+                        <line x1="${pLeft}" y1="${ay.toFixed(1)}" x2="${pRight}" y2="${ay.toFixed(1)}" stroke="${p.orange}" stroke-width="1.6" stroke-dasharray="4 3"/>
+                        <text x="${pRight - 2}" y="${(ay - 5).toFixed(1)}" text-anchor="end" font-size="10" font-weight="700" fill="${p.orange}">${avgLbl}</text>
+                      `;
+                    }
+                    return `<svg class="hl-compare-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="近7天睡眠时长与平均趋势">${gridSvg}${barsSvg}${avgLineSvg}</svg>`;
+                  })()
+                : `<div class="hl-bars">
               ${(h.bars || [])
                 .map(
                   (b) => `
@@ -13164,7 +13645,8 @@
               `
                 )
                 .join("")}
-            </div>
+            </div>`
+            }
           </div>
         `
           )
@@ -13193,9 +13675,9 @@
 
       const chartModeToggleHtml = isSleep
         ? `
-          <div id="sleep-mode-seg" class="sleep-mode-seg" role="group" aria-label="睡眠图表视图">
-            <button class="seg-btn ${detailState?.sleepMode !== "summary" ? "active" : ""}" data-smode="stages" aria-pressed="${detailState?.sleepMode !== "summary"}" type="button">${data.scope === "D" ? "阶段分布" : "作息时间"}</button>
-            <button class="seg-btn ${detailState?.sleepMode === "summary" ? "active" : ""}" data-smode="summary" aria-pressed="${detailState?.sleepMode === "summary"}" type="button">${data.scope === "D" ? "各阶段时长占比" : "时长构成"}</button>
+          <div id="sleep-mode-seg" class="sleep-mode-seg${data.scope === "D" ? " hidden" : ""}" role="group" aria-label="睡眠图表视图">
+            <button class="seg-btn ${detailState?.sleepMode !== "summary" ? "active" : ""}" data-smode="stages" aria-pressed="${detailState?.sleepMode !== "summary"}" type="button">作息时间</button>
+            <button class="seg-btn ${detailState?.sleepMode === "summary" ? "active" : ""}" data-smode="summary" aria-pressed="${detailState?.sleepMode === "summary"}" type="button">时长构成</button>
           </div>
         `
         : isHrMetric
@@ -13212,7 +13694,8 @@
             </div>`
             : "";
 
-      const showBreakdown = isSleep && data.scope === "D" && detailState?.sleepMode !== "summary";
+      const sleepRingHtml = isSleep ? renderSleepRingCard(data, p, 1, lowerAnimCls) : "";
+      const showBreakdown = false;
       const chartCardHtml = `
         <div id="detail-chart-card" class="apple-chart-card stagger-card metric-chart-card ${isStress ? "stress-chart-card" : ""}" style="--card-idx:0;--metric-label:${labelColor}">
           <div id="md-period-stepper" class="period-stepper">
@@ -13240,7 +13723,7 @@
         </div>
       `;
 
-      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body" style="--metric-label:${labelColor}">${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}</div>`;
+      body.innerHTML = `${scopeHtml}${chartCardHtml}<div id="detail-lower-stack" class="detail-body" style="--metric-label:${labelColor}">${sleepRingHtml}${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}</div>`;
       body.dataset.mountedMetric = data.metric;
 
       body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((b) => {
@@ -13342,11 +13825,15 @@
       }
 
       if (isSleep) {
+        const segEl = $("sleep-mode-seg");
+        if (segEl) segEl.classList.toggle("hidden", data.scope === "D");
         const stBtn = body.querySelector('#sleep-mode-seg .seg-btn[data-smode="stages"]');
         const suBtn = body.querySelector('#sleep-mode-seg .seg-btn[data-smode="summary"]');
-        if (stBtn) stBtn.textContent = data.scope === "D" ? "阶段分布" : "作息时间";
-        if (suBtn) suBtn.textContent = data.scope === "D" ? "各阶段时长占比" : "时长构成";
-        selectGlassSegment($("sleep-mode-seg"), detailState?.sleepMode === "summary" ? suBtn : stBtn);
+        if (stBtn) stBtn.textContent = "作息时间";
+        if (suBtn) suBtn.textContent = "时长构成";
+        if (data.scope !== "D") {
+          selectGlassSegment(segEl, detailState?.sleepMode === "summary" ? suBtn : stBtn);
+        }
       } else if (isHrMetric) {
         const mode = detailState?.hrMode === "line" ? "line" : "range";
         selectGlassSegment($("hr-mode-seg"), body.querySelector(`[data-hrmode="${mode}"]`));
@@ -13357,7 +13844,8 @@
       }
       const lowerStack = $("detail-lower-stack");
       if (lowerStack && navDir !== "resize") {
-        lowerStack.innerHTML = `${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}`;
+        const sleepRingHtml = isSleep ? renderSleepRingCard(data, p, 1, lowerAnimCls) : "";
+        lowerStack.innerHTML = `${sleepRingHtml}${hrOptionalHtml}${napsHtml}${emotionHtml}${racePredHtml}${highlightsHtml}${rhythmHtml}${subMetricsHtml}`;
       }
     }
 
@@ -14010,6 +14498,55 @@
     return `<g class="scrub-cursor-line" opacity="0"><line x1="0" y1="${top}" x2="0" y2="${bottom}" stroke="${stroke}" stroke-width="1.3" stroke-linecap="round"/></g>`;
   }
 
+  function renderSafeXTicksSvg(buckets, pLeft, slotW, pTop, pBot, H, p) {
+    const estWidth = (str) => {
+      let w = 0;
+      for (const ch of String(str)) {
+        w += ch.charCodeAt(0) > 127 ? 10.5 : 6.2;
+      }
+      return w;
+    };
+    const items = [];
+    buckets.forEach((b, i) => {
+      if (b && b.tick) {
+        const text = String(b.tick);
+        items.push({
+          i,
+          text,
+          cx: pLeft + (i + 0.5) * slotW,
+          w: estWidth(text),
+        });
+      }
+    });
+    if (!items.length) return "";
+
+    const minGap = 7;
+    // If every bucket has a tick (e.g. 12 months in year view) and labels would crowd,
+    // use a uniform stride so spacing stays even instead of getting tighter on 10月/11月/12月.
+    let candidates = items;
+    if (items.length >= 8 && items.length >= buckets.length * 0.8) {
+      const maxW = Math.max(...items.map((it) => it.w));
+      const stride = Math.max(1, Math.ceil((maxW + minGap) / Math.max(slotW, 1)));
+      if (stride > 1) {
+        candidates = items.filter((_, idx) => idx % stride === 0);
+      }
+    }
+
+    let lastRight = -Infinity;
+    const out = [];
+    candidates.forEach((it) => {
+      const left = it.cx - it.w / 2;
+      if (left < lastRight + minGap) return;
+      lastRight = it.cx + it.w / 2;
+      const x = it.cx.toFixed(1);
+      out.push(`
+        <line x1="${x}" y1="${pTop}" x2="${x}" y2="${pBot}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="2 3"/>
+        <text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${p.text2}">${escapeHtml(it.text)}</text>
+      `);
+    });
+    return out.join("");
+  }
+
   function drawSleepScheduleSvg(wrapEl, data, p) {
     const buckets = data.buckets || [];
     const allH = [];
@@ -14053,16 +14590,7 @@
       `);
     }
 
-    const xTicksSvg = buckets
-      .map((b, i) => {
-        if (!b.tick) return "";
-        const x = (pLeft + (i + 0.5) * slotW).toFixed(1);
-        return `
-          <line x1="${x}" y1="${pTop}" x2="${x}" y2="${pBot}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="2 3"/>
-          <text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${p.text2}">${escapeHtml(b.tick)}</text>
-        `;
-      })
-      .join("");
+    const xTicksSvg = renderSafeXTicksSvg(buckets, pLeft, slotW, pTop, pBot, H, p);
 
     const colMap = { a: p.awake, r: p.rem, l: p.lightSleep, d: p.deep };
     const clipDefs = [];
@@ -14295,13 +14823,7 @@
         return `<line x1="${pLeft}" y1="${y}" x2="${pRight}" y2="${y}" stroke="${p.grid}" stroke-width="1"/><text x="${W - 2}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${p.text2}">${Math.round(t)}</text>`;
       })
       .join("");
-    const xTicksSvg = buckets
-      .map((b, i) => {
-        if (!b.tick) return "";
-        const x = (pLeft + (i + 0.5) * slotW).toFixed(1);
-        return `<line x1="${x}" y1="${pTop}" x2="${x}" y2="${pBot}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="2 3"/><text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${p.text2}">${escapeHtml(b.tick)}</text>`;
-      })
-      .join("");
+    const xTicksSvg = renderSafeXTicksSvg(buckets, pLeft, slotW, pTop, pBot, H, p);
 
     const avgGroups = [];
     const envGroups = [];
@@ -14534,11 +15056,7 @@
       return;
     }
     if (data.metric === "sleep" && data.scope === "D") {
-      if (detailState?.sleepMode === "summary") {
-        drawSleepSummaryBarsSvg(wrapEl, data.sleep_detail, p);
-      } else {
-        drawSleepHypnogramSvg(wrapEl, data, p);
-      }
+      drawSleepHypnogramSvg(wrapEl, data, p);
       return;
     }
     if (data.metric === "sleep" && detailState?.sleepMode !== "summary") {
@@ -14650,16 +15168,7 @@
       .join("");
 
     // X ticks + faint vertical week/day markers
-    const xTicksSvg = buckets
-      .map((b, i) => {
-        if (!b.tick) return "";
-        const x = (pLeft + (i + 0.5) * slotW).toFixed(1);
-        return `
-          <line x1="${x}" y1="${pTop}" x2="${x}" y2="${pBot}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="2 3"/>
-          <text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${p.text2}">${escapeHtml(b.tick)}</text>
-        `;
-      })
-      .join("");
+    const xTicksSvg = renderSafeXTicksSvg(buckets, pLeft, slotW, pTop, pBot, H, p);
 
     let extraLayer = restingHeartRateReferenceSvg(restingHr, pLeft, pRight, mapY, pTop);
     const shapes = [];

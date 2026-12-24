@@ -47,16 +47,30 @@
         var m = document.getElementById("theme-color-meta");
         if (m) m.content = t === "dark" ? "#000000" : "#F2F2F7";
       } catch (e) {}
+      try {
+        var bgRaw = localStorage.getItem("hwh_custom_bg");
+        if (bgRaw) {
+          var bg = JSON.parse(bgRaw);
+          if (bg && bg.type === "image" && localStorage.getItem("hwh_custom_bg_image")) {
+            docEl.dataset.bgMode = "image";
+            docEl.style.setProperty("--custom-bg-blur", (Number.isFinite(bg.blur) ? bg.blur : 8) + "px");
+            docEl.style.setProperty("--custom-bg-dim", ((Number.isFinite(bg.dim) ? bg.dim : 25) / 100).toFixed(2));
+          } else if (bg && bg.preset && bg.preset !== "default") {
+            docEl.dataset.bgPreset = bg.preset;
+          }
+        }
+      } catch (e) {}
     })();
   </script>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=146">
+  <link rel="stylesheet" href="/static/style.css?v=165">
   <link rel="stylesheet" href="/static/ai-insight.css?v=17">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
 <body>
+  <div id="custom-bg-layer" class="custom-bg-layer" aria-hidden="true"><div id="custom-bg-image" class="custom-bg-image"></div></div>
   <!-- iOS 26 Liquid Glass Optical Refraction Filter (isolated to ::before backdrop layer) -->
   <svg class="svg-defs" aria-hidden="true" width="0" height="0">
     <defs>
@@ -74,7 +88,6 @@
     <aside class="sidebar" aria-label="主导航">
       <div class="sidebar-top">
         <div class="sidebar-brand">
-          <img src="/icon.png?v=1" alt="Health Panel">
           <div>
             <div class="brand-name">Health Panel</div>
             <div class="brand-sub" id="sidebar-sync-text">已同步</div>
@@ -114,10 +127,12 @@
       </div>
     </aside>
 
+    <!-- 顶部渐进模糊背景层（下滑时胶囊溶解后显现） -->
+    <div id="top-blur-scrim" class="top-blur-scrim" aria-hidden="true"></div>
+
     <!-- 移动端悬浮液态玻璃顶栏（仅在主 Tab 显示） -->
     <header id="mobile-header" class="mobile-header liquid-glass">
       <div class="mobile-header-left">
-        <img src="/icon.png?v=1" alt="" class="mobile-brand-icon">
         <span id="mobile-page-title" class="mobile-page-title">摘要</span>
       </div>
       <div class="mobile-header-right">
@@ -527,6 +542,13 @@
                 <button class="seg-btn" data-theme-val="dark" type="button">深色</button>
               </div>
             </div>
+            <div class="settings-row settings-row-action">
+              <div>
+                <div class="row-title">自定义背景</div>
+                <div class="row-sub" id="custom-bg-summary">默认液态渐变</div>
+              </div>
+              <button class="liquid-pill pill-action-btn" id="custom-bg-settings-open" type="button">设置</button>
+            </div>
           </div>
 
           <div class="card">
@@ -608,7 +630,7 @@
               <div>
                 <div class="row-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span>软件版本</span>
-                  <span id="app-update-badge" class="web-status">v1.7.3</span>
+                  <span id="app-update-badge" class="web-status">v1.7.4</span>
                 </div>
                 <div class="row-sub" id="app-update-summary">点击右侧检查是否有新版本发布</div>
               </div>
@@ -1674,6 +1696,79 @@
       <div id="training-info-body" class="training-info-scroll"></div>
     </div>
   </dialog>
+  <dialog id="custom-bg-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="custom-bg-dialog-title">
+    <div class="glass-modal-surface">
+      <div class="glass-modal-header">
+        <div>
+          <h2 id="custom-bg-dialog-title" class="glass-modal-title">自定义背景</h2>
+        </div>
+        <button id="custom-bg-dialog-close" class="glass-modal-close-btn" type="button">完成</button>
+      </div>
+      <div class="ai-modal-scroll">
+        <div class="ai-settings-section-title">预设背景</div>
+        <div class="ai-settings-card custom-bg-presets-card">
+          <div id="custom-bg-presets" class="custom-bg-presets" role="radiogroup" aria-label="预设背景">
+            <button type="button" class="custom-bg-swatch" data-bg-preset="default" aria-pressed="true">
+              <span class="custom-bg-swatch-preview swatch-default"></span>
+              <span class="custom-bg-swatch-label">默认液态</span>
+            </button>
+            <button type="button" class="custom-bg-swatch" data-bg-preset="aurora" aria-pressed="false">
+              <span class="custom-bg-swatch-preview swatch-aurora"></span>
+              <span class="custom-bg-swatch-label">极光青蓝</span>
+            </button>
+            <button type="button" class="custom-bg-swatch" data-bg-preset="sunset" aria-pressed="false">
+              <span class="custom-bg-swatch-preview swatch-sunset"></span>
+              <span class="custom-bg-swatch-label">暖霞珊瑚</span>
+            </button>
+            <button type="button" class="custom-bg-swatch" data-bg-preset="forest" aria-pressed="false">
+              <span class="custom-bg-swatch-preview swatch-forest"></span>
+              <span class="custom-bg-swatch-label">林间翠绿</span>
+            </button>
+            <button type="button" class="custom-bg-swatch" data-bg-preset="lavender" aria-pressed="false">
+              <span class="custom-bg-swatch-preview swatch-lavender"></span>
+              <span class="custom-bg-swatch-label">暮色薰衣草</span>
+            </button>
+            <button type="button" class="custom-bg-swatch" data-bg-preset="minimal" aria-pressed="false">
+              <span class="custom-bg-swatch-preview swatch-minimal"></span>
+              <span class="custom-bg-swatch-label">纯净极简</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="ai-settings-section-title">自定义图片</div>
+        <div class="ai-settings-card">
+          <div class="ai-settings-row">
+            <div class="ai-settings-row-title">背景图片</div>
+            <div class="custom-bg-btn-group">
+              <button type="button" class="liquid-pill pill-action-btn" id="custom-bg-pick-btn">选择图片</button>
+              <button type="button" class="liquid-pill pill-action-btn hidden" id="custom-bg-clear-btn">清除</button>
+            </div>
+          </div>
+          <input id="custom-bg-file-input" type="file" accept="image/*" class="hidden" aria-hidden="true">
+          <div id="custom-bg-preview-wrap" class="custom-bg-preview-wrap hidden">
+            <img id="custom-bg-preview-img" class="custom-bg-preview-img" alt="背景预览">
+          </div>
+          <div id="custom-bg-image-controls" class="custom-bg-image-controls hidden">
+            <div class="ai-settings-row custom-bg-slider-row">
+              <div class="custom-bg-slider-head">
+                <span class="ai-settings-row-title">背景模糊</span>
+                <span id="custom-bg-blur-val" class="custom-bg-slider-val">8 px</span>
+              </div>
+              <input id="custom-bg-blur-range" class="custom-bg-range" type="range" min="0" max="24" step="1" value="8" aria-label="背景模糊">
+            </div>
+            <div class="ai-settings-row custom-bg-slider-row">
+              <div class="custom-bg-slider-head">
+                <span class="ai-settings-row-title">背景遮罩</span>
+                <span id="custom-bg-dim-val" class="custom-bg-slider-val">25%</span>
+              </div>
+              <input id="custom-bg-dim-range" class="custom-bg-range" type="range" min="0" max="70" step="5" value="25" aria-label="背景遮罩">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <div class="glass-modal-backdrop" aria-hidden="true"></div>
 
   <div id="toast" class="toast liquid-glass hidden" role="status" aria-live="polite"></div>
@@ -1681,7 +1776,7 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
   <script src="/static/body-anatomy.js?v=1"></script>
-  <script src="/static/app.js?v=165"></script>
+  <script src="/static/app.js?v=178"></script>
   <script src="/static/ai-insight.js?v=6"></script>
   <script src="/static/training-plan.js?v=2"></script>
   <script src="/static/health-connect.js?v=2"></script>

@@ -3451,12 +3451,16 @@ def get_metric_detail(
                 if total_min is not None:
                     if prev7_avg is not None:
                         delta_m = round(float(total_min) - prev7_avg)
-                        desc = f"昨晚夜间睡眠 {_fmt_hm_cn(total_min)}，比近 7 天平均{'多' if delta_m >= 0 else '少'} {abs(delta_m)} 分钟。"
+                        if delta_m == 0:
+                            desc = "今日与近七天平均持平。"
+                        else:
+                            delta_txt = _fmt_hm_cn(abs(delta_m)) if abs(delta_m) >= 60 else f"{abs(delta_m)} 分钟"
+                            desc = f"今日比近七天平均{'多' if delta_m > 0 else '少'} {delta_txt}。"
                     else:
-                        desc = f"昨晚记录夜间总睡眠 {_fmt_hm_cn(total_min)}。"
-                    highlights.append(_build_highlight(
+                        desc = f"今日夜间总睡眠 {_fmt_hm_cn(total_min)}。"
+                    hl_obj = _build_highlight(
                         "与近期平均对比",
-                        f"评分 {int(round(score))}" if score is not None else "睡眠洞察",
+                        "",
                         desc,
                         float(total_min),
                         prev7_avg,
@@ -3465,7 +3469,73 @@ def get_metric_detail(
                         _fmt_hm_cn(total_min),
                         _fmt_hm_cn(prev7_avg) if prev7_avg is not None else "-",
                         "#5856D6",
-                    ))
+                    )
+                    recent_7 = []
+                    for r in comp_days[-6:]:
+                        d_str = str(r.get("date") or "")
+                        m_val = r.get("sleep_total_min")
+                        recent_7.append({
+                            "date": d_str,
+                            "label": d_str[5:].replace("-", "/") if len(d_str) >= 10 else d_str,
+                            "min": round(float(m_val), 1) if m_val is not None else 0,
+                            "is_current": False,
+                        })
+                    cur_str = str(anchor_end)
+                    recent_7.append({
+                        "date": cur_str,
+                        "label": cur_str[5:].replace("-", "/") if len(cur_str) >= 10 else cur_str,
+                        "min": round(float(total_min), 1),
+                        "is_current": True,
+                    })
+                    hl_obj["recent_series"] = recent_7
+                    hl_obj["avg_min"] = round(float(prev7_avg), 1) if prev7_avg is not None else None
+                    highlights.append(hl_obj)
+
+                    # Second highlight: bedtime comparison with recent 7 days (smooth line chart)
+                    cur_bed_iso = d_row.get("sleep_fall_asleep_iso") or night_sess.get("start_iso")
+                    cur_bed_h = _iso_to_sleep_hour(cur_bed_iso)
+                    if cur_bed_h is not None:
+                        bed_series = []
+                        prior_bed_hs = []
+                        for r in comp_days[-6:]:
+                            d_str = str(r.get("date") or "")
+                            bh = _iso_to_sleep_hour(r.get("sleep_fall_asleep_iso"))
+                            if bh is not None:
+                                prior_bed_hs.append(bh)
+                            bed_series.append({
+                                "date": d_str,
+                                "label": d_str[5:].replace("-", "/") if len(d_str) >= 10 else d_str,
+                                "hour": round(bh, 2) if bh is not None else None,
+                                "hm": _sleep_hour_to_hm(bh) if bh is not None else "",
+                                "is_current": False,
+                            })
+                        bed_series.append({
+                            "date": cur_str,
+                            "label": cur_str[5:].replace("-", "/") if len(cur_str) >= 10 else cur_str,
+                            "hour": round(cur_bed_h, 2),
+                            "hm": _sleep_hour_to_hm(cur_bed_h),
+                            "is_current": True,
+                        })
+                        avg_bed_7 = _avg(prior_bed_hs, 2)
+                        if avg_bed_7 is not None:
+                            bed_diff_m = round((cur_bed_h - avg_bed_7) * 60)
+                            if abs(bed_diff_m) < 5:
+                                bed_desc = "今日与近七天平均入睡时间基本持平。"
+                            else:
+                                bed_delta_txt = _fmt_hm_cn(abs(bed_diff_m)) if abs(bed_diff_m) >= 60 else f"{abs(bed_diff_m)} 分钟"
+                                bed_desc = f"今日比近七天平均{'晚' if bed_diff_m > 0 else '早'}入睡 {bed_delta_txt}。"
+                        else:
+                            bed_desc = f"今日入睡时间 {_sleep_hour_to_hm(cur_bed_h)}。"
+                        highlights.append({
+                            "title": "与近期入睡时间对比",
+                            "badge": "",
+                            "insight": bed_desc,
+                            "chart_type": "bedtime_line",
+                            "bedtime_series": bed_series,
+                            "avg_bed_h": avg_bed_7,
+                            "avg_bed_hm": _sleep_hour_to_hm(avg_bed_7) if avg_bed_7 is not None else "",
+                            "bars": [],
+                        })
 
                 stage_cn = {"awake": "清醒", "rem": "快速眼动", "light": "核心睡眠", "deep": "深度睡眠"}
                 if stages:
@@ -3496,12 +3566,24 @@ def get_metric_detail(
                         "value": f"{int(round(np_item['duration_min']))} 分钟",
                     })
 
+                eff_val = d_row.get("sleep_efficiency")
+                if eff_val is None and total_min is not None and float(total_min) > 0:
+                    awake_v = float(awake_m or 0)
+                    denom = float(total_min) + awake_v
+                    if denom > 0:
+                        eff_val = round((float(total_min) / denom) * 100.0, 1)
+                lat_val = d_row.get("sleep_latency_min")
+                if eff_val is not None:
+                    eff_text = f"{int(round(float(eff_val)))}%"
+                    if lat_val is not None:
+                        eff_text += f" · {int(round(float(lat_val)))} 分钟"
+                else:
+                    eff_text = "-"
+
                 sub_metrics = [
-                    {"label": "入睡时间", "value": (d_row.get("sleep_fall_asleep_iso") or night_sess.get("start_iso") or "-")[11:16] if (d_row.get("sleep_fall_asleep_iso") or night_sess.get("start_iso")) else "-"},
-                    {"label": "起床时间", "value": (d_row.get("sleep_wakeup_iso") or night_sess.get("end_iso") or "-")[11:16] if (d_row.get("sleep_wakeup_iso") or night_sess.get("end_iso")) else "-"},
                     {"label": "夜间平均心率", "value": f"{int(round(d_row['sleep_avg_hr']))} 次/分" if d_row.get("sleep_avg_hr") else (f"{int(round(night_sess['avg_hr']))} 次/分" if night_sess.get("avg_hr") else "-")},
                     {"label": "夜间 HRV / 呼吸", "value": f"{int(round(d_row['sleep_avg_hrv']))} ms · {d_row['sleep_avg_breath_rate']} 次/分" if d_row.get("sleep_avg_hrv") else "-"},
-                    {"label": "睡眠效率 / 潜伏期", "value": f"{int(round(d_row['sleep_efficiency']))}% · {int(round(d_row.get('sleep_latency_min') or 0))} 分钟" if d_row.get("sleep_efficiency") else "-"},
+                    {"label": "睡眠效率 / 潜伏期" if lat_val is not None else "睡眠效率", "value": eff_text},
                 ]
 
                 base_resp.update({
@@ -3622,14 +3704,15 @@ def get_metric_detail(
             highlights = []
             if cur_avg is not None:
                 diff = round(cur_avg - prev_avg) if prev_avg is not None else 0
+                diff_txt = _fmt_hm_cn(abs(diff)) if abs(diff) >= 60 else f"{abs(diff)} 分钟"
                 insight = (
-                    f"本周期日均睡眠 {_fmt_hm_cn(cur_avg)}，比上一周期{'增加' if diff >= 0 else '减少'} {abs(diff)} 分钟。"
+                    f"本周期比上一周期平均{'多' if diff >= 0 else '少'} {diff_txt}。"
                     if prev_avg is not None
-                    else f"本周期共记录 {len(cur_slp_vals)} 晚睡眠，均值 {_fmt_hm_cn(cur_avg)}。"
+                    else f"本周期日均睡眠 {_fmt_hm_cn(cur_avg)}。"
                 )
-                highlights.append(_build_highlight(
+                hl_obj = _build_highlight(
                     "睡眠平均时长趋势",
-                    f"{len(cur_slp_vals)} 晚数据",
+                    "",
                     insight,
                     cur_avg,
                     prev_avg,
@@ -3638,13 +3721,45 @@ def get_metric_detail(
                     _fmt_hm_cn(cur_avg),
                     _fmt_hm_cn(prev_avg) if prev_avg is not None else "-",
                     "#5856D6",
-                ))
+                )
+                valid_buckets = [b for b in buckets if b.get("val") is not None]
+                series = []
+                for idx_b, b in enumerate(valid_buckets):
+                    k = str(b.get("key") or "")
+                    if sc == "Y":
+                        lbl = str(b.get("tick") or (f"{int(k[5:7])}月" if len(k) >= 7 and k[5:7].isdigit() else k))
+                    elif sc == "M":
+                        lbl = f"{int(k[8:10])}日" if len(k) >= 10 and k[8:10].isdigit() else str(b.get("tick") or k)
+                    elif sc == "W":
+                        lbl = str(b.get("tick") or (k[5:].replace("-", "/") if len(k) >= 10 else k))
+                    else:
+                        lbl = k[5:].replace("-", "/") if len(k) >= 10 else str(b.get("tick") or k)
+                    series.append({
+                        "date": k,
+                        "label": lbl,
+                        "min": round(float(b["val"]), 1),
+                        "is_current": idx_b == len(valid_buckets) - 1,
+                    })
+                if series:
+                    hl_obj["recent_series"] = series
+                    hl_obj["avg_min"] = round(float(cur_avg), 1)
+                highlights.append(hl_obj)
+
+            avg_deep = _avg([r.get("sleep_deep_min") for r in cur_days], 1)
+            avg_light = _avg([r.get("sleep_light_min") for r in cur_days], 1)
+            avg_rem = _avg([r.get("sleep_rem_min") for r in cur_days], 1)
+            avg_awake = _avg([r.get("sleep_awake_min") for r in cur_days], 1)
+            avg_score = _avg([r.get("sleep_score") for r in cur_days], 1)
+            avg_eff = _avg([r.get("sleep_efficiency") for r in cur_days], 1)
+            if avg_eff is None and cur_avg is not None and float(cur_avg) > 0:
+                denom = float(cur_avg) + float(avg_awake or 0)
+                if denom > 0:
+                    avg_eff = round((float(cur_avg) / denom) * 100.0, 1)
 
             sub_metrics = [
-                {"label": "平均入睡 / 起床", "value": f"{avg_bed_hm} – {avg_wake_hm}" if avg_bed_all is not None else "-"},
-                {"label": "平均深睡时长", "value": _fmt_hm_cn(_avg([r.get("sleep_deep_min") for r in cur_days], 1))},
-                {"label": "平均快速眼动", "value": _fmt_hm_cn(_avg([r.get("sleep_rem_min") for r in cur_days], 1))},
-                {"label": "平均睡眠评分", "value": f"{_avg([r.get('sleep_score') for r in cur_days], 1) or '-'} 分"},
+                {"label": "平均深睡时长", "value": _fmt_hm_cn(avg_deep)},
+                {"label": "平均快速眼动", "value": _fmt_hm_cn(avg_rem)},
+                {"label": "平均睡眠效率", "value": f"{int(round(avg_eff))}%" if avg_eff is not None else "-"},
                 {"label": "达到 8 小时天数", "value": f"{sum(1 for v in cur_slp_vals if v >= 480)} / {len(cur_slp_vals)} 天"},
             ]
             records = [
@@ -3669,8 +3784,17 @@ def get_metric_detail(
                     "range_label": base_resp["range_label"],
                     "avg_bed_hm": avg_bed_hm,
                     "avg_wake_hm": avg_wake_hm,
+                    "score": avg_score,
                 },
                 "goal_min": goal_min,
+                "sleep_detail": {
+                    "total_min": cur_avg,
+                    "deep_min": avg_deep,
+                    "light_min": avg_light,
+                    "rem_min": avg_rem,
+                    "awake_min": avg_awake,
+                    "score": avg_score,
+                } if cur_avg is not None else None,
                 "buckets": buckets,
                 "highlights": highlights,
                 "sub_metrics": sub_metrics,
