@@ -570,11 +570,16 @@ internal class WatchSession(
             progress("设备未声明原始日间 HRV 文件命令，已跳过")
             emptyList()
         }
-        val supportsCompactBit = extendedCapabilities?.supports(WatchCompactDictionaryWire.CAPABILITY_BIT) == true
+        val reportedCompactBit =
+            extendedCapabilities?.supports(WatchCompactDictionaryWire.CAPABILITY_BIT) == true
+        // WATCH Air sets bit 307, but that service carries watch-initiated health-cloud
+        // proxy requests rather than dictionary pages. Keep the experimental query
+        // disabled until a real compact response format is verified.
+        val supportsCompactBit = false
         runCatching {
             android.util.Log.i(
                 "WatchAutoSync",
-                "dict_ext_caps: bytes=${extendedCapabilities?.byteCount ?: -1} bit307=$supportsCompactBit bit72=${extendedCapabilities?.supports(72)} bit107=${extendedCapabilities?.supports(107)} bit206=${extendedCapabilities?.supports(206)} bit235=${extendedCapabilities?.supports(235)} bit29=${extendedCapabilities?.supports(29)}",
+                "dict_ext_caps: bytes=${extendedCapabilities?.byteCount ?: -1} bit307=$reportedCompactBit bit72=${extendedCapabilities?.supports(72)} bit107=${extendedCapabilities?.supports(107)} bit206=${extendedCapabilities?.supports(206)} bit235=${extendedCapabilities?.supports(235)} bit29=${extendedCapabilities?.supports(29)}",
             )
         }
         val compactDictionary = if (supportsCompactBit) {
@@ -626,7 +631,8 @@ internal class WatchSession(
             }
             if (extendedCapabilities?.supports(WatchDictionaryMetric.RINGS.capabilityBit) == true &&
                 !(capabilities.supports(7, 0x1f) && capabilities.supports(7, 0x20)) &&
-                history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L)
+                (manualRefresh ||
+                    history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L))
             ) {
                 supported += WatchDictionaryMetric.RINGS
             }
@@ -634,7 +640,8 @@ internal class WatchSession(
                 rawDaytimeHrv.isEmpty() &&
                 WatchDictionaryMetric.HRV.kind !in compactKinds &&
                 extendedCapabilities?.supports(WatchDictionaryMetric.HRV.capabilityBit) == true &&
-                history.scheduled(WatchHealthStream.HRV_RECHECK, 2 * 3_600_000L)
+                (manualRefresh ||
+                    history.scheduled(WatchHealthStream.HRV_RECHECK, 2 * 3_600_000L))
             ) {
                 supported += WatchDictionaryMetric.HRV
             }
@@ -657,14 +664,16 @@ internal class WatchSession(
             if (
                 altitudeBitSupported &&
                 WatchDictionaryMetric.ALTITUDE.kind !in compactKinds &&
-                history.scheduled(WatchHealthStream.ALTITUDE_RECHECK, 2 * 3_600_000L)
+                (manualRefresh ||
+                    history.scheduled(WatchHealthStream.ALTITUDE_RECHECK, 2 * 3_600_000L))
             ) {
                 supported += WatchDictionaryMetric.ALTITUDE
             }
             if (
                 extendedCapabilities?.supports(WatchDictionaryMetric.OSA.capabilityBit) == true &&
                 WatchDictionaryMetric.OSA.kind !in compactKinds &&
-                history.scheduled(WatchHealthStream.OSA_RECHECK, 2 * 3_600_000L)
+                (manualRefresh ||
+                    history.scheduled(WatchHealthStream.OSA_RECHECK, 2 * 3_600_000L))
             ) {
                 supported += WatchDictionaryMetric.OSA
             }
@@ -1377,11 +1386,6 @@ internal class WatchSession(
         manualRefresh: Boolean,
     ): List<WatchDictionarySample> {
         if (metrics.isEmpty()) return emptyList()
-        enableEmotionCollectionIfNeeded(
-            history,
-            WatchDictionaryMetric.EMOTION in metrics,
-            manualRefresh,
-        )
         val until = history.nowMs
         val result = ArrayList<WatchDictionarySample>()
         for (metric in metrics) {
@@ -1595,6 +1599,8 @@ internal class WatchSession(
                 WatchDictionaryMetric.BODY_TEMPERATURE -> WatchHealthStream.BODY
                 WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
                 WatchDictionaryMetric.RINGS -> WatchHealthStream.RINGS
+                WatchDictionaryMetric.ALTITUDE -> WatchHealthStream.ALTITUDE
+                WatchDictionaryMetric.OSA -> WatchHealthStream.OSA
                 else -> continue
             }
             val lowerMs = history.startMs(stream)
@@ -1673,11 +1679,15 @@ internal class WatchSession(
         val asynchronous = metric == WatchDictionaryMetric.EMOTION ||
             metric == WatchDictionaryMetric.RINGS ||
             metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
-            metric == WatchDictionaryMetric.BODY_TEMPERATURE
+            metric == WatchDictionaryMetric.BODY_TEMPERATURE ||
+            metric == WatchDictionaryMetric.ALTITUDE ||
+            metric == WatchDictionaryMetric.OSA
         val waitNs = if (
             metric == WatchDictionaryMetric.EMOTION ||
             metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
-            metric == WatchDictionaryMetric.BODY_TEMPERATURE
+            metric == WatchDictionaryMetric.BODY_TEMPERATURE ||
+            metric == WatchDictionaryMetric.ALTITUDE ||
+            metric == WatchDictionaryMetric.OSA
         ) {
             5_000_000_000L
         } else {
@@ -1757,6 +1767,8 @@ internal class WatchSession(
             WatchDictionaryMetric.RINGS.dictionary -> WatchDictionaryMetric.RINGS
             WatchDictionaryMetric.WRIST_TEMPERATURE.dictionary -> WatchDictionaryMetric.WRIST_TEMPERATURE
             WatchDictionaryMetric.BODY_TEMPERATURE.dictionary -> WatchDictionaryMetric.BODY_TEMPERATURE
+            WatchDictionaryMetric.ALTITUDE.dictionary -> WatchDictionaryMetric.ALTITUDE
+            WatchDictionaryMetric.OSA.dictionary -> WatchDictionaryMetric.OSA
             else -> null
         }
     }
