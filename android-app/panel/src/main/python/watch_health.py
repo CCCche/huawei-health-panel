@@ -21,6 +21,7 @@ MAX_SLEEP_SEGMENTS = 20000
 MAX_TRUE_SLEEP_NIGHTS = 1000
 MAX_STRESS_SAMPLES = 5000
 MAX_DICTIONARY_SAMPLES = 60000
+MAX_EMOTION_SAMPLES = 4096
 MAX_WORKOUTS = 1000
 MAX_WORKOUT_HR_SAMPLES = 4096
 MAX_TOTAL_WORKOUT_HR_SAMPLES = 16384
@@ -33,9 +34,10 @@ MAX_PAYLOAD_BYTES = 8_000_000
 ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
 CHECKPOINT_STREAMS = {
     "activity", "activity_backfill", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
-    "skin_temperature", "body_temperature", "altitude", "emotion", "osa", "workout",
-    "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck",
-    "emotion_recheck", "osa_recheck",
+    "skin_temperature", "body_temperature", "altitude", "emotion_pages", "osa", "workout",
+    "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck", "osa_recheck",
+    "glance_report", "glance_report_recheck", "emotion_config", "activity_rings",
+    "daily_rings_recheck", "emotion_recheck_v2", "rest_config", "fitness_fields", "intensity",
 }
 SPORT_NAMES = {
     140: "力量训练",
@@ -84,6 +86,13 @@ def _integer(value, upper: int, lower: int = 0) -> int | None:
 def _valid_ms(value, now_ms: int) -> int | None:
     parsed = _integer(value, now_ms + 86400_000, 946684800000)
     return parsed
+
+
+def _bounded_score(value, low: float, high: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) and low <= result <= high else None
 
 
 def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
@@ -378,6 +387,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     raw_sleep = payload.get("sleep_segments") or []
     raw_true_sleep = payload.get("true_sleep_nights") or []
     raw_stress = payload.get("stress_samples") or []
+    raw_emotion = payload.get("emotion_samples") or []
     raw_dictionary = payload.get("dictionary_samples") or []
     raw_workouts = payload.get("workouts") or []
     raw_ecg = payload.get("ecg_records") or []
@@ -389,6 +399,8 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         raise ValueError("手表真睡眠记录数量异常")
     if not isinstance(raw_stress, list) or len(raw_stress) > MAX_STRESS_SAMPLES:
         raise ValueError("手表压力采样数量异常")
+    if not isinstance(raw_emotion, list) or len(raw_emotion) > MAX_EMOTION_SAMPLES:
+        raise ValueError("手表情绪状态采样数量异常")
     if not isinstance(raw_dictionary, list) or len(raw_dictionary) > MAX_DICTIONARY_SAMPLES:
         raise ValueError("手表体征字典采样数量异常")
     if not isinstance(raw_workouts, list) or len(raw_workouts) > MAX_WORKOUTS:
@@ -519,6 +531,18 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "unit": "bpm",
             }
 
+        intensity = _integer(item.get("exercise_intensity"), 1)
+        if intensity is not None:
+            minute = start // 60_000 * 60_000
+            vitals[("exercise_intensity", minute)] = {
+                "metric": "exercise_intensity",
+                "ts_ms": minute,
+                "date": date,
+                "ts_iso": _iso(minute),
+                "value": intensity,
+                "unit": "level",
+            }
+
         spo2 = _integer(item.get("spo2"), 100, 50)
         if spo2 is not None:
             oxygen_count += 1
@@ -559,6 +583,45 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             "unit": "分",
         }
 
+    for item in raw_emotion:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        status = _integer(item.get("status"), 3, 1)
+        valence = _bounded_score(item.get("valence"), 0.0, 100.0)
+        arousal = _bounded_score(item.get("arousal"), 0.0, 100.0)
+        if (
+            start is None
+            or end is None
+            or end < start
+            or (status is None and valence is None and arousal is None)
+        ):
+            continue
+        date = _date(start)
+        # The emotion rows live in vitals_points, but the upstream split-daily
+        # summary only exists when this import also refreshes a daily row for
+        # the same date.  Ensure sparse emotion-only imports create that row so
+        # upsert_batch can recompute the pleasant/peaceful/unpleasant counts.
+        _daily_bucket(daily, date)
+        emotion_count += 1
+        values = (
+            ("emotion_status", status, "level", 0),
+            ("emotion_valence", valence, "score", 3),
+            ("emotion_arousal", arousal, "score", 3),
+        )
+        for metric, value, unit, digits in values:
+            if value is None:
+                continue
+            vitals[(metric, start)] = {
+                "metric": metric,
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": round(float(value), digits) if digits else float(value),
+                "unit": unit,
+            }
+
     for item in raw_dictionary:
         if not isinstance(item, dict):
             continue
@@ -574,7 +637,17 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             continue
         date = _date(start)
         bucket = _daily_bucket(daily, date)
-        if metric == "hrv" and 1 <= value <= 200:
+        if metric == "moderate_high_min" and 0 <= value <= 1440 and value == int(value):
+            dictionary_count += 1
+            vitals[("exercise_ring_minutes", start)] = {
+                "metric": "exercise_ring_minutes",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": int(value),
+                "unit": "分钟",
+            }
+        elif metric == "hrv" and 1 <= value <= 200:
             hrv_count += 1
             dictionary_count += 1
             _extreme(bucket, "hrv", value)
@@ -635,6 +708,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             }
         elif metric == "emotion_status" and 1 <= round(float(value)) <= 3:
             emo_val = float(round(float(value)))
+            _daily_bucket(daily, date)
             emotion_count += 1
             dictionary_count += 1
             vitals[("emotion_status", start)] = {
@@ -647,6 +721,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             }
         elif metric in ("emotion_valence", "emotion_arousal") and 0 <= float(value) <= 100:
             score_val = round(float(value), 3)
+            _daily_bucket(daily, date)
             dictionary_count += 1
             vitals[(metric, start)] = {
                 "metric": metric,
@@ -1044,6 +1119,11 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "counts": counts,
         "activity_samples": activity_count,
         "heart_samples": heart_count,
+        "resting_samples": sum(metric == "resting_hr" for metric, _ in vitals),
+        "ring_days": len({
+            row["date"] for row in vitals.values()
+            if row["metric"] in ("exercise_ring_minutes", "exercise_intensity")
+        }),
         "oxygen_samples": oxygen_count,
         "sleep_segments": len(raw_sleep),
         "sleep_sessions": len(sleep_sessions),

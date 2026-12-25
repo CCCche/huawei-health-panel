@@ -3244,7 +3244,7 @@ def get_metric_detail(
                     "is_future": d > db_max_d,
                     "move_kcal": round(float(r.get("calories_kcal") or 0), 1),
                     "move_goal": round(float(r.get("calorie_goal_kcal") or 300), 0),
-                    "ex_min": int(r.get("moderate_high_min") or 0),
+                    "ex_min": r.get("moderate_high_min"),
                     "ex_goal": 25,
                     "stand_hrs": int(r.get("active_hours") or 0),
                     "stand_goal": 12,
@@ -3269,6 +3269,15 @@ def get_metric_detail(
                 elif vr["metric"] == "steps_hourly":
                     hourly_map[hr]["steps"] = round(float(vr["value"]), 0)
 
+            exercise_hours = dict(con.execute(
+                """SELECT cast(substr(ts_iso,12,2) as integer),sum(value) FROM vitals_points
+                   WHERE date = ? AND metric = 'exercise_intensity' GROUP BY 1""",
+                (str(anchor_end),),
+            ))
+            if exercise_hours:
+                hourly_count += len(exercise_hours)
+                for hour, slot in hourly_map.items():
+                    slot["ex"] = exercise_hours.get(hour, 0)
             hourly = [
                 {
                     "hour": h,
@@ -3299,7 +3308,12 @@ def get_metric_detail(
 
             cal_cur = float(day_row.get("calories_kcal") or 0)
             cal_goal = float(day_row.get("calorie_goal_kcal") or 300)
-            ex_cur = int(day_row.get("moderate_high_min") or 0)
+            ex_cur = day_row.get("moderate_high_min")
+            # Watch minutes are measured as minutes with steps, not exercise intensity.
+            watch_minutes = _table_has_col(con, "watch_activity_minutes", "date") and bool(
+                con.execute("SELECT 1 FROM watch_activity_minutes WHERE date = ? LIMIT 1",
+                            (str(anchor_end),)).fetchone()
+            )
             stand_cur = int(day_row.get("active_hours") or 0)
             avg_cal7 = _avg([r.get("calories_kcal") for r in prev7_rows], 1)
             avg_cal_cur7 = _avg([r.get("calories_kcal") for r in cur7_rows], 1)
@@ -3344,6 +3358,7 @@ def get_metric_detail(
                     "basal_kcal": day_row.get("basal_metabolism_kcal"),
                 },
                 "hourly_available": hourly_count > 0,
+                "hourly_walking": watch_minutes and not exercise_hours,
                 "hourly": hourly,
                 "workouts": wos,
                 "highlights": highlights,

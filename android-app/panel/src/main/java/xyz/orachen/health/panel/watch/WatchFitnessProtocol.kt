@@ -12,6 +12,7 @@ internal data class WatchFitnessSample(
     val heartRate: Int?,
     val oxygen: Int?,
     val restingHeartRate: Int? = null,
+    val exerciseIntensity: Int? = null,
 )
 
 internal data class WatchSleepSegment(
@@ -34,6 +35,7 @@ internal data class WatchFitnessData(
     val dailyTotals: WatchDailyTotals?,
     val trueSleepNights: List<WatchTrueSleepNight> = emptyList(),
     val stressSamples: List<WatchStressSample> = emptyList(),
+    val emotionSamples: List<WatchEmotionSample> = emptyList(),
     val dictionarySamples: List<WatchDictionarySample> = emptyList(),
     val workouts: List<WatchWorkoutSummary> = emptyList(),
     val ecgRecords: List<WatchEcgRecord> = emptyList(),
@@ -49,6 +51,7 @@ internal data class WatchFitnessData(
             dailyTotals == null &&
             trueSleepNights.isEmpty() &&
             stressSamples.isEmpty() &&
+            emotionSamples.isEmpty() &&
             dictionarySamples.isEmpty() &&
             workouts.isEmpty() &&
             ecgRecords.isEmpty() &&
@@ -75,8 +78,9 @@ internal data class WatchFitnessData(
                     sample.calories?.let { item.put("calories_mcal", it) }
                     sample.distanceM?.let { item.put("distance_m", it) }
                     sample.heartRate?.let { item.put("heart_rate", it) }
-                    sample.oxygen?.let { item.put("spo2", it) }
+                    sample.exerciseIntensity?.let { item.put("exercise_intensity", it) }
                     sample.restingHeartRate?.let { item.put("resting_hr", it) }
+                    sample.oxygen?.let { item.put("spo2", it) }
                     array.put(item)
                 }
             },
@@ -157,6 +161,20 @@ internal data class WatchFitnessData(
                             .put("start_ms", sample.startMs)
                             .put("value", sample.value),
                     )
+                }
+            },
+        )
+        root.put(
+            "emotion_samples",
+            JSONArray().also { samples ->
+                for (sample in emotionSamples) {
+                    val item = JSONObject()
+                        .put("start_ms", sample.startMs)
+                        .put("end_ms", sample.endMs)
+                    sample.status?.let { item.put("status", it) }
+                    sample.valence?.let { item.put("valence", it) }
+                    sample.arousal?.let { item.put("arousal", it) }
+                    samples.put(item)
                 }
             },
         )
@@ -310,7 +328,12 @@ internal object WatchFitnessProtocol {
             val heart = sample.heartRate.takeIf { it in 1..250 }
             val oxygen = sample.oxygen.takeIf { it in 1..100 }
             val restingHeart = sample.restingHeartRate.takeIf { it in 25..220 }
-            if (!activityValid && heart == null && oxygen == null && restingHeart == null) continue
+            // Daily fitness minute TLV 9: absent is unknown; 0 is low/unspecified, 1 moderate/high.
+            val intensity = fields.bytesOrEmpty(9).takeIf { it.size in 1..4 }
+                ?.let(WatchDictionaryWire::integerValue)?.takeIf { it in 0..1 }
+            if (!activityValid && heart == null && oxygen == null &&
+                restingHeart == null && intensity == null
+            ) continue
             result += WatchFitnessSample(
                 startMs = start,
                 steps = sample.steps.takeIf { activityValid },
@@ -319,9 +342,29 @@ internal object WatchFitnessProtocol {
                 heartRate = heart,
                 oxygen = oxygen,
                 restingHeartRate = restingHeart,
+                exerciseIntensity = intensity,
             )
         }
         return result
+    }
+
+    // Service 7/32 carries intervals, not a score. Expand [start, end) only for
+    // recognized exercise types. Different intervals can cover the same minute.
+    fun intensityMinutes(response: WatchFields, from: Int, until: Int): Set<Long> {
+        val minutes = linkedSetOf<Long>()
+        for (block in WatchWire.records(response.requireBytes(0x82))) {
+            if (block.tag != 0x83) continue
+            val entry = WatchFields.parse(block.value)
+            val start = entry.intValue(4, -1)
+            val end = entry.intValue(5, -1)
+            if (entry.unsigned(6, -1) !in setOf(0, 1, 2, 3, 4, 9) ||
+                start <= 0 || end <= start || end - start > 86_400
+            ) continue
+            val first = maxOf(start, from) / 60
+            val last = minOf(end, until) / 60
+            for (minute in first until last) minutes.add(minute * 60_000L)
+        }
+        return minutes
     }
 
     fun sleepPage(response: WatchFields): List<WatchSleepSegment> {

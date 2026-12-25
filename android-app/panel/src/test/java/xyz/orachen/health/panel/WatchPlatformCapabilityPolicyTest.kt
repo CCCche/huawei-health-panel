@@ -24,6 +24,7 @@ class WatchPlatformCapabilityPolicyTest {
                 "alarm_bridge",
                 "timer_bridge",
                 "calendar_bridge",
+                "weather_sync",
             ),
             WatchPlatformCapabilityPolicy.unsupportedFeatures(nonColorOs),
         )

@@ -1,6 +1,7 @@
 package xyz.orachen.health.panel
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,6 +19,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.RemoteViews
 import xyz.orachen.health.panel.watch.WatchProtocolConstants
@@ -101,6 +103,7 @@ internal object WatchAutoSyncNotificationPolicy {
 
 internal object WatchBackgroundSyncPolicy {
     const val ROUTINE_INTERVAL_MS = 10L * 60_000L
+    const val FOREGROUND_REFRESH_MIN_GAP_MS = 2L * 60_000L
     const val MAX_FAILURE_DELAY_MS = 15L * 60_000L
     const val INTERACTIVE_RETRY_GAP_MS = 15_000L
 
@@ -135,7 +138,24 @@ internal object WatchBackgroundSyncPolicy {
     fun shouldRefreshOnForeground(
         lastSuccessfulHealthSyncElapsedMs: Long,
         nowElapsedMs: Long,
-    ): Boolean = healthPullDue(lastSuccessfulHealthSyncElapsedMs, nowElapsedMs)
+    ): Boolean = lastSuccessfulHealthSyncElapsedMs <= 0L ||
+        nowElapsedMs - lastSuccessfulHealthSyncElapsedMs >= FOREGROUND_REFRESH_MIN_GAP_MS
+
+    /**
+     * Reconstructs an elapsed-realtime timestamp from the persisted wall-clock success
+     * timestamp when the process was recreated and its in-memory stamp disappeared.
+     * A timestamp older than the current boot is intentionally treated as overdue.
+     */
+    fun persistedElapsedMs(
+        lastSuccessWallMs: Long,
+        nowWallMs: Long,
+        nowElapsedMs: Long,
+    ): Long {
+        if (lastSuccessWallMs <= 0L) return 0L
+        val ageMs = (nowWallMs - lastSuccessWallMs).coerceAtLeast(0L)
+        if (ageMs >= nowElapsedMs) return 1L
+        return (nowElapsedMs - ageMs).coerceAtLeast(1L)
+    }
 
     /**
      * Completing one bounded device session can schedule another session immediately.
@@ -166,6 +186,8 @@ class WatchAutoSyncService : Service() {
         const val ACTION_SYNC_NOW = "xyz.orachen.health.panel.SYNC_WATCH_NOW"
         private const val ACTION_HEALTH_SCHEDULE_CHANGED =
             "xyz.orachen.health.panel.WATCH_HEALTH_SCHEDULE_CHANGED"
+        private const val ACTION_PERIODIC_WAKEUP =
+            "xyz.orachen.health.panel.WATCH_PERIODIC_WAKEUP"
         const val ACTION_DEVICE_SPACE_REFRESH =
             "xyz.orachen.health.panel.DEVICE_SPACE_REFRESH"
         const val ACTION_BATTERY_SETTINGS_CHANGED =
@@ -177,6 +199,8 @@ class WatchAutoSyncService : Service() {
         const val DEFERRED_RETRY_INTERVAL_MS = 15_000L
         const val SLEEP_LISTEN_ROTATE_MS = 15L * 60_000L
         const val DEVICE_SPACE_REFRESH_MIN_INTERVAL_MS = 15_000L
+        private const val PERIODIC_WAKEUP_REQUEST_CODE = 18768
+        private const val MIN_WAKEUP_DELAY_MS = 1_000L
 
         @Volatile
         private var lastDeviceSpaceRefreshElapsedMs =
@@ -192,10 +216,15 @@ class WatchAutoSyncService : Service() {
         }
 
         private fun lastHealthSyncElapsedMs(context: Context): Long {
-            val stamp = lastHealthSync ?: return 0L
-            return stamp.elapsedMs.takeIf {
-                stamp.address.equals(WatchDevicePreferences.device(context)?.address, ignoreCase = true)
-            } ?: 0L
+            val address = WatchDevicePreferences.device(context)?.address
+            lastHealthSync
+                ?.takeIf { it.address.equals(address, ignoreCase = true) }
+                ?.let { return it.elapsedMs }
+            return WatchBackgroundSyncPolicy.persistedElapsedMs(
+                lastSuccessWallMs = WatchDevicePreferences.lastSuccessfulHealthSyncMs(context),
+                nowWallMs = System.currentTimeMillis(),
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+            )
         }
 
         @Volatile
@@ -405,9 +434,6 @@ class WatchAutoSyncService : Service() {
     private var immediateRetry = false
 
     @Volatile
-    private var pulseResumeOnly = false
-
-    @Volatile
     private var sleepRotationTask: ScheduledFuture<*>? = null
 
     @Volatile
@@ -438,6 +464,7 @@ class WatchAutoSyncService : Service() {
             ACTION_STOP -> "stop"
             ACTION_SYNC_NOW -> "sync_now"
             ACTION_HEALTH_SCHEDULE_CHANGED -> "health_schedule_changed"
+            ACTION_PERIODIC_WAKEUP -> "periodic_wakeup"
             ACTION_DEVICE_SPACE_REFRESH -> "device_space_refresh"
             ACTION_BATTERY_SETTINGS_CHANGED -> "battery_settings_changed"
             ACTION_WIFI_SETTINGS_CHANGED -> "wifi_settings_changed"
@@ -451,6 +478,7 @@ class WatchAutoSyncService : Service() {
             mapOf("operation" to command),
         )
         if (intent?.action == ACTION_STOP) {
+            cancelWakeup()
             WatchFeaturePreferences.set(applicationContext, "background_sync", false)
             statusText = "后台同步已停止"
             stopSelf()
@@ -496,6 +524,7 @@ class WatchAutoSyncService : Service() {
             }
             ACTION_SYNC_NOW -> wake.release()
             ACTION_HEALTH_SCHEDULE_CHANGED -> wake.release()
+            ACTION_PERIODIC_WAKEUP -> wake.release()
             ACTION_DEVICE_SPACE_REFRESH -> {
                 deviceSpaceRefreshOnly = true
                 wake.release()
@@ -528,6 +557,7 @@ class WatchAutoSyncService : Service() {
             if (stopped) break
             if (immediateRetry) {
                 immediateRetry = false
+                cancelWakeup()
                 wake.drainPermits()
                 continue
             }
@@ -552,6 +582,7 @@ class WatchAutoSyncService : Service() {
                             break
                         }
                         val next = if (hasUrgentWork) minOf(routineRetryAt, retryAt) else routineRetryAt
+                        scheduleWakeup(next - now)
                         if (wake.tryAcquire(next - now, TimeUnit.MILLISECONDS)) interactiveWake = true
                         wake.drainPermits()
                     }
@@ -575,6 +606,7 @@ class WatchAutoSyncService : Service() {
                     completedHealth = lastRunCompletedHealth,
                 )
                 try {
+                    scheduleWakeup(waitMs)
                     wake.tryAcquire(waitMs, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
@@ -589,6 +621,7 @@ class WatchAutoSyncService : Service() {
                 WatchBatteryAlertEngine.hasPendingWatchAlerts()
             ) {
                 try {
+                    scheduleWakeup(DEFERRED_RETRY_INTERVAL_MS)
                     wake.tryAcquire(DEFERRED_RETRY_INTERVAL_MS, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
@@ -597,6 +630,7 @@ class WatchAutoSyncService : Service() {
                 }
             } else if (WatchSleepLinkPreferences.read(applicationContext).anyEnabled) {
                 try {
+                    scheduleWakeup(WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS)
                     wake.tryAcquire(WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
@@ -620,11 +654,13 @@ class WatchAutoSyncService : Service() {
                     WatchBatteryAlertPreferences.read(applicationContext).anyEnabled ||
                     WatchSleepLinkPreferences.read(applicationContext).anyEnabled
                 if (!keepWaiting) {
+                    cancelWakeup()
                     updateStatus("后台同步已停止")
                     stopSelf()
                     break
                 }
                 try {
+                    cancelWakeup()
                     wake.acquire()
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
@@ -635,11 +671,46 @@ class WatchAutoSyncService : Service() {
         }
     }
 
+    private fun scheduleWakeup(delayMs: Long) {
+        if (stopped || delayMs <= 0L) return
+        val alarmManager = getSystemService(AlarmManager::class.java) ?: return
+        val intent = Intent(applicationContext, WatchAutoSyncService::class.java)
+            .setAction(ACTION_PERIODIC_WAKEUP)
+        val pending = PendingIntent.getService(
+            applicationContext,
+            PERIODIC_WAKEUP_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(MIN_WAKEUP_DELAY_MS)
+        runCatching {
+            // A wakeup alarm continues counting while the CPU is suspended. The in-process
+            // semaphore remains as an immediate wake path, but cannot be the sole scheduler.
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAt,
+                pending,
+            )
+        }
+    }
+
+    private fun cancelWakeup() {
+        val alarmManager = getSystemService(AlarmManager::class.java) ?: return
+        val pending = PendingIntent.getService(
+            applicationContext,
+            PERIODIC_WAKEUP_REQUEST_CODE,
+            Intent(applicationContext, WatchAutoSyncService::class.java)
+                .setAction(ACTION_PERIODIC_WAKEUP),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) ?: return
+        runCatching { alarmManager.cancel(pending) }
+        pending.cancel()
+    }
+
     private fun syncOnce(allowHealth: Boolean): Boolean {
         val app = applicationContext
         val batteryOnlyRefresh = deviceSpaceRefreshOnly
         deviceSpaceRefreshOnly = false
-        val resumePulseOnly = pulseResumeOnly && !batteryOnlyRefresh
         lastRunCompletedHealth = false
         val preferences = WatchFeaturePreferences.read(app)
         val background = preferences.optBoolean("background_sync", false)
@@ -768,6 +839,17 @@ class WatchAutoSyncService : Service() {
             return false
         }
         var opened: BluetoothSocket? = null
+        val syncWakeLock = runCatching {
+            getSystemService(PowerManager::class.java)
+                ?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "HealthPanel:WatchSync",
+                )
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire(90_000L)
+                }
+        }.getOrNull()
         return try {
             updateStatus("正在后台连接 ${saved.name}")
             opened = device.createRfcommSocketToServiceRecord(
@@ -870,7 +952,6 @@ class WatchAutoSyncService : Service() {
                     null
                 },
                 allowNewBinding = false,
-                pulseResumeOnly = resumePulseOnly,
             )
             if (stopped) return false
             if (periodicBatterySampling) {
@@ -882,11 +963,6 @@ class WatchAutoSyncService : Service() {
                 )
             }
             val pendingInteractiveWork = hasPendingInteractiveWork()
-            if (outcome.healthFollowUp) pulseResumeOnly = true
-            else if (resumePulseOnly && pullHealthThisSession && outcome.healthCompleted) {
-                pulseResumeOnly = false
-            }
-            if (outcome.healthFollowUp) immediateRetry = true
             val workSucceeded =
                 !pendingInteractiveWork &&
                 (!handledInteractiveWork || outcome.notificationCompleted) &&
@@ -997,6 +1073,9 @@ class WatchAutoSyncService : Service() {
             runCatching { opened?.close() }
             socket = null
             WatchSyncGate.release()
+            if (syncWakeLock?.isHeld == true) {
+                runCatching { syncWakeLock.release() }
+            }
         }
     }
 

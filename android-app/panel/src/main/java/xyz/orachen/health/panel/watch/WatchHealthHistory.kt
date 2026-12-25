@@ -13,17 +13,26 @@ internal enum class WatchHealthStream(val key: String, val initialDays: Int, val
     RRI("rri", 1, 0),
     ECG("ecg", 30, 0),
     HRV("hrv", 30, 0),
-    SKIN("skin_temperature", 30, 0),
-    BODY("body_temperature", 30, 0),
     ALTITUDE("altitude", 2, 0),
-    EMOTION("emotion", 7, 0),
     OSA("osa", 14, 0),
+    // Older local builds advanced "emotion" on a bare ACK. Use a clean cursor.
+    EMOTION("emotion_pages", 1, 0),
+    GLANCE("glance_report", 7, 0),
+    GLANCE_RECHECK("glance_report_recheck", 1, 0),
+    EMOTION_CONFIG("emotion_config", 1, 0),
+    RINGS("activity_rings", 1, 0),
+    RINGS_RECHECK("daily_rings_recheck", 1, 0),
+    EMOTION_RECHECK("emotion_recheck_v2", 1, 0),
+    INTENSITY("intensity", 2, 0),
+    FITNESS_FIELDS("fitness_fields", 1, 0),
+    REST_CONFIG("rest_config", 1, 0),
+    SKIN("skin_temperature", 7, 0),
+    BODY("body_temperature", 7, 0),
     WORKOUT("workout", 90, 1),
     HRV_RECHECK("hrv_recheck", 1, 0),
     SKIN_RECHECK("skin_recheck", 1, 0),
     BODY_RECHECK("body_recheck", 1, 0),
     ALTITUDE_RECHECK("altitude_recheck", 1, 0),
-    EMOTION_RECHECK("emotion_recheck", 1, 0),
     OSA_RECHECK("osa_recheck", 1, 0),
 }
 
@@ -89,6 +98,15 @@ internal class WatchHealthHistory(
         val floor = (endMs - stream.initialDays * 86_400_000L).coerceAtLeast(1000)
         val last = previous[stream]?.takeIf { it in floor..endMs } ?: return floor
         val overlap = last - 7_200_000L
+        // Upgrade once to read the newly supported resting HR and exercise fields.
+        if (stream == WatchHealthStream.ACTIVITY && previous.containsKey(WatchHealthStream.ACTIVITY) &&
+            !previous.containsKey(WatchHealthStream.FITNESS_FIELDS)
+        ) return maxOf(floor, minOf(overlap, endMs - 86_400_000L))
+        if (stream == WatchHealthStream.RINGS) {
+            val midnight = Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()
+                .atStartOfDay(zone).toInstant().toEpochMilli()
+            return maxOf(floor, minOf(midnight, overlap))
+        }
         if (stream.overlapDays == 0L) return maxOf(floor, overlap)
         // Sleep and workouts can start the previous evening and only become visible after ending.
         val midnight = Instant.ofEpochMilli(overlap)

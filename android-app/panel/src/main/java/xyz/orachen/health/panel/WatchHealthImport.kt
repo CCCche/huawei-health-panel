@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 internal object WatchHealthImport {
-    private fun checkpointKey(address: String): String = MessageDigest.getInstance("SHA-256")
+    internal fun checkpointKey(address: String): String = MessageDigest.getInstance("SHA-256")
         .digest(address.uppercase(Locale.ROOT).toByteArray(Charsets.US_ASCII))
         .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
 
@@ -68,14 +68,6 @@ internal object WatchHealthImport {
         val nowMs = System.currentTimeMillis()
         val database = File(context.noBackupFilesDir, "panel.sqlite")
         val fallbackFloor = (nowMs - 30L * 86_400_000L).coerceAtLeast(946_684_800_000L)
-        if (!database.isFile) {
-            return WatchPulseArrhythmiaSyncHint(
-                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
-                floorMs = fallbackFloor,
-                startMs = fallbackFloor,
-                endMs = nowMs,
-            )
-        }
         return runCatching {
             val json = JSONObject(
                 panelPython(context).callAttr(
@@ -85,18 +77,26 @@ internal object WatchHealthImport {
                     checkpointKey(address),
                 ).toString(),
             )
+            val lo = json.optLong("backfill_start_ms")
+            val hi = json.optLong("backfill_end_ms")
             WatchPulseArrhythmiaSyncHint(
-                mode = json.optString("mode", WatchPulseArrhythmiaSyncHint.HISTORY),
+                mode = json.getString("mode"),
+                confirmedSupport = json.optBoolean("confirmed_support"),
+                backfill = if (lo > 0 && hi in lo until json.getLong("start_ms")) {
+                    WatchPulseArrhythmiaSyncHint(
+                        WatchPulseArrhythmiaSyncHint.HISTORY, fallbackFloor, lo, hi, confirmedSupport = true,
+                    )
+                } else null,
                 floorMs = json.optLong("floor_ms", fallbackFloor),
                 startMs = json.optLong("start_ms", fallbackFloor),
                 endMs = json.optLong("end_ms", nowMs),
-                windowEndMs = json.optLong("window_end_ms", nowMs),
+                windowEndMs = json.optLong("window_end_ms", json.getLong("end_ms")),
             )
         }.getOrElse {
             WatchPulseArrhythmiaSyncHint(
-                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
+                mode = WatchPulseArrhythmiaSyncHint.DEFERRED,
                 floorMs = fallbackFloor,
-                startMs = fallbackFloor,
+                startMs = nowMs,
                 endMs = nowMs,
             )
         }
@@ -133,6 +133,12 @@ internal object WatchHealthImport {
         if (result.optInt("heart_samples", 0) > 0) {
             parts += "心率 ${result.optInt("heart_samples")} 条"
         }
+        if (result.optInt("resting_samples") > 0) {
+            parts += "静息心率 ${result.optInt("resting_samples")} 条"
+        }
+        if (result.optInt("ring_days") > 0) {
+            parts += "中高强度活动 ${result.optInt("ring_days")} 天"
+        }
         if (result.optInt("oxygen_samples", 0) > 0) {
             parts += "血氧 ${result.optInt("oxygen_samples")} 条"
         }
@@ -145,6 +151,9 @@ internal object WatchHealthImport {
         if (result.optInt("stress_samples", 0) > 0) {
             parts += "压力 ${result.optInt("stress_samples")} 条"
         }
+        if (result.optInt("emotion_samples", 0) > 0) {
+            parts += "情绪状态 ${result.optInt("emotion_samples")} 条"
+        }
         if (result.optInt("hrv_samples", 0) > 0) {
             parts += "HRV ${result.optInt("hrv_samples")} 条"
         }
@@ -152,7 +161,7 @@ internal object WatchHealthImport {
             parts += "皮肤温度 ${result.optInt("wrist_temperature_samples")} 条"
         }
         if (result.optInt("body_temperature_samples", 0) > 0) {
-            parts += "推测体温 ${result.optInt("body_temperature_samples")} 条"
+            parts += "体温 ${result.optInt("body_temperature_samples")} 条"
         }
         if (result.optInt("altitude_samples", 0) > 0) {
             parts += "全天海拔 ${result.optInt("altitude_samples")} 条"

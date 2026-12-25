@@ -549,6 +549,15 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             "altitude": ("altitude", "_m", 1),
         }
         for date, metric in payload.get("refresh_watch_vitals_days") or ():
+            if metric in ("exercise_intensity", "exercise_ring_minutes"):
+                con.execute(
+                    """UPDATE daily_summary SET moderate_high_min = coalesce(
+                           (SELECT value FROM vitals_points WHERE date = ? AND metric = 'exercise_ring_minutes'
+                            ORDER BY ts_ms DESC LIMIT 1),
+                           (SELECT sum(value) FROM vitals_points WHERE date = ? AND metric = 'exercise_intensity')
+                       ) WHERE date = ?""", (date, date, date),
+                )
+                continue
             if metric == "resting_hr":
                 rhr = con.execute(
                     """SELECT value FROM vitals_points

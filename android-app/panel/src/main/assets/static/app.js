@@ -2651,6 +2651,7 @@
     coloros_live: false,
     game_flashback: false,
     wifi_sync: false,
+    weather_sync: false,
     device_space: false,
     notification_bridge: false,
     alarm_bridge: false,
@@ -2722,6 +2723,7 @@
     alarm_bridge: "clock",
     timer_bridge: "clock",
     calendar_bridge: "calendar",
+    weather_sync: "weather",
   });
 
   let watchPlatformCapabilityState = {
@@ -2730,6 +2732,7 @@
     device_space: true,
     clock: true,
     calendar: true,
+    weather: true,
     scope_reload: true,
   };
 
@@ -2744,6 +2747,7 @@
             device_space: parsed.device_space === true,
             clock: parsed.clock === true,
             calendar: parsed.calendar === true,
+            weather: parsed.weather === true,
             scope_reload: parsed.scope_reload === true,
           };
         }
@@ -2774,6 +2778,8 @@
         return "当前系统未提供 ColorOS 时钟，闹钟与计时器联动不可用";
       case "calendar":
         return "当前系统未提供 ColorOS 日历，日历提醒联动不可用";
+      case "weather":
+        return "当前系统未提供 ColorOS 天气服务";
       case "scope_reload":
         return "当前系统没有可重载的 ColorOS 作用域";
       default:
@@ -3312,6 +3318,21 @@
 
   function renderWatchFeaturePreferences() {
     renderWatchPlatformCapabilities();
+    const weather = $("watch-weather-status");
+    if (weather && supportsWatchPlatformCapability("weather")) {
+      const result = window.__panelNative?.watchWeatherStatus?.();
+      weather.textContent = !watchFeaturePreferences.weather_sync
+        ? "需要 ROOT，随健康同步发送手机天气中的当前城市和预报"
+        : ({
+          provider_unavailable: "无法读取系统天气，请检查 ROOT 授权和城市设置",
+          refresh_needed: "请先打开手机天气刷新，再回到首页下拉同步",
+          unsupported: "当前设备未声明天气支持",
+          current_sent: "已发送当前天气",
+          forecast_sent: "已发送当前天气和预报",
+          start_rejected: "设备未接受天气同步",
+          unconfirmed: "设备未确认天气服务，下次同步时再试",
+        })[result] || "等待下次健康同步，也可以回到首页下拉同步";
+    }
     document.querySelectorAll("[data-watch-feature]").forEach((button) => {
       const enabled = Boolean(watchFeaturePreferences[button.dataset.watchFeature]);
       button.setAttribute("aria-checked", String(enabled));
@@ -10796,7 +10817,7 @@
     // Hero 1: Activity Rings
     const cal = Number(latest.calories_kcal || 0);
     const calGoal = Number(latest.calorie_goal_kcal || 300);
-    const exMin = Number(latest.moderate_high_min || 0);
+    const exMin = latest.moderate_high_min ?? null;
     const exGoal = 25;
     const actHrs = Number(latest.active_hours || 0);
     const actGoal = 12;
@@ -15911,7 +15932,7 @@
             <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡</p>
           </div>
           <div class="hourly-mini-card">
-            <div class="metric-title" style="color:var(--ring-ex);margin-bottom:6px;">中高强度锻炼 · 逐时</div>
+            <div class="metric-title" style="color:var(--ring-ex);margin-bottom:6px;">${data.hourly_walking ? "有步数的分钟" : "中高强度锻炼"} · 逐时</div>
             ${drawMini24hSvg(hours, (h) => h.ex_min, p.ex, "m", p)}
             <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟</p>
           </div>

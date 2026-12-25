@@ -356,6 +356,100 @@ def _latest_watch_record_start(connection: sqlite3.Connection) -> int:
     return latest
 
 
+# Recent coverage and older holes are independent. Times are inclusive device seconds.
+RECENT_MS = 2 * 3_600_000
+BACKFILL_MS = 6 * 3_600_000
+BACKFILL_INTERVAL_MS = 3_600_000
+PENDING_RANGES = "pending_ranges_ms"
+NEXT_BACKFILL = "next_small_backfill_ms"
+STALLED_BACKFILLS = "stalled_backfills"
+
+
+def _pulse_ranges(meta, now):
+    """Migrate a device's old descending cursor without forgetting the newer, unqueried tail."""
+    floor = now - 30 * 86_400_000
+    through = int(meta.get(CHECKED_THROUGH_META_KEY) or 0)
+    if PENDING_RANGES in meta:
+        ranges = list(meta[PENDING_RANGES])
+    elif meta.get(RESUME_NEEDED_META_KEY) == "1":
+        start = int(meta.get(RESUME_START_META_KEY) or floor)
+        end = int(meta.get(HISTORY_NEXT_END_META_KEY) or now)
+        ranges = [(start, end)]
+        through = max(through, int(meta.get(WINDOW_END_META_KEY) or end))
+    else:
+        ranges = []
+    ranges.append((through + 1000, now))
+    merged = []
+    for lo, hi in sorted(ranges, key=lambda interval: interval[0]):
+        lo, hi = max(floor, lo // 1000 * 1000), min(now, hi)
+        if lo > hi:
+            continue
+        if merged and lo <= merged[-1][1] + 1000:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return merged
+
+
+def _apply_pulse_window(ranges, progress, now):
+    start = _positive_int(progress.get("window_start_ms"), now)
+    end = _positive_int(progress.get("window_end_ms"), now)
+    if not start or not end or start > end:
+        return ranges
+    if progress.get("history_complete") is not True:
+        paused = _positive_int(progress.get("resume_end_ms"), end)
+        if paused is None or paused < start or paused >= end:
+            return ranges
+        start = paused + 1000
+    remaining = []
+    for lo, hi in ranges:
+        if hi < start or lo > end:
+            remaining.append([lo, hi])
+        else:
+            if lo < start:
+                remaining.append([lo, start - 1000])
+            if hi > end:
+                remaining.append([end + 1000, hi])
+    return remaining
+
+
+def _recent_plan(meta, now, supported):
+    now = now // 1000 * 1000
+    through = int(meta.get(CHECKED_THROUGH_META_KEY) or 0)
+    start = max(now - RECENT_MS, min(now, through) - CHECK_OVERLAP_MS)
+    plan = {"mode": "recent", "floor_ms": now - 30 * 86_400_000, "start_ms": start,
+            "end_ms": now, "confirmed_support": supported}
+    if supported and now >= int(meta.get(NEXT_BACKFILL) or 0):
+        older = [(lo, min(hi, start - 1000)) for lo, hi in _pulse_ranges(meta, now) if lo < start]
+        if older:
+            lo, hi = older[-1]
+            plan.update(backfill_start_ms=max(lo, hi - BACKFILL_MS + 1000), backfill_end_ms=hi)
+    return plan
+
+
+def _save_recent_progress(meta, progress, now):
+    end = _positive_int(progress.get("window_end_ms"), now)
+    if not end or end < int(meta.get(CHECKED_THROUGH_META_KEY) or 0):
+        return {}
+    ranges = _apply_pulse_window(_pulse_ranges(meta, end), progress, end)
+    updates = {}
+    if progress.get("backfill_attempted") is True:
+        older = progress.get("backfill")
+        before = ranges
+        if isinstance(older, dict):
+            ranges = _apply_pulse_window(ranges, older, end)
+        # A complete empty window advances coverage too. Only penalise repeated stalls,
+        # never defer the independent latest-record query.
+        stalls = 0 if ranges != before else min(4, int(meta.get(STALLED_BACKFILLS) or 0) + 1)
+        updates[STALLED_BACKFILLS] = stalls
+        updates[NEXT_BACKFILL] = now + BACKFILL_INTERVAL_MS * (1 << max(0, stalls - 1))
+    updates[PENDING_RANGES] = ranges
+    updates[CHECKED_THROUGH_META_KEY] = str(end)
+    updates[HISTORY_COMPLETE_META_KEY] = "0" if ranges else "1"
+    updates[RESUME_NEEDED_META_KEY] = "1" if ranges else "0"
+    return updates
+
+
 def store_watch_pulse_arrhythmia(
     connection: sqlite3.Connection,
     payload: dict,
@@ -441,6 +535,8 @@ def store_watch_pulse_arrhythmia(
                     metadata[CHECKED_THROUGH_META_KEY] = str(max(
                         query_end_ms, int(current_meta.get(CHECKED_THROUGH_META_KEY) or 0)
                     ))
+        if device_key and confirmed and mode == "recent":
+            metadata.update(_save_recent_progress(current_meta, progress, now_ms))
         if device_key:
             if not raw_records and not progress and incoming_capability is None:
                 return {"records": 0, "capability": capability}
@@ -489,6 +585,8 @@ def watch_pulse_arrhythmia_sync_hint(database_path: str, now_ms: int = 0, device
     if device_key and previous.get("state") == "unsupported" and isinstance(checked_at, int):
         if 0 <= now - checked_at < UNSUPPORTED_RECHECK_MS:
             return json.dumps({"mode": "deferred", "floor_ms": floor_ms, "start_ms": now, "end_ms": now})
+    if device_key:
+        return json.dumps(_recent_plan(meta, now, previous.get("state") == "supported"))
     try:
         history_complete = meta.get(HISTORY_COMPLETE_META_KEY) == "1"
         resume_needed = meta.get(RESUME_NEEDED_META_KEY) == "1"

@@ -93,6 +93,8 @@ internal data class WatchPulseArrhythmiaProgress(
     val historyComplete: Boolean,
     val windowStartMs: Long? = null,
     val windowEndMs: Long? = null,
+    val backfillAttempted: Boolean = false,
+    val backfill: WatchPulseArrhythmiaProgress? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("mode", mode)
@@ -101,6 +103,8 @@ internal data class WatchPulseArrhythmiaProgress(
         .put("history_complete", historyComplete)
         .put("window_start_ms", windowStartMs)
         .put("window_end_ms", windowEndMs)
+        .put("backfill_attempted", backfillAttempted)
+        .put("backfill", backfill?.toJson())
 }
 
 internal data class WatchPulseArrhythmiaSyncHint(
@@ -109,6 +113,8 @@ internal data class WatchPulseArrhythmiaSyncHint(
     val startMs: Long,
     val endMs: Long,
     val windowEndMs: Long = endMs,
+    val confirmedSupport: Boolean = mode == INCREMENTAL,
+    val backfill: WatchPulseArrhythmiaSyncHint? = null,
 ) {
     val startSeconds: Int
         get() = (startMs / 1000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
@@ -116,6 +122,7 @@ internal data class WatchPulseArrhythmiaSyncHint(
         get() = (endMs / 1000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
     companion object {
+        const val RECENT = "recent"
         const val HISTORY = "history"
         const val INCREMENTAL = "incremental"
         const val DEFERRED = "deferred"
@@ -142,13 +149,14 @@ internal object WatchPulseArrhythmiaProtocol {
     const val FILE_TYPE = 0x16
     const val MAX_FILE_BYTES = 16 * 1024 * 1024
     const val MAX_RECORDS = 512
-    // Independent WATCH Air sessions expire after about 30 seconds. This window keeps the
-    // download comfortably inside one session while avoiding excessive time-window splitting.
+    // Historical reads share a session with current data and have much less time left.
     const val SAFE_WINDOW_BYTES = 128 * 1024
+    const val BACKFILL_WINDOW_BYTES = 24 * 1024
     const val MAX_WINDOW_SPLIT_DEPTH = 32
     val FILE_NAMES = listOf("sequence_data", "SampleSequence")
 
-    fun requiresWindowSplit(fileSize: Int): Boolean = fileSize > SAFE_WINDOW_BYTES
+    fun requiresWindowSplit(fileSize: Int, backfill: Boolean = false): Boolean =
+        fileSize > if (backfill) BACKFILL_WINDOW_BYTES else SAFE_WINDOW_BYTES
 
     private const val FILE_HEADER_BYTES = 32
     private const val ENTRY_HEADER_BYTES = 32

@@ -442,6 +442,80 @@ class WatchHealthImportTest(unittest.TestCase):
             for table in ("watch_sync_checkpoints", "watch_activity_minutes", "vitals_points"):
                 self.assertEqual(0, connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
+    def test_real_rest_and_exercise_are_not_inferred_from_steps_or_heart_rate(self):
+        base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}
+        sample = {"start_ms": self.captured - 60000, "steps": 150, "heart_rate": 105}
+        def summary():
+            with closing(open_health_db(self.database)) as con:
+                return tuple(con.execute("select hr_rest, moderate_high_min from daily_summary").fetchone())
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[sample])))
+        self.assertEqual((None, None), summary())
+        active = dict(sample, exercise_intensity=1)
+        for _ in range(2):
+            import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+                active, dict(active, start_ms=self.captured, exercise_intensity=0)])))
+        self.assertEqual((None, 1), summary())
+        ring = {"metric": "moderate_high_min", "start_ms": self.captured - 120000, "value": 0}
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+            dict(sample, resting_hr=55)], dictionary_samples=[ring])))
+        self.assertEqual((55, 0), summary())
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+            dict(sample, start_ms=self.captured - 120000, resting_hr=62)],
+            dictionary_samples=[dict(ring, value=21)])))
+        self.assertEqual((55, 21), summary())
+
+    def test_watch_emotion_dictionary_records_keep_their_own_status_and_scores(self):
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "emotion_samples": [
+                {
+                    "start_ms": self.day_0505,
+                    "end_ms": self.day_0505 + 300_000,
+                    "status": 3,
+                    "valence": 76.5,
+                    "arousal": 41.25,
+                },
+                {
+                    "start_ms": self.day_0506,
+                    "end_ms": self.day_0506 + 240_000,
+                    "status": 1,
+                    "valence": 18.0,
+                    "arousal": 72.5,
+                },
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(2, result["emotion_samples"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            rows = connection.execute(
+                """SELECT metric, value FROM vitals_points
+                   WHERE metric LIKE 'emotion_%' ORDER BY metric, ts_ms"""
+            ).fetchall()
+            self.assertEqual(
+                [
+                    ("emotion_arousal", 41.25),
+                    ("emotion_arousal", 72.5),
+                    ("emotion_status", 3.0),
+                    ("emotion_status", 1.0),
+                    ("emotion_valence", 76.5),
+                    ("emotion_valence", 18.0),
+                ],
+                [tuple(row) for row in rows],
+            )
+            summary = connection.execute(
+                """SELECT emotion_total_count, emotion_pleasant_count,
+                          emotion_peace_count, emotion_unpleasant_count
+                   FROM daily_summary WHERE emotion_total_count > 0"""
+            ).fetchone()
+            self.assertEqual((2, 1, 0, 1), tuple(summary))
+            day = connection.execute(
+                "SELECT date FROM vitals_points WHERE metric = 'emotion_status' LIMIT 1"
+            ).fetchone()[0]
+        detail = get_metric_detail(self.database, "stress", "D", end_date=day)
+        self.assertEqual({"total": 2, "pleasant": 1, "peace": 0, "unpleasant": 1},
+                         detail["emotion"])
+
     def test_basic_sleep_refresh_cannot_replace_saved_science_sleep_at_the_same_start(self):
         base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}
         import_watch_health(self.database, json.dumps(dict(base, true_sleep_nights=[{

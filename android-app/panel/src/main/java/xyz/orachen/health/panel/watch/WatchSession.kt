@@ -22,6 +22,7 @@ internal class WatchCapabilities(raw: ByteArray) {
     fun supportedSummary(): String {
         val labels = listOf(
             56 to "双通道",
+            83 to "数据同步配置",
             142 to "路由表",
             84 to "实况窗基础能力",
             219 to "实况窗扩展能力",
@@ -30,6 +31,9 @@ internal class WatchCapabilities(raw: ByteArray) {
             136 to "睡眠状态",
             143 to "真睡眠字典",
             199 to "睡眠卧床时间",
+            154 to "健身圆环",
+            157 to "微体检报告",
+            206 to "情绪状态",
             235 to "日间 HRV",
             29 to "腕温",
             72 to "全天海拔",
@@ -88,6 +92,8 @@ internal class WatchSession(
     private val random: WatchRandomSource = WatchCrypto.random,
     private val requestId: Long = System.currentTimeMillis(),
     private val accountId: String? = null,
+    private val appVersion: Int = 0,
+    private val report: (String, String, Int) -> Unit = { _, _, _ -> },
 ) : WatchExchange, WatchReminderTransport {
     private val input = DataInputStream(input)
     private var fragmentSize = 244
@@ -99,6 +105,9 @@ internal class WatchSession(
     private var authenticated = false
     private var accountVerified = false
     private var pendingPhoneInfo: WatchFields? = null
+    private var phoneInfoSent = false
+    private var connectedStatusSent = false
+    private val pendingAsyncPages = ArrayDeque<WatchDictionaryReply>()
     private var inspectedHealthCapabilities: WatchHealthCapabilities.Report? = null
     private var extendedCapabilities: WatchCapabilities? = null
     private val serviceSupportCache = HashMap<Int, WatchWifiSupport>()
@@ -334,6 +343,7 @@ internal class WatchSession(
             }
             runCatching {
                 write(1, 0x35, WatchFields().number(1, 1))
+                connectedStatusSent = true
             }
         }
         extendedCapabilities = capabilities
@@ -380,13 +390,13 @@ internal class WatchSession(
         ecgStartSeconds: Int? = null,
         pulseArrhythmiaHint: WatchPulseArrhythmiaSyncHint? = null,
         pulseOnly: Boolean = false,
+        manualRefresh: Boolean = false,
         history: WatchHealthHistory = WatchHealthHistory(System.currentTimeMillis()),
     ): WatchFitnessData {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
         if (pulseOnly && pulseArrhythmiaHint != null) {
             val pulse = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
-            val pulseArrhythmia = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
-        return WatchFitnessData(
+            return WatchFitnessData(
                 samples = emptyList(),
                 sleepSegments = emptyList(),
                 dailyTotals = null,
@@ -395,12 +405,37 @@ internal class WatchSession(
                 pulseArrhythmiaProgress = pulse.progress,
             )
         }
+        val healthStarted = System.nanoTime()
         val capabilities = inspectedHealthCapabilities
+        val supportsEmotion =
+            capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true &&
+                extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true
+        val queryEmotion = supportsEmotion &&
+            (manualRefresh || history.scheduled(WatchHealthStream.EMOTION_RECHECK, 30 * 60_000L))
+        if (queryEmotion) announceConnected()
+        val supportsTemperature =
+            extendedCapabilities?.supports(WatchDictionaryMetric.WRIST_TEMPERATURE.capabilityBit) == true
+        if (supportsTemperature && extendedCapabilities?.supports(67) == true) {
+            // Huawei Health queries the temperature-study switch on a capable connection.
+            // Do not send the alert threshold or enable switch unless the watch confirms study mode.
+            write(
+                WatchTemperatureProtocol.SERVICE,
+                WatchTemperatureProtocol.COMMAND,
+                WatchTemperatureProtocol.studyStatus(),
+            )
+        }
         val samples = ArrayList<WatchFitnessSample>()
         val sleep = ArrayList<WatchSleepSegment>()
         val supportsSteps = capabilities == null ||
             (capabilities.supports(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT) &&
                 capabilities.supports(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_DATA))
+        if (supportsSteps && capabilities?.supports(0x07, 0x23) == true &&
+            history.scheduled(WatchHealthStream.REST_CONFIG, 86_400_000L)
+        ) {
+            // Tell the device that the phone understands the resting-HR field in fitness pages.
+            write(7, 0x23, WatchFields().number(1, 1))
+            history.confirm(WatchHealthStream.REST_CONFIG)
+        }
         if (supportsSteps) {
             val window = fitnessPageWindow(
                 history,
@@ -421,6 +456,7 @@ internal class WatchSession(
                     ),
                 )
             }
+            history.confirm(WatchHealthStream.FITNESS_FIELDS)
             history.confirmPageWindow(
                 WatchHealthStream.ACTIVITY, window.end, window.count > 14,
                 samples.minOfOrNull { it.startMs },
@@ -484,17 +520,6 @@ internal class WatchSession(
                 null
             }
         }
-        val workouts = if (capabilities?.supports(WatchWorkoutProtocol.SERVICE, 0x01) == true) {
-            try {
-                pullWorkoutSummaries(history)
-            } catch (error: WatchProtocolException) {
-                progress("运动记录未完成：${error.message ?: "格式无法识别"}")
-                emptyList()
-            }
-        } else {
-            progress("设备未声明运动记录命令，已跳过")
-            emptyList()
-        }
         val stress = if (capabilities?.supports(0x20, 0x09) == true) {
             try {
                 pullStressFile(history).also { history.confirm(WatchHealthStream.STRESS) }
@@ -504,6 +529,17 @@ internal class WatchSession(
             }
         } else {
             progress("设备未声明自动压力文件命令，已跳过")
+            emptyList()
+        }
+        val workouts = if (capabilities?.supports(WatchWorkoutProtocol.SERVICE, 0x01) == true) {
+            try {
+                pullWorkoutSummaries(history)
+            } catch (error: WatchProtocolException) {
+                progress("运动记录未完成：${error.message ?: "格式无法识别"}")
+                emptyList()
+            }
+        } else {
+            progress("设备未声明运动记录命令，已跳过")
             emptyList()
         }
         val trueSleep = if (
@@ -543,11 +579,11 @@ internal class WatchSession(
         }
         val compactDictionary = if (supportsCompactBit) {
             val compactSupported = ArrayList<WatchDictionaryMetric>()
+            if (queryEmotion) {
+                compactSupported += WatchDictionaryMetric.EMOTION
+            }
             if (extendedCapabilities?.supports(WatchDictionaryMetric.ALTITUDE.capabilityBit) == true) {
                 compactSupported += WatchDictionaryMetric.ALTITUDE
-            }
-            if (extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true) {
-                compactSupported += WatchDictionaryMetric.EMOTION
             }
             if (extendedCapabilities?.supports(WatchDictionaryMetric.OSA.capabilityBit) == true) {
                 compactSupported += WatchDictionaryMetric.OSA
@@ -569,7 +605,7 @@ internal class WatchSession(
                 )
             }
             try {
-                pullCompactDictionaryData(compactSupported, history)
+                pullCompactDictionaryData(compactSupported, history, manualRefresh)
             } catch (error: WatchProtocolException) {
                 progress("紧凑体征字典未完成：${error.message ?: "设备未返回有效数据"}")
                 emptyList()
@@ -582,6 +618,18 @@ internal class WatchSession(
             capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true
         ) {
             val supported = ArrayList<WatchDictionaryMetric>()
+            // Air-class watches return some dictionary pages only after the request
+            // has been waiting for several seconds. Ask emotion first so its full
+            // deadline is not consumed by ordinary synchronous metric traffic.
+            if (queryEmotion && WatchDictionaryMetric.EMOTION.kind !in compactKinds) {
+                supported += WatchDictionaryMetric.EMOTION
+            }
+            if (extendedCapabilities?.supports(WatchDictionaryMetric.RINGS.capabilityBit) == true &&
+                !(capabilities.supports(7, 0x1f) && capabilities.supports(7, 0x20)) &&
+                history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L)
+            ) {
+                supported += WatchDictionaryMetric.RINGS
+            }
             if (
                 rawDaytimeHrv.isEmpty() &&
                 WatchDictionaryMetric.HRV.kind !in compactKinds &&
@@ -593,13 +641,13 @@ internal class WatchSession(
             if (extendedCapabilities?.supports(WatchDictionaryMetric.WRIST_TEMPERATURE.capabilityBit) == true) {
                 if (
                     WatchDictionaryMetric.WRIST_TEMPERATURE.kind !in compactKinds &&
-                    history.scheduled(WatchHealthStream.SKIN_RECHECK, 86_400_000L)
+                    (manualRefresh || history.scheduled(WatchHealthStream.SKIN_RECHECK, 30 * 60_000L))
                 ) {
                     supported += WatchDictionaryMetric.WRIST_TEMPERATURE
                 }
                 if (
                     WatchDictionaryMetric.BODY_TEMPERATURE.kind !in compactKinds &&
-                    history.scheduled(WatchHealthStream.BODY_RECHECK, 86_400_000L)
+                    (manualRefresh || history.scheduled(WatchHealthStream.BODY_RECHECK, 30 * 60_000L))
                 ) {
                     supported += WatchDictionaryMetric.BODY_TEMPERATURE
                 }
@@ -612,13 +660,6 @@ internal class WatchSession(
                 history.scheduled(WatchHealthStream.ALTITUDE_RECHECK, 2 * 3_600_000L)
             ) {
                 supported += WatchDictionaryMetric.ALTITUDE
-            }
-            if (
-                extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true &&
-                WatchDictionaryMetric.EMOTION.kind !in compactKinds &&
-                history.scheduled(WatchHealthStream.EMOTION_RECHECK, 2 * 3_600_000L)
-            ) {
-                supported += WatchDictionaryMetric.EMOTION
             }
             if (
                 extendedCapabilities?.supports(WatchDictionaryMetric.OSA.capabilityBit) == true &&
@@ -634,17 +675,56 @@ internal class WatchSession(
                 )
             }
             try {
-                pullDictionaryData(supported, history)
+                pullDictionaryData(
+                    supported,
+                    history,
+                    forceTemperature = manualRefresh,
+                )
             } catch (error: WatchProtocolException) {
+                report("dictionary", "protocol_error", 0)
                 progress("体征字典未完成：${error.message ?: "设备未返回有效数据"}")
-                emptyList()
+                WatchDictionaryPull()
             }
         } else {
             progress("设备未声明体征字典命令，已跳过 HRV 与腕温")
-            emptyList()
+            WatchDictionaryPull()
+        }
+        val glance = if (extendedCapabilities?.supports(157) == true &&
+            history.scheduled(WatchHealthStream.GLANCE_RECHECK, if (manualRefresh) 60_000L else 3_600_000L)
+        ) {
+            history.confirm(WatchHealthStream.GLANCE_RECHECK)
+            try {
+                var parsed = WatchGlanceReport()
+                val file = downloadHealthFileWindow(
+                    "sequence_data", FILE_SEQUENCE_DATA, history.startSeconds(WatchHealthStream.GLANCE),
+                    history.endSeconds, WatchGlanceProtocol.DICTIONARY, "微体检报告",
+                    MAX_HEALTH_FILE_BYTES, completeEmpty = false, allowEmptyResultCodes = EMPTY_PULSE_RESULTS,
+                    beforeComplete = { parsed = WatchGlanceProtocol.parse(it, history.nowMs) },
+                )
+                if (file != null) history.confirm(WatchHealthStream.GLANCE)
+                fun record(metric: String, count: Int) {
+                    report("glance_$metric", when {
+                        file == null -> "no_report"
+                        count > 0 -> "parsed"
+                        metric in parsed.fieldsPresent -> "invalid"
+                        else -> "missing"
+                    }, count)
+                }
+                record("emotion", parsed.emotions.size)
+                for (kind in listOf("skin_temperature", "body_temperature")) {
+                    record(kind, parsed.temperatures.count { it.metric == kind })
+                }
+                parsed
+            } catch (_: WatchProtocolException) {
+                report("glance_report", "unconfirmed", 0)
+                WatchGlanceReport()
+            }
+        } else WatchGlanceReport()
+        if (manualRefresh && supportsTemperature) {
+            probeTemperatureFiles(history)
         }
         val combinedDictionary = LinkedHashMap<String, WatchDictionarySample>()
-        for (sample in dictionary + compactDictionary + rawDaytimeHrv) {
+        for (sample in dictionary.samples + compactDictionary + glance.temperatures + rawDaytimeHrv) {
             combinedDictionary["${sample.metric}:${sample.startMs}"] = sample
         }
         val ecg = if (
@@ -662,14 +742,66 @@ internal class WatchSession(
             progress("设备未声明自动心电图文件能力，已跳过")
             emptyList()
         }
-        val pulseArrhythmia = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
+        report("exercise_intensity", "samples", samples.count { it.exerciseIntensity != null })
+        if (capabilities?.supports(7, 0x1f) == true && capabilities.supports(7, 0x20)) {
+            try {
+                val minutes = pullIntensityMinutes(history)
+                report("exercise_intervals", "minutes", minutes.size)
+                for (ms in minutes) {
+                    samples += WatchFitnessSample(ms, null, null, null, null, null, exerciseIntensity = 1)
+                }
+            } catch (_: WatchProtocolException) {
+                report("exercise_intervals", "unconfirmed", 0)
+            }
+        }
+        val recent = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
+        val backfill = pulseArrhythmiaHint?.backfill
+        // Never open another connection for history. Only use a short, healthy session.
+        val pulseArrhythmia = if (backfill != null && recent.progress?.historyComplete == true &&
+            System.nanoTime() - healthStarted < 10_000_000_000L
+        ) {
+            val older = pullPulseArrhythmiaSafely(backfill)
+            val fits = recent.records.size + older.records.size <= WatchPulseArrhythmiaProtocol.MAX_RECORDS
+            recent.copy(
+                records = if (fits) recent.records + older.records else recent.records,
+                progress = recent.progress.copy(
+                    backfillAttempted = true,
+                    backfill = older.progress.takeIf { fits },
+                ),
+            )
+        } else recent
+        recent.capability?.let { report("pulse_recent", it.reasonCode, recent.records.size) }
+        pulseArrhythmia.progress?.takeIf { it.backfillAttempted }?.let {
+            report("pulse_history", when (it.backfill?.historyComplete) {
+                true -> "complete"
+                false -> "partial"
+                null -> "deferred"
+            }, pulseArrhythmia.records.size - recent.records.size)
+        }
+        report("resting_hr", "samples", samples.count { it.restingHeartRate != null })
+        val late = drainPendingAsyncPages(
+            history,
+            history.endSeconds * 1000L,
+        )
+        if (supportsTemperature && extendedCapabilities?.supports(67) != true) {
+            runCatching {
+                write(
+                    WatchTemperatureProtocol.SERVICE,
+                    WatchTemperatureProtocol.COMMAND,
+                    WatchTemperatureProtocol.enableCollection(),
+                )
+            }
+        }
         return WatchFitnessData(
             samples = samples,
             sleepSegments = sleep,
             dailyTotals = totals,
             trueSleepNights = trueSleep,
             stressSamples = stress,
-            dictionarySamples = combinedDictionary.values.toList(),
+            emotionSamples = (dictionary.emotions + glance.emotions + late.emotions)
+                .distinctBy { it.startMs to (it.status != null) },
+            dictionarySamples = (combinedDictionary.values + late.samples)
+                .distinctBy { it.metric to it.startMs },
             workouts = workouts,
             ecgRecords = ecg,
             pulseArrhythmiaRecords = pulseArrhythmia.records,
@@ -678,6 +810,52 @@ internal class WatchSession(
             historyCheckpoints = history.checkpoints(),
             workoutBacklog = history.workoutUpdates(),
         )
+    }
+
+    private fun probeTemperatureFiles(history: WatchHealthHistory) {
+        val start = (history.endSeconds - 86_400).coerceAtLeast(1)
+        for (dictionary in listOf(700022, 400011, 400012, 400026, 400013)) {
+            val feature = "temperature_file_$dictionary"
+            try {
+                val file = downloadHealthFileWindow(
+                    name = "sequence_data",
+                    fileType = FILE_SEQUENCE_DATA,
+                    startSeconds = start,
+                    endSeconds = history.endSeconds,
+                    dictionaryClass = dictionary,
+                    label = "体温研究序列 $dictionary",
+                    maxBytes = MAX_HEALTH_FILE_BYTES,
+                    completeEmpty = false,
+                    allowEmptyResultCodes = EMPTY_PULSE_RESULTS,
+                )
+                report(feature, if (file == null) "no_file" else "bytes", file?.size ?: 0)
+            } catch (_: WatchProtocolException) {
+                report(feature, "unconfirmed", 0)
+            }
+        }
+    }
+
+    private fun pullIntensityMinutes(history: WatchHealthHistory): Set<Long> {
+        val stream = WatchHealthStream.INTENSITY
+        val from = history.startSeconds(stream)
+        val until = history.endSeconds
+        val reply = requestService(
+            7, 0x1f, WatchFields().integer(2, from).integer(3, until).number(4, 0),
+            "读取中高强度活动页数",
+        )
+        val count = WatchDictionaryWire.integerValue(reply.bytesOrEmpty(1))
+        if (count !in 0..65535 || reply.has(127)) throw WatchProtocolException("活动页数未确认")
+        val minutes = linkedSetOf<Long>()
+        for (index in WatchFitnessProtocol.latestPageIndexes(count, 8)) {
+            dispatchHealthBoundary()
+            val page = requestService(
+                7, 0x20, WatchFields().put(1, ByteBuffer.allocate(2).putShort(index.toShort()).array()),
+                "同步中高强度活动",
+            )
+            minutes += WatchFitnessProtocol.intensityMinutes(page, from, until)
+        }
+        if (count <= 8 && (count == 0 || minutes.isNotEmpty())) history.confirm(stream)
+        return minutes
     }
 
     private fun pullPulseArrhythmiaSafely(
@@ -740,6 +918,38 @@ internal class WatchSession(
             .integer(0x04, 0)
             .put(0x05, json)
         write(LIVE_SERVICE, LIVE_COMMAND, fields)
+    }
+
+    fun announceConnected() {
+        if (connectedStatusSent || serviceCommandSupport(1, 0x35, "连接状态") != WatchWifiSupport.SUPPORTED) return
+        write(1, 0x35, WatchFields().number(1, 1))
+        connectedStatusSent = true
+    }
+
+    fun sendWeather(weather: WatchWeather): String {
+        announceConnected()
+        val commands = intArrayOf(1, 2, 5, 6, 8, 9, 10)
+        fun ask(cmd: Int, data: WatchFields): WatchFields {
+            dispatchHealthBoundary()
+            write(15, cmd, data)
+            return clear(WatchFields.parse(receiveResponseBytes(15, cmd, 900)))
+        }
+        write(1, 3, commandsQuery(15, *commands))
+        val response = clear(WatchFields.parse(receiveResponseBytes(1, 3, 900)))
+        val supported = commandFlagsOrNull(response, 15, commands.size, "天气能力") ?: return "unsupported"
+        if (!supported[0] || !supported[1]) return "unsupported"
+        if (supported[5] && ask(9, WatchFields().number(1, 3)).resultCode() !in setOf(100000, 100003)) {
+            return "start_rejected"
+        }
+        val flags = ask(2, WatchFields().put(1)).unsigned(1, 0)
+        if (flags and 0x29 == 0) return "unsupported"
+        if (supported[2] && flags and 64 != 0) write(15, 5, WatchFields().number(1, 0))
+        val extended = if (supported[3]) ask(6, WatchFields().put(1)).unsigned(1, 0) else 0
+        val sun = supported[6] && (ask(10, WatchFields().put(1)).intValue(1, 0) and 1 != 0)
+        write(15, 1, weather.currentFields(flags, extended))
+        if (!supported[4]) return "current_sent"
+        write(15, 8, weather.forecastFields(flags, extended, sun))
+        return "forecast_sent"
     }
 
     fun supportsLiveWindow(): Boolean =
@@ -878,8 +1088,9 @@ internal class WatchSession(
             "查询设备连接服务",
         )
         val deviceFlags = commandFlagsOrNull(deviceReply, 1, 3, "设备指令能力")
-        if (deviceFlags?.getOrNull(1) == true) {
+        if (!connectedStatusSent && deviceFlags?.getOrNull(1) == true) {
             write(1, 0x35, WatchFields().number(1, 1))
+            connectedStatusSent = true
         }
         val reply = requestService(
             2,
@@ -1163,8 +1374,14 @@ internal class WatchSession(
     private fun pullCompactDictionaryData(
         metrics: List<WatchDictionaryMetric>,
         history: WatchHealthHistory,
+        manualRefresh: Boolean,
     ): List<WatchDictionarySample> {
         if (metrics.isEmpty()) return emptyList()
+        enableEmotionCollectionIfNeeded(
+            history,
+            WatchDictionaryMetric.EMOTION in metrics,
+            manualRefresh,
+        )
         val until = history.nowMs
         val result = ArrayList<WatchDictionarySample>()
         for (metric in metrics) {
@@ -1174,6 +1391,7 @@ internal class WatchSession(
                 WatchDictionaryMetric.BODY_TEMPERATURE -> WatchHealthStream.BODY
                 WatchDictionaryMetric.ALTITUDE -> WatchHealthStream.ALTITUDE
                 WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
+                WatchDictionaryMetric.RINGS -> WatchHealthStream.RINGS
                 WatchDictionaryMetric.OSA -> WatchHealthStream.OSA
             }
             var from = history.startMs(stream)
@@ -1228,9 +1446,11 @@ internal class WatchSession(
     private fun pullDictionaryData(
         metrics: List<WatchDictionaryMetric>,
         history: WatchHealthHistory,
-    ): List<WatchDictionarySample> {
-        if (metrics.isEmpty()) return emptyList()
-        var sequence = 1
+        forceTemperature: Boolean,
+    ): WatchDictionaryPull {
+        if (metrics.isEmpty()) return WatchDictionaryPull()
+        // Do not reuse the same pair of request IDs on every short-lived connection.
+        var sequence = (requestId % 32_000L).toInt() + 1
         progress("握手设备体征字典")
         writePacket(
             WatchDictionaryWire.SERVICE,
@@ -1244,6 +1464,7 @@ internal class WatchSession(
             } catch (_: SocketTimeoutException) {
                 break
             } ?: continue
+            if (queueAsyncPage(reply)) continue
             if (reply.sequence == sequence &&
                 reply.type == WatchDictionaryWire.ACK &&
                 reply.code == WatchDictionaryWire.AVAILABLE
@@ -1253,12 +1474,19 @@ internal class WatchSession(
             }
         }
         if (!available) {
+            report("dictionary", "unavailable", 0)
             progress("设备没有确认本应用能否读取体征字典")
-            return emptyList()
+            return WatchDictionaryPull()
         }
-
-        val until = history.nowMs
+        enableEmotionCollectionIfNeeded(
+            history,
+            WatchDictionaryMetric.EMOTION in metrics,
+            forceTemperature,
+        )
+        // Use the same precision as startMs: even a partial second can exceed a 24h window.
+        val until = history.endSeconds * 1000L
         val result = ArrayList<WatchDictionarySample>()
+        val emotions = ArrayList<WatchEmotionSample>()
         for (metric in metrics) {
             val stream = when (metric) {
                 WatchDictionaryMetric.HRV -> WatchHealthStream.HRV
@@ -1267,6 +1495,7 @@ internal class WatchSession(
                 WatchDictionaryMetric.ALTITUDE -> WatchHealthStream.ALTITUDE
                 WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
                 WatchDictionaryMetric.OSA -> WatchHealthStream.OSA
+                WatchDictionaryMetric.RINGS -> WatchHealthStream.RINGS
             }
             var from = history.startMs(stream)
             var pages = 0
@@ -1281,14 +1510,35 @@ internal class WatchSession(
                     WatchDictionaryWire.COMMAND,
                     encrypted(WatchDictionaryWire.read(sequence, metric, from, until)),
                 )
-                val page = awaitDictionaryPage(sequence, metric, from, until)
+                val page = awaitDictionaryPage(sequence, metric, from, until) { payload ->
+                    if (metric == WatchDictionaryMetric.EMOTION) {
+                        val parsed = WatchDictionaryParser.readEmotion(payload, from, until)
+                        WatchDictionaryPageData(
+                            emotions = parsed.samples,
+                            watermark = parsed.watermark,
+                            entries = parsed.entries,
+                        )
+                    } else {
+                        val parsed = WatchDictionaryParser.read(payload, metric, from, until)
+                        WatchDictionaryPageData(
+                            samples = parsed.samples,
+                            watermark = parsed.watermark,
+                            entries = parsed.entries,
+                        )
+                    }
+                }
                 if (page == null) {
                     // A receipt without a data page does not advance the data cursor.
                     // On devices without this feed, avoid retrying the same empty request on every pass.
                     when (stream) {
+                        WatchHealthStream.RINGS -> history.confirm(WatchHealthStream.RINGS_RECHECK)
                         WatchHealthStream.HRV -> history.confirm(WatchHealthStream.HRV_RECHECK)
-                        WatchHealthStream.SKIN -> history.confirm(WatchHealthStream.SKIN_RECHECK)
-                        WatchHealthStream.BODY -> history.confirm(WatchHealthStream.BODY_RECHECK)
+                        WatchHealthStream.SKIN -> if (!forceTemperature) {
+                            history.confirm(WatchHealthStream.SKIN_RECHECK)
+                        }
+                        WatchHealthStream.BODY -> if (!forceTemperature) {
+                            history.confirm(WatchHealthStream.BODY_RECHECK)
+                        }
                         WatchHealthStream.ALTITUDE -> history.confirm(WatchHealthStream.ALTITUDE_RECHECK)
                         WatchHealthStream.EMOTION -> history.confirm(WatchHealthStream.EMOTION_RECHECK)
                         WatchHealthStream.OSA -> history.confirm(WatchHealthStream.OSA_RECHECK)
@@ -1297,12 +1547,16 @@ internal class WatchSession(
                     progress("${metric.label}：设备未返回新数据")
                     break
                 }
+                if (metric == WatchDictionaryMetric.RINGS) report(metric.kind, "page", page.samples.size)
+                if (metric == WatchDictionaryMetric.RINGS && page.entries > 0 && page.samples.isEmpty()) break
                 result += page.samples
-                if (page.samples.isEmpty()) {
+                emotions += page.emotions
+                val samples = page.samples.size + page.emotions.size
+                if (samples == 0) {
                     progress("${metric.label}：本次没有新记录")
                 }
                 val next = page.watermark + 1_000L
-                if (page.samples.isNotEmpty() || page.entries > 0) history.confirm(stream, page.watermark)
+                if (samples > 0 || page.entries > 0) history.confirm(stream, page.watermark)
                 if (page.entries <= 0 || next >= until) {
                     history.confirm(stream)
                     break
@@ -1311,86 +1565,213 @@ internal class WatchSession(
                 from = next
             }
         }
-        return result
+        return WatchDictionaryPull(result, emotions)
     }
 
-    private fun awaitDictionaryPage(
+    private data class WatchDictionaryPageData(
+        val samples: List<WatchDictionarySample> = emptyList(),
+        val emotions: List<WatchEmotionSample> = emptyList(),
+        val watermark: Long,
+        val entries: Int,
+    )
+
+    private data class PendingAsyncData(
+        val samples: List<WatchDictionarySample> = emptyList(),
+        val emotions: List<WatchEmotionSample> = emptyList(),
+    )
+
+    private fun drainPendingAsyncPages(
+        history: WatchHealthHistory,
+        upperMs: Long,
+    ): PendingAsyncData {
+        if (pendingAsyncPages.isEmpty()) return PendingAsyncData()
+        val samples = ArrayList<WatchDictionarySample>()
+        val emotions = ArrayList<WatchEmotionSample>()
+        while (pendingAsyncPages.isNotEmpty()) {
+            val reply = pendingAsyncPages.removeFirst()
+            val metric = asyncMetricFor(reply) ?: continue
+            val stream = when (metric) {
+                WatchDictionaryMetric.WRIST_TEMPERATURE -> WatchHealthStream.SKIN
+                WatchDictionaryMetric.BODY_TEMPERATURE -> WatchHealthStream.BODY
+                WatchDictionaryMetric.EMOTION -> WatchHealthStream.EMOTION
+                WatchDictionaryMetric.RINGS -> WatchHealthStream.RINGS
+                else -> continue
+            }
+            val lowerMs = history.startMs(stream)
+            if (metric == WatchDictionaryMetric.EMOTION) {
+                val page = runCatching {
+                    WatchDictionaryParser.readEmotion(reply.payload, lowerMs, upperMs)
+                }.getOrNull()
+                if (page == null) {
+                    report("emotion", "invalid_late_page", 0)
+                    continue
+                }
+                acknowledgeDictionaryPage(reply)
+                emotions += page.samples
+                if (page.samples.isNotEmpty() || page.entries > 0) {
+                    history.confirm(stream, page.watermark)
+                }
+                report("emotion", "late_page", page.samples.size)
+                continue
+            }
+            val page = runCatching {
+                WatchDictionaryParser.read(reply.payload, metric, lowerMs, upperMs)
+            }.getOrNull()
+            if (page == null) {
+                report(metric.kind, "invalid_late_page", 0)
+                continue
+            }
+            acknowledgeDictionaryPage(reply)
+            samples += page.samples
+            if (page.samples.isNotEmpty() || page.entries > 0) {
+                history.confirm(stream, page.watermark)
+            }
+            report(metric.kind, "late_page", page.samples.size)
+        }
+        return PendingAsyncData(samples, emotions)
+    }
+
+    private fun acknowledgeDictionaryPage(reply: WatchDictionaryReply) {
+        writePacket(
+            WatchDictionaryWire.SERVICE,
+            WatchDictionaryWire.COMMAND,
+            encrypted(WatchDictionaryWire.acknowledge(reply.sequence)),
+        )
+    }
+
+    private fun enableEmotionCollectionIfNeeded(
+        history: WatchHealthHistory,
+        queryEmotion: Boolean,
+        manualRefresh: Boolean,
+    ) {
+        if (!queryEmotion ||
+            extendedCapabilities?.supports(83) != true ||
+            !(manualRefresh ||
+                history.scheduled(WatchHealthStream.EMOTION_CONFIG, 86_400_000L))
+        ) return
+        progress("请求设备开启情绪状态采集")
+        write(
+            WatchEmotionProtocol.SERVICE,
+            WatchEmotionProtocol.COMMAND,
+            WatchEmotionProtocol.enableRequest(),
+        )
+        history.confirm(WatchHealthStream.EMOTION_CONFIG)
+    }
+
+    private data class WatchDictionaryPull(
+        val samples: List<WatchDictionarySample> = emptyList(),
+        val emotions: List<WatchEmotionSample> = emptyList(),
+    )
+
+    private fun <T> awaitDictionaryPage(
         sequence: Int,
         metric: WatchDictionaryMetric,
         fromMs: Long,
         untilMs: Long,
-    ): WatchDictionaryPage? {
-        var receivedAck = false
-        repeat(8) {
-            val timeout = if (receivedAck) DICTIONARY_DATA_AFTER_ACK_TIMEOUT_MS else DICTIONARY_REPLY_TIMEOUT_MS
+        parse: (ByteArray) -> T,
+    ): T? {
+        val asynchronous = metric == WatchDictionaryMetric.EMOTION ||
+            metric == WatchDictionaryMetric.RINGS ||
+            metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
+            metric == WatchDictionaryMetric.BODY_TEMPERATURE
+        val waitNs = if (
+            metric == WatchDictionaryMetric.EMOTION ||
+            metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
+            metric == WatchDictionaryMetric.BODY_TEMPERATURE
+        ) {
+            5_000_000_000L
+        } else {
+            1_500_000_000L
+        }
+        val deadline = System.nanoTime() + waitNs
+        var reason = "timeout"
+        fun missing(): T? {
+            if (asynchronous) report(metric.kind, reason, 0)
+            return null
+        }
+        var frames = 0
+        // Asynchronous dictionaries are driven by the full reply deadline. A fixed frame
+        // budget otherwise lets unrelated ACK/PING traffic for earlier metrics consume every
+        // iteration before the watch has time to send the data page.
+        val maxFrames = if (asynchronous) 128 else 8
+        while (frames < maxFrames) {
+            frames++
+            val remaining = (deadline - System.nanoTime()) / 1_000_000L
+            if (asynchronous && remaining <= 0) return missing()
+            val pending = if (asynchronous) {
+                pendingAsyncPages.firstOrNull { asyncMetricFor(it) == metric }
+                    ?.also(pendingAsyncPages::remove)
+            } else {
+                null
+            }
             val reply = try {
-                readDictionaryReply(timeout)
+                pending ?: readDictionaryReply(if (asynchronous) remaining.toInt() else 0)
             } catch (_: SocketTimeoutException) {
-                runCatching {
-                    android.util.Log.w(
-                        "WatchAutoSync",
-                        "dict_timeout metric=${metric.kind} seq=$sequence afterAck=$receivedAck",
-                    )
-                }
-                return null
-            } ?: return@repeat
-            runCatching {
-                android.util.Log.i(
-                    "WatchAutoSync",
-                    "dict_reply metric=${metric.kind} seq=${reply.sequence}/$sequence type=${reply.type} code=${reply.code} bytes=${reply.payload.size}",
-                )
+                return missing()
+            } ?: run {
+                reason = "unmatched_endpoint"
+                continue
+            }
+            if (asyncMetricFor(reply) != metric && queueAsyncPage(reply)) continue
+            if (reply.type == WatchDictionaryWire.PING) {
+                writePacket(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND,
+                    encrypted(WatchDictionaryWire.acknowledge(reply.sequence)))
+                reason = "ping"
+                continue
             }
             if (reply.type == WatchDictionaryWire.ACK) {
-                if (reply.sequence != sequence) return@repeat
-                if (reply.code !in setOf(
-                        0,
-                        WatchDictionaryWire.RECEIVED,
-                        WatchDictionaryWire.AVAILABLE,
-                    )
-                ) {
-                    return null
+                if (reply.sequence != sequence) {
+                    reason = "other_ack"
+                    continue
+                }
+                reason = "ack_${reply.code}"
+                if (reply.code !in setOf(0, WatchDictionaryWire.RECEIVED, WatchDictionaryWire.AVAILABLE)) {
+                    return missing()
                 }
                 if (reply.payload.isEmpty()) {
-                    // Wear Engine P2P replies with transport ACK(RECEIVED=207) first
-                    // to acknowledge the query and then sends a separate DATA message
-                    // carrying the watch's own sequence number.
-                    if (reply.code == WatchDictionaryWire.RECEIVED && !receivedAck) {
-                        receivedAck = true
-                        return@repeat
-                    }
-                    return null
+                    if (asynchronous) continue
+                    return missing()
                 }
+            } else if (!asynchronous && reply.sequence != sequence) {
+                continue
             }
-            if (reply.type == WatchDictionaryWire.DATA &&
-                (reply.payload.isEmpty() ||
-                    WatchDictionaryParser.replyDictionary(reply.payload) != metric.dictionary)
+            // A watch-initiated DATA frame has its own sequence. Match its dictionary and
+            // acknowledge the sequence actually received, never the phone's request ID.
+            if (reply.payload.isEmpty() ||
+                WatchDictionaryParser.replyDictionary(reply.payload) != metric.dictionary
             ) {
-                return@repeat
+                reason = "other_page"
+                continue
             }
-            if (reply.payload.isEmpty()) return@repeat
-            val page = WatchDictionaryParser.read(
-                reply.payload,
-                metric,
-                fromMs,
-                untilMs,
-            )
-            runCatching {
-                android.util.Log.i(
-                    "WatchAutoSync",
-                    "dict_page metric=${metric.kind} entries=${page.entries} samples=${page.samples.size} watermark=${page.watermark}",
-                )
-            }
-            writePacket(
-                WatchDictionaryWire.SERVICE,
-                WatchDictionaryWire.COMMAND,
-                encrypted(WatchDictionaryWire.acknowledge(reply.sequence)),
-            )
+            val page = parse(reply.payload)
+            acknowledgeDictionaryPage(reply)
             return page
         }
-        return null
+        return missing()
     }
 
-    private fun readDictionaryReply(timeoutMs: Int = DICTIONARY_REPLY_TIMEOUT_MS): WatchDictionaryReply? {
+    private fun asyncMetricFor(reply: WatchDictionaryReply): WatchDictionaryMetric? {
+        if (reply.type != WatchDictionaryWire.DATA || reply.payload.isEmpty()) return null
+        return when (WatchDictionaryParser.replyDictionary(reply.payload)) {
+            WatchDictionaryMetric.EMOTION.dictionary -> WatchDictionaryMetric.EMOTION
+            WatchDictionaryMetric.RINGS.dictionary -> WatchDictionaryMetric.RINGS
+            WatchDictionaryMetric.WRIST_TEMPERATURE.dictionary -> WatchDictionaryMetric.WRIST_TEMPERATURE
+            WatchDictionaryMetric.BODY_TEMPERATURE.dictionary -> WatchDictionaryMetric.BODY_TEMPERATURE
+            else -> null
+        }
+    }
+
+    private fun queueAsyncPage(reply: WatchDictionaryReply): Boolean {
+        val metric = asyncMetricFor(reply) ?: return false
+        if (pendingAsyncPages.size >= 16) return false
+        pendingAsyncPages.addLast(reply)
+        report(metric.kind, "early_page", pendingAsyncPages.size)
+        return true
+    }
+
+    private fun readDictionaryReply(
+        timeoutMs: Int = DICTIONARY_REPLY_TIMEOUT_MS,
+    ): WatchDictionaryReply? {
         val payload = receiveResponseBytes(
             WatchDictionaryWire.SERVICE,
             WatchDictionaryWire.COMMAND,
@@ -1400,16 +1781,15 @@ internal class WatchSession(
         if (clear.has(127) && clear.resultCode() != 100000) {
             throw WatchProtocolException("设备未接受体征字典请求（${clear.resultCode()}）")
         }
-        val parsed = WatchDictionaryWire.parse(clear)
-        if (parsed == null) {
-            runCatching {
-                android.util.Log.i(
-                    "WatchAutoSync",
-                    "dict_raw_unparsed: t1=${clear.unsigned(1, -1)} t3=${String(clear.bytesOrEmpty(3))} t4=${String(clear.bytesOrEmpty(4))} t6=${String(clear.bytesOrEmpty(6))} t7len=${clear.bytesOrEmpty(7).size} t8=${WatchDictionaryWire.integerValue(clear.bytesOrEmpty(8))}",
-                )
-            }
+        val incoming = WatchDictionaryWire.parse(clear)
+        if (incoming == null) {
+            report(
+                "dictionary_packet",
+                "reject_${WatchDictionaryWire.rejectionReason(clear)}",
+                payload.size,
+            )
         }
-        return parsed
+        return incoming
     }
 
     private fun pullStressFile(history: WatchHealthHistory): List<WatchStressSample> {
@@ -1500,11 +1880,10 @@ internal class WatchSession(
                     "读取新的脉搏波心律失常记录（$fileName）"
                 },
             )
-            val state = PulseRangeState(start).apply {
+            val state = PulseRangeState(start, hint.mode == WatchPulseArrhythmiaSyncHint.HISTORY).apply {
                 // Incremental hints are only produced after a prior history pass confirmed
                 // the file service. Empty 207/144001 replies then mean "no new records".
-                confirmedSupport =
-                    hint.mode == WatchPulseArrhythmiaSyncHint.INCREMENTAL
+                confirmedSupport = hint.confirmedSupport
             }
             val recordsByStart = LinkedHashMap<Long, WatchPulseArrhythmiaRecord>()
             var failure: WatchPulseFileRead? = null
@@ -1602,7 +1981,7 @@ internal class WatchSession(
         )
     }
 
-    private class PulseRangeState(val originStartSeconds: Int) {
+    private class PulseRangeState(val originStartSeconds: Int, val backfill: Boolean) {
         var confirmedSupport: Boolean = false
         var pausedEndSeconds: Int? = null
     }
@@ -1691,7 +2070,9 @@ internal class WatchSession(
             checkPulseComplete(fileId, success = true, state)?.let { return it }
             return null
         }
-        if (WatchPulseArrhythmiaProtocol.requiresWindowSplit(fileSize)) {
+        if (WatchPulseArrhythmiaProtocol.requiresWindowSplit(fileSize, state.backfill) &&
+            (startSeconds < endSeconds || fileSize > WatchPulseArrhythmiaProtocol.SAFE_WINDOW_BYTES)
+        ) {
             val releaseError = checkPulseComplete(fileId, success = false, state)
             if (releaseError != null) {
                 if (state.confirmedSupport) {
@@ -1706,7 +2087,7 @@ internal class WatchSession(
                     deviceSupported = true,
                 )
             }
-            val middle = ((startSeconds.toLong() + endSeconds.toLong()) / 2L).toInt()
+            val middle = ((startSeconds.toLong() + endSeconds.toLong() + 1L) / 2L).toInt()
             collectPulseTimeRange(
                 fileName,
                 middle,
@@ -2258,6 +2639,50 @@ internal class WatchSession(
             val replyService = reply[0].toInt() and 0xff
             val replyCommand = reply[1].toInt() and 0xff
             val payload = reply.copyOfRange(2, reply.size)
+            if (authenticated && service != WatchDictionaryWire.SERVICE &&
+                replyService == WatchDictionaryWire.SERVICE && replyCommand == WatchDictionaryWire.COMMAND
+            ) {
+                val clear = runCatching { clear(WatchFields.parse(payload)) }.getOrNull()
+                if (clear == null) {
+                    report("dictionary_packet", "decrypt_failed", payload.size)
+                    return@repeat
+                }
+                val parsed = runCatching { WatchDictionaryWire.parse(clear) }
+                val dictionaryReply = parsed.getOrNull()
+                if (dictionaryReply == null) {
+                    report(
+                        "dictionary_packet",
+                        if (parsed.isFailure) "invalid" else
+                            "reject_${WatchDictionaryWire.rejectionReason(clear)}",
+                        payload.size,
+                    )
+                } else if (!queueAsyncPage(dictionaryReply)) {
+                    report(
+                        "dictionary_packet",
+                        if (dictionaryReply.type == WatchDictionaryWire.DATA) "ignored_data" else
+                            "ignored_type_${dictionaryReply.type}",
+                        payload.size,
+                    )
+                }
+                return@repeat
+            }
+            if (authenticated &&
+                replyService == WatchTemperatureProtocol.SERVICE &&
+                replyCommand == WatchTemperatureProtocol.COMMAND &&
+                !(service == WatchTemperatureProtocol.SERVICE && command == WatchTemperatureProtocol.COMMAND)
+            ) {
+                runCatching {
+                    val fields = clear(WatchFields.parse(payload))
+                    WatchTemperatureProtocol.parseStudy(fields)?.let { state ->
+                        report(
+                            "temperature_study",
+                            if (state.active) "active" else "inactive",
+                            state.detail,
+                        )
+                    }
+                }
+                return@repeat
+            }
             if (firstByteTimeoutMs > 0 &&
                 service == FILE_SERVICE &&
                 replyService == FILE_SERVICE &&
@@ -2272,11 +2697,15 @@ internal class WatchSession(
             }
             if (replyService == 1 && replyCommand == 0x10) {
                 pendingPhoneInfo = WatchFields.parse(payload)
-                runCatching {
-                    val plain = clearBytes(pendingPhoneInfo!!)
-                    val tags = WatchWire.records(plain).map { it.tag }
-                    if (127 !in tags && tags.isNotEmpty()) {
-                        writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                if (authenticated && connectedStatusSent && !phoneInfoSent) {
+                    runCatching {
+                        val plain = clearBytes(pendingPhoneInfo!!)
+                        val tags = WatchWire.records(plain).map { it.tag }
+                        if (127 !in tags && tags.isNotEmpty()) {
+                            phoneInfoSent = true
+                            writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                            report("phone_info", "sent", 1)
+                        }
                     }
                 }
                 return@repeat
@@ -2314,7 +2743,7 @@ internal class WatchSession(
                 13 -> fields.number(13, 2)
                 14 -> fields.number(14, 1)
                 16 -> fields.number(16, 0)
-                17 -> fields.number(17, 1)
+                17 -> fields.integer(17, appVersion.takeIf { it > 0 } ?: 1)
                 18 -> fields.put(18, "CN".toByteArray(Charsets.UTF_8))
                 19 -> fields.number(19, 0)
                 20 -> fields.number(20, 0)

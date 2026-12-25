@@ -86,6 +86,8 @@ class WatchSessionTest {
         assertEquals(100, sample.steps)
         assertEquals(70, sample.heartRate)
         assertEquals(98, sample.oxygen)
+        assertEquals(57, sample.restingHeartRate)
+        assertEquals(1, sample.exerciseIntensity)
         assertEquals(1, data.sleepSegments.size)
         assertEquals("deep", data.sleepSegments.single().stage)
         assertEquals(4321, data.dailyTotals!!.steps)
@@ -100,6 +102,9 @@ class WatchSessionTest {
         assertEquals(54.0, dictionary.getValue("hrv").value, 0.0)
         assertEquals(32.1, dictionary.getValue("skin_temperature").value, 0.01)
         assertEquals(36.8, dictionary.getValue("body_temperature").value, 0.01)
+        assertEquals(3, data.emotionSamples.single().status)
+        assertEquals(76.5, data.emotionSamples.single().valence!!, 0.001)
+        assertEquals(41.25, data.emotionSamples.single().arousal!!, 0.001)
         assertEquals(1, data.workouts.size)
         assertEquals(257, data.workouts.single().sportTypeId)
         assertEquals(600, data.workouts.single().durationSeconds)
@@ -582,7 +587,7 @@ class WatchSessionTest {
             val capabilityRequest = decryptRequest(expect(1, 0x37), expectedCounter = 1)
             assertTrue(capabilityRequest.has(1))
             val capabilityBits = ByteArray(32).also {
-                for (index in listOf(56, 235, 29, 226)) {
+                for (index in listOf(56, 83, 154, 206, 235, 29, 226)) {
                     it[index / 8] =
                         (it[index / 8].toInt() or (1 shl (index % 8))).toByte()
                 }
@@ -619,21 +624,28 @@ class WatchSessionTest {
         }
 
         private fun serveFitness() {
-            decryptRequest(expect(7, 0x0a), expectedCounter = 4)
+            val deviceQuery = decryptRequest(expect(1, 3), expectedCounter = 4)
+            assertEquals(0x35, WatchFields.parse(deviceQuery.requireBytes(0x81)).unsigned(3, -1))
+            rawReply(1, 3, encryptedReply(WatchFields().put(0x81, WatchFields().number(2, 1).number(4, 1).encode())))
+            assertEquals(1, decryptRequest(expect(1, 0x35), expectedCounter = 5).unsigned(1, -1))
+            val rest = decryptRequest(expect(7, 0x23), expectedCounter = 6)
+            assertEquals(1, rest.unsigned(1, -1))
+            rawReply(7, 0x23, encryptedReply(WatchFields().integer(127, 100000)))
+            decryptRequest(expect(7, 0x0a), expectedCounter = 7)
             rawReply(7, 0x0a, encryptedReply(pageCountReply(1)))
 
-            decryptRequest(expect(7, 0x0b), expectedCounter = 5)
+            decryptRequest(expect(7, 0x0b), expectedCounter = 8)
             val baseSeconds = (System.currentTimeMillis() / 1000L - 3600L).toInt()
             val stepBytes = byteArrayOf(
                 0xce.toByte(),
-                0x01,
+                0x03,
                 0x00, 0x64,
                 0x00, 0x05,
                 0x00, 0x50,
                 70,
-                98,
+                98, 57,
             )
-            val row = WatchFields().number(5, 5).put(6, stepBytes).encode()
+            val row = WatchFields().number(5, 5).put(6, stepBytes).number(9, 1).encode()
             val stepNested = ByteArrayOutputStream().also {
                 record(it, 0x03, ByteBuffer.allocate(4).putInt(baseSeconds).array())
                 record(it, 0x84, row)
@@ -644,10 +656,10 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, stepNested)),
             )
 
-            decryptRequest(expect(7, 0x0c), expectedCounter = 6)
+            decryptRequest(expect(7, 0x0c), expectedCounter = 9)
             rawReply(7, 0x0c, encryptedReply(pageCountReply(1)))
 
-            decryptRequest(expect(7, 0x0d), expectedCounter = 7)
+            decryptRequest(expect(7, 0x0d), expectedCounter = 10)
             val stamp = ByteBuffer.allocate(6).putInt(baseSeconds - 1800).putShort(30).array()
             val sleepRow = WatchFields().number(4, 7).put(5, stamp).encode()
             val sleepNested = ByteArrayOutputStream().also {
@@ -659,7 +671,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, sleepNested)),
             )
 
-            decryptRequest(expect(7, 0x03), expectedCounter = 8)
+            decryptRequest(expect(7, 0x03), expectedCounter = 11)
             val totalRow = WatchFields()
                 .put(5, ByteBuffer.allocate(4).putInt(4321).array())
                 .put(6, ByteBuffer.allocate(2).putShort(123).array())
@@ -674,7 +686,9 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, totalNested)),
             )
 
-            decryptRequest(expect(0x17, 0x07), expectedCounter = 9)
+            serveFile("rrisqi_data.bin", 0x10, stressFile(), firstCounter = 12)
+
+            decryptRequest(expect(0x17, 0x07), expectedCounter = 16)
             val workoutList = ByteArrayOutputStream().also {
                 record(
                     it,
@@ -693,7 +707,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutList)),
             )
 
-            decryptRequest(expect(0x17, 0x08), expectedCounter = 10)
+            decryptRequest(expect(0x17, 0x08), expectedCounter = 17)
             val workoutStart = (System.currentTimeMillis() / 1000L - 7200L).toInt()
             val workoutTotals = ByteArrayOutputStream().also {
                 record(it, 0x02, ByteBuffer.allocate(2).putShort(1).array())
@@ -711,7 +725,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutTotals)),
             )
 
-            decryptRequest(expect(0x17, 0x0a), expectedCounter = 11)
+            decryptRequest(expect(0x17, 0x0a), expectedCounter = 18)
             val workoutDetailHeader = ByteBuffer.allocate(14)
                 .putShort(1)
                 .putShort(0)
@@ -733,12 +747,12 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutDetail)),
             )
 
-            val gpsSettings = decryptRequest(expect(1, 0x31), expectedCounter = 12)
+            val gpsSettings = decryptRequest(expect(1, 0x31), expectedCounter = 19)
             assertTrue(gpsSettings.has(2))
             rawReply(1, 0x31, encryptedReply(WatchFields().number(2, 8)))
 
             val gpsFile = workoutGpsFile(workoutStart)
-            val gpsInit = decryptRequest(expect(0x2c, 0x01), expectedCounter = 13)
+            val gpsInit = decryptRequest(expect(0x2c, 0x01), expectedCounter = 20)
             assertEquals("1_gps.bin", String(gpsInit.requireBytes(1), StandardCharsets.UTF_8))
             assertEquals(WatchWorkoutGps.FILE_TYPE, gpsInit.unsigned(2, -1))
             assertEquals(0, gpsInit.intValue(5, -1))
@@ -754,7 +768,7 @@ class WatchSessionTest {
                         .integer(4, gpsFile.size),
                 ),
             )
-            decryptRequest(expect(0x2c, 0x03), expectedCounter = 14)
+            decryptRequest(expect(0x2c, 0x03), expectedCounter = 21)
             rawReply(
                 0x2c,
                 0x03,
@@ -766,7 +780,7 @@ class WatchSessionTest {
                         .number(5, 0),
                 ),
             )
-            decryptRequest(expect(0x2c, 0x04), expectedCounter = 15)
+            decryptRequest(expect(0x2c, 0x04), expectedCounter = 22)
             val gpsRawBlock = ByteBuffer.allocate(6 + gpsFile.size)
                 .put(2)
                 .putInt(0)
@@ -774,30 +788,32 @@ class WatchSessionTest {
                 .put(gpsFile)
                 .array()
             rawReply(0x2c, 0x05, encryptedRawReply(gpsRawBlock))
-            decryptRequest(expect(0x2c, 0x06), expectedCounter = 16)
+            decryptRequest(expect(0x2c, 0x06), expectedCounter = 23)
             rawReply(
                 0x2c,
                 0x06,
                 encryptedReply(WatchFields().integer(127, 100000)),
             )
 
-            serveFile("rrisqi_data.bin", 0x10, stressFile(), firstCounter = 17)
-            serveFile("sequence_data", 0x16, trueSleepFile(), firstCounter = 21)
+            serveFile("sequence_data", 0x16, trueSleepFile(), firstCounter = 24)
             serveEmptyFile(
                 "sequence_data",
                 0x16,
                 WatchRriHrvParser.DICTIONARY_CLASS,
-                firstCounter = 25,
+                firstCounter = 28,
             )
-            serveDictionary(firstCounter = 26)
+            serveDictionary(firstCounter = 29)
             val ecgStart = (System.currentTimeMillis() / 1000L - 3600L).toInt()
             serveFile(
                 "ecg_analysis_data.bin",
                 WatchEcgFileParser.FILE_TYPE,
                 ecgFile(ecgStart),
-                firstCounter = 39,
+                firstCounter = 47,
                 maxBlock = 65_535,
             )
+            val range = decryptRequest(expect(7, 0x1f), expectedCounter = 51)
+            assertTrue(range.intValue(2, 0) < range.intValue(3, 0))
+            rawReply(7, 0x1f, encryptedReply(WatchFields().number(1, 0)))
         }
 
         private fun serveWifi() {
@@ -1112,21 +1128,77 @@ class WatchSessionTest {
         }
 
         private fun serveDictionary(firstCounter: Int) {
-            decryptRequest(expect(0x34, 0x01), expectedCounter = firstCounter)
+            val ping = decryptRequest(expect(0x34, 0x01), expectedCounter = firstCounter)
             rawReply(
                 0x34,
                 0x01,
                 encryptedReply(
                     WatchFields()
                         .number(1, WatchDictionaryWire.ACK)
-                        .put(2, byteArrayOf(0, 1))
+                        .put(2, ping.requireBytes(2))
                         .put(3, DICTIONARY_WATCH)
                         .put(4, DICTIONARY_PING_SOURCE)
                         .integer(8, WatchDictionaryWire.AVAILABLE),
                 ),
             )
-            var counter = firstCounter + 1
-            var sequence = 2
+            val config = decryptRequest(expect(0x37, 0x01), expectedCounter = firstCounter + 1)
+            assertEquals("hw.health.emotion", String(config.requireBytes(1), StandardCharsets.UTF_8))
+            assertEquals(
+                "hw.watch.health.emotion",
+                String(config.requireBytes(2), StandardCharsets.UTF_8),
+            )
+            var counter = firstCounter + 2
+            var sequence = ping.unsigned(2, 0) + 1
+            decryptRequest(expect(0x34, 0x01), expectedCounter = counter)
+            rawReply(
+                0x34,
+                0x01,
+                encryptedReply(WatchFields().number(1, WatchDictionaryWire.ACK)
+                    .put(2, ByteBuffer.allocate(2).putShort(sequence.toShort()).array())
+                    .put(3, DICTIONARY_WATCH).put(4, DICTIONARY_DATA_SOURCE)
+                    .integer(8, WatchDictionaryWire.RECEIVED)),
+            )
+            // Earlier dictionary requests can leave acknowledgements queued ahead of the
+            // asynchronous emotion page. They must not exhaust the page wait budget.
+            repeat(8) { index ->
+                rawReply(
+                    0x34,
+                    0x01,
+                    encryptedReply(
+                        WatchFields().number(1, WatchDictionaryWire.ACK)
+                            .put(
+                                2,
+                                ByteBuffer.allocate(2).putShort((600 + index).toShort()).array(),
+                            )
+                            .put(3, DICTIONARY_WATCH)
+                            .put(4, DICTIONARY_DATA_SOURCE)
+                            .integer(8, WatchDictionaryWire.RECEIVED),
+                    ),
+                )
+            }
+            rawReply(0x34, 1, encryptedReply(dictionaryDataReply(501, WatchDictionaryMetric.EMOTION, 0.0)))
+            counter++
+            val ack = decryptRequest(expect(0x34, 0x01), expectedCounter = counter)
+            assertEquals(501, ByteBuffer.wrap(ack.requireBytes(2)).short.toInt())
+            counter++
+            sequence++
+            decryptRequest(expect(0x34, 0x01), expectedCounter = counter)
+            rawReply(
+                0x34,
+                0x01,
+                encryptedReply(
+                    dictionaryDataReply(
+                        sequence,
+                        WatchDictionaryMetric.EMOTION,
+                        0.0,
+                        includeEntry = false,
+                    ),
+                ),
+            )
+            counter++
+            decryptRequest(expect(0x34, 0x01), expectedCounter = counter)
+            counter++
+            sequence++
             for ((metric, value) in listOf(
                 WatchDictionaryMetric.HRV to 54.0,
                 WatchDictionaryMetric.WRIST_TEMPERATURE to 32.1,
@@ -1169,17 +1241,31 @@ class WatchSessionTest {
             includeEntry: Boolean = true,
         ): WatchFields {
             val now = System.currentTimeMillis() - 60_000L
-            val rawValue = if (metric == WatchDictionaryMetric.WRIST_TEMPERATURE) {
-                ByteBuffer.allocate(4).putFloat(value.toFloat()).array()
-            } else {
-                ByteBuffer.allocate(8).putDouble(value).array()
-            }
-            val valueItem = WatchFields()
-                .put(9, ByteBuffer.allocate(4).putInt(metric.valueType).array())
-                .put(10, rawValue)
-                .encode()
             val values = ByteArrayOutputStream().also {
-                record(it, 0x88, valueItem)
+                val fields = if (metric == WatchDictionaryMetric.EMOTION) {
+                    listOf(
+                        500031195 to 3.0,
+                        500031347 to 76.5,
+                        500031842 to 41.25,
+                    )
+                } else {
+                    listOf(metric.valueType to value)
+                }
+                for ((type, raw) in fields) {
+                    val rawValue = if (
+                        metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
+                        (metric == WatchDictionaryMetric.EMOTION && type == 500031347)
+                    ) {
+                        ByteBuffer.allocate(4).putFloat(raw.toFloat()).array()
+                    } else {
+                        ByteBuffer.allocate(8).putDouble(raw).array()
+                    }
+                    val valueItem = WatchFields()
+                        .put(9, ByteBuffer.allocate(4).putInt(type).array())
+                        .put(10, rawValue)
+                        .encode()
+                    record(it, 0x88, valueItem)
+                }
             }.toByteArray()
             val entry = ByteArrayOutputStream().also {
                 record(it, 0x05, ByteBuffer.allocate(8).putLong(now).array())

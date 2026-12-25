@@ -10,6 +10,24 @@ import java.nio.ByteBuffer
 
 class WatchFitnessProtocolTest {
     @Test
+    fun intensityFramesDeduplicateOverlapsAndRespectTheQueryWindow() {
+        val start = 1_800_000_000
+        val nested = ByteArrayOutputStream().apply {
+            fun interval(from: Int, to: Int, sport: Int) {
+                record(this, 0x83, WatchFields().integer(4, start + from)
+                    .integer(5, start + to).number(6, sport).encode())
+            }
+            interval(-60, 120, 1)
+            interval(60, 180, 2)
+            interval(180, 240, 255)
+            interval(240, 120, 1)
+        }
+        val page = WatchFields().number(1, 0).put(0x82, nested.toByteArray())
+        assertEquals(setOf(0L, 60L, 120L).map { (start + it) * 1000 }.toSet(),
+            WatchFitnessProtocol.intensityMinutes(page, start, start + 240))
+    }
+
+    @Test
     fun parsesStepPageIntoActivityHeartRateAndOxygenSamples() {
         val baseSeconds = 1_800_000_000
         val stepBytes = byteArrayOf(

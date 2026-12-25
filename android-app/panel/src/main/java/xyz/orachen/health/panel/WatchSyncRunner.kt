@@ -52,6 +52,7 @@ internal object WatchSyncRunner {
         allowNewBinding: Boolean = true,
         createNewBinding: Boolean = false,
         pulseResumeOnly: Boolean = false,
+        manualRefresh: Boolean = false,
     ): WatchSyncOutcome {
         val identity = WatchBindingStore(context.applicationContext, address)
         if (createNewBinding) {
@@ -65,8 +66,13 @@ internal object WatchSyncRunner {
         val session = WatchSession(
             input = input,
             output = output,
+            appVersion = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt(),
             progress = progress,
             accountId = WatchDevicePreferences.accountId(context.applicationContext),
+            report = { feature, result, count ->
+                WatchDiagnosticLog.info(context.applicationContext, "sync", "health_stream",
+                    mapOf("feature" to feature, "result" to result, "count" to count))
+            },
         )
         val summary = session.authenticateAndInspect(
             identity,
@@ -103,6 +109,7 @@ internal object WatchSyncRunner {
                     session.pullFitnessData(
                         pulseArrhythmiaHint = pulseArrhythmiaHint,
                         pulseOnly = pulseResumeOnly,
+                        manualRefresh = manualRefresh,
                         history = history,
                     )
                 }
@@ -131,6 +138,11 @@ internal object WatchSyncRunner {
                 Log.w("WatchNotify", "watch interaction after health failed", error)
                 notificationCompleted = false
                 lateInteractionFailure = "健康数据已保存，但设备提醒连接中断。"
+            }
+        }
+        if (pullHealth && healthCompleted && !pulseResumeOnly) {
+            session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
+                WatchWeatherSync.sync(context.applicationContext, session, address, manualRefresh)
             }
         }
         val afterHealthMessage = if (afterHealth != null) {

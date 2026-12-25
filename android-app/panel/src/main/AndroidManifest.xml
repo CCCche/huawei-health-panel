@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -36,6 +37,7 @@
         </intent>
         <package android:name="com.coloros.alarmclock" />
         <package android:name="com.coloros.calendar" />
+        <package android:name="com.coloros.weather.service" />
         <package android:name="com.heytap.mydevices" />
         <package android:name="com.oplus.pantanal.ums" />
         <package android:name="com.huawei.health" />
