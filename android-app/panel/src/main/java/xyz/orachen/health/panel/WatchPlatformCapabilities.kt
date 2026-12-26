@@ -12,12 +12,14 @@ internal data class WatchPlatformCapabilitySet(
     val deviceSpace: Boolean,
     val clock: Boolean,
     val calendar: Boolean,
+    val weather: Boolean = false,
 ) {
     fun supports(capability: String): Boolean = when (capability) {
         "live_window" -> liveWindow
         "device_space" -> deviceSpace
         "clock" -> clock
         "calendar" -> calendar
+        "weather" -> weather
         "scope_reload" -> liveWindow || deviceSpace || clock || calendar
         else -> true
     }
@@ -31,6 +33,7 @@ internal object WatchPlatformCapabilityPolicy {
         "alarm_bridge" to "clock",
         "timer_bridge" to "clock",
         "calendar_bridge" to "calendar",
+        "weather_sync" to "weather",
     )
 
     fun supportsFeature(
@@ -66,6 +69,7 @@ internal object WatchPlatformCapabilityDetector {
             deviceSpace = deviceSpace,
             clock = clock,
             calendar = calendar,
+            weather = available(manager, "com.coloros.weather.service"),
         )
     }
 
@@ -83,6 +87,7 @@ internal object WatchPlatformCapabilityDetector {
             .put("device_space", capabilities.deviceSpace)
             .put("clock", capabilities.clock)
             .put("calendar", capabilities.calendar)
+            .put("weather", capabilities.weather)
             .put("scope_reload", capabilities.supports("scope_reload"))
             .toString()
     }

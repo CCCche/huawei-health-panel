@@ -2266,7 +2266,8 @@ def get_day_detail(db_path: str | Path, date_str: str | None = None) -> dict[str
             (date_str,),
         ):
             item = dict(r)
-            for jf, target in (("stages_json", "stages"), ("baselines_json", "baselines")):
+            for jf, target in (("stages_json", "stages"), ("baselines_json", "baselines"),
+                               ("watch_summary_json", "watch_summary")):
                 raw = item.pop(jf, None)
                 if raw:
                     try:
@@ -2276,6 +2277,21 @@ def get_day_detail(db_path: str | Path, date_str: str | None = None) -> dict[str
                 else:
                     item[target] = [] if target == "stages" else None
             sleeps.append(item)
+
+        glance_reports = []
+        if _table_has_col(con, "glance_reports", "fields_json"):
+            for row in con.execute(
+                """SELECT start_ms, fields_json, timestamps_json
+                   FROM glance_reports
+                   WHERE date(start_ms / 1000, 'unixepoch', 'localtime') = ?
+                   ORDER BY start_ms""",
+                (date_str,),
+            ):
+                glance_reports.append({
+                    "start_ms": row["start_ms"],
+                    "fields": _safe_json_dict(row["fields_json"]),
+                    "timestamps": _safe_json_dict(row["timestamps_json"]),
+                })
 
         vitals: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in con.execute(
@@ -2312,6 +2328,7 @@ def get_day_detail(db_path: str | Path, date_str: str | None = None) -> dict[str
         "next_date": next_row["d"] if next_row else None,
         "daily": _daily_record(daily_row) if daily_row else None,
         "sleep_sessions": sleeps,
+        "glance_reports": glance_reports,
         "vitals": dict(vitals),
         "workouts": workouts,
     }
@@ -3244,10 +3261,10 @@ def get_metric_detail(
                     "is_future": d > db_max_d,
                     "move_kcal": round(float(r.get("calories_kcal") or 0), 1),
                     "move_goal": round(float(r.get("calorie_goal_kcal") or 300), 0),
-                    "ex_min": int(r.get("moderate_high_min") or 0),
-                    "ex_goal": 25,
+                    "ex_min": r.get("moderate_high_min"),
+                    "ex_goal": r.get("exercise_goal_min") or 25,
                     "stand_hrs": int(r.get("active_hours") or 0),
-                    "stand_goal": 12,
+                    "stand_goal": r.get("active_goal_hours") or 12,
                 })
 
             hourly_map: dict[int, dict[str, float]] = {h: {"move": 0.0, "ex": 0.0, "steps": 0.0} for h in range(24)}
@@ -3269,6 +3286,15 @@ def get_metric_detail(
                 elif vr["metric"] == "steps_hourly":
                     hourly_map[hr]["steps"] = round(float(vr["value"]), 0)
 
+            exercise_hours = dict(con.execute(
+                """SELECT cast(substr(ts_iso,12,2) as integer),sum(value) FROM vitals_points
+                   WHERE date = ? AND metric = 'exercise_intensity' GROUP BY 1""",
+                (str(anchor_end),),
+            ))
+            if exercise_hours:
+                hourly_count += len(exercise_hours)
+                for hour, slot in hourly_map.items():
+                    slot["ex"] = exercise_hours.get(hour, 0)
             hourly = [
                 {
                     "hour": h,
@@ -3299,7 +3325,12 @@ def get_metric_detail(
 
             cal_cur = float(day_row.get("calories_kcal") or 0)
             cal_goal = float(day_row.get("calorie_goal_kcal") or 300)
-            ex_cur = int(day_row.get("moderate_high_min") or 0)
+            ex_cur = day_row.get("moderate_high_min")
+            # Watch minutes are measured as minutes with steps, not exercise intensity.
+            watch_minutes = _table_has_col(con, "watch_activity_minutes", "date") and bool(
+                con.execute("SELECT 1 FROM watch_activity_minutes WHERE date = ? LIMIT 1",
+                            (str(anchor_end),)).fetchone()
+            )
             stand_cur = int(day_row.get("active_hours") or 0)
             avg_cal7 = _avg([r.get("calories_kcal") for r in prev7_rows], 1)
             avg_cal_cur7 = _avg([r.get("calories_kcal") for r in cur7_rows], 1)
@@ -3336,14 +3367,15 @@ def get_metric_detail(
                     "move_kcal": round(cal_cur, 1),
                     "move_goal": round(cal_goal, 0),
                     "ex_min": ex_cur,
-                    "ex_goal": 25,
+                    "ex_goal": day_row.get("exercise_goal_min") or 25,
                     "stand_hrs": stand_cur,
-                    "stand_goal": 12,
+                    "stand_goal": day_row.get("active_goal_hours") or 12,
                     "steps": int(day_row.get("steps") or 0),
                     "distance_km": round(float(day_row.get("distance_m") or 0) / 1000.0, 2),
                     "basal_kcal": day_row.get("basal_metabolism_kcal"),
                 },
                 "hourly_available": hourly_count > 0,
+                "hourly_walking": watch_minutes and not exercise_hours,
                 "hourly": hourly,
                 "workouts": wos,
                 "highlights": highlights,

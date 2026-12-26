@@ -55,6 +55,20 @@ internal object DiagnosticLogCodec {
         "battery_alerts",
         "watch_linked",
     )
+    // Only per-stream row counts are exportable, never measurements or timestamps.
+    val healthCounters = setOf(
+        "activity", "heart_rate", "resting_hr", "spo2", "stress", "hrv_rmssd",
+        "emotion_status", "emotion_valence", "emotion_arousal", "exercise_intensity",
+        "exercise_ring_minutes", "skin_temperature", "body_temperature", "altitude",
+        "osa_level", "daily_summary", "sleep_segments", "sleep_nights", "sleep_sessions",
+        "exercise_goal_min", "active_goal_hours", "ring_active_hours", "calorie_goal_mcal", "step_goal",
+        "workouts", "ecg", "pulse", "checkpoints", "osa_backfilled", "sleep_details",
+        "workout_pace", "workout_cadence", "glance_reports", "glance_heart_rate",
+        "glance_hrv", "glance_spo2", "glance_stress", "glance_blood_pressure",
+        "glance_arrhythmia", "glance_sleep_apnea", "glance_heart_extra",
+        "skin_temperature_baseline",
+    )
+    private val rowKeys = healthCounters.mapTo(mutableSetOf()) { "${it}_rows" }
     private val numberKeys = setOf(
         "count",
         "duration_ms",
@@ -78,7 +92,7 @@ internal object DiagnosticLogCodec {
         "phase",
         "feature",
     )
-    private val allowedDetailKeys = booleanKeys + numberKeys + codeKeys
+    private val allowedDetailKeys = booleanKeys + numberKeys + codeKeys + rowKeys
 
     fun sanitize(
         timestampMs: Long,
@@ -155,6 +169,7 @@ internal object DiagnosticLogCodec {
 
     private fun sanitizeValue(key: String, value: Any?): Any? = when {
         key in booleanKeys && value is Boolean -> value
+        key in rowKeys && value is Number -> value.toLong().takeIf { it in 0L..1_000_000L }
         key in numberKeys && value is Number -> value.toLong()
             .takeIf { it in -9_000_000_000_000_000L..9_000_000_000_000_000L }
         key in codeKeys && value is String -> sanitizeIdentifier(value)

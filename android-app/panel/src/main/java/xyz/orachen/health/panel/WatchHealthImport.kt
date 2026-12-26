@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 internal object WatchHealthImport {
-    private fun checkpointKey(address: String): String = MessageDigest.getInstance("SHA-256")
+    internal fun checkpointKey(address: String): String = MessageDigest.getInstance("SHA-256")
         .digest(address.uppercase(Locale.ROOT).toByteArray(Charsets.US_ASCII))
         .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
 
@@ -68,14 +68,6 @@ internal object WatchHealthImport {
         val nowMs = System.currentTimeMillis()
         val database = File(context.noBackupFilesDir, "panel.sqlite")
         val fallbackFloor = (nowMs - 30L * 86_400_000L).coerceAtLeast(946_684_800_000L)
-        if (!database.isFile) {
-            return WatchPulseArrhythmiaSyncHint(
-                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
-                floorMs = fallbackFloor,
-                startMs = fallbackFloor,
-                endMs = nowMs,
-            )
-        }
         return runCatching {
             val json = JSONObject(
                 panelPython(context).callAttr(
@@ -85,25 +77,81 @@ internal object WatchHealthImport {
                     checkpointKey(address),
                 ).toString(),
             )
+            val lo = json.optLong("backfill_start_ms")
+            val hi = json.optLong("backfill_end_ms")
             WatchPulseArrhythmiaSyncHint(
-                mode = json.optString("mode", WatchPulseArrhythmiaSyncHint.HISTORY),
+                mode = json.getString("mode"),
+                confirmedSupport = json.optBoolean("confirmed_support"),
+                backfill = if (lo > 0 && hi in lo until json.getLong("start_ms")) {
+                    WatchPulseArrhythmiaSyncHint(
+                        WatchPulseArrhythmiaSyncHint.HISTORY, fallbackFloor, lo, hi, confirmedSupport = true,
+                    )
+                } else null,
                 floorMs = json.optLong("floor_ms", fallbackFloor),
                 startMs = json.optLong("start_ms", fallbackFloor),
                 endMs = json.optLong("end_ms", nowMs),
-                windowEndMs = json.optLong("window_end_ms", nowMs),
+                windowEndMs = json.optLong("window_end_ms", json.getLong("end_ms")),
             )
         }.getOrElse {
             WatchPulseArrhythmiaSyncHint(
-                mode = WatchPulseArrhythmiaSyncHint.HISTORY,
+                mode = WatchPulseArrhythmiaSyncHint.DEFERRED,
                 floorMs = fallbackFloor,
-                startMs = fallbackFloor,
+                startMs = nowMs,
                 endMs = nowMs,
             )
         }
     }
 
+    internal fun receivedRows(data: WatchFitnessData): Map<String, Int> {
+        val rows = linkedMapOf(
+            "activity" to data.samples.count { it.steps != null || it.calories != null || it.distanceM != null },
+            "heart_rate" to data.samples.count { it.heartRate != null },
+            "resting_hr" to data.samples.count { it.restingHeartRate != null },
+            "spo2" to data.samples.count { it.oxygen != null },
+            "exercise_intensity" to data.samples.count { it.exerciseIntensity != null },
+            "stress" to data.stressSamples.size,
+            "emotion_status" to data.emotionSamples.count { it.status != null },
+            "emotion_valence" to data.emotionSamples.count { it.valence != null },
+            "emotion_arousal" to data.emotionSamples.count { it.arousal != null },
+            "sleep_segments" to data.sleepSegments.size,
+            "sleep_nights" to data.trueSleepNights.size,
+            "sleep_details" to data.trueSleepNights.count { it.details.isNotEmpty() },
+            "workouts" to data.workouts.size,
+            "workout_pace" to data.workouts.count { it.splits.isNotEmpty() },
+            "workout_cadence" to data.workouts.count { it.cadenceSamples.isNotEmpty() },
+            "glance_reports" to data.glanceReports.size,
+            "glance_heart_rate" to data.glanceReports.count { "averageHeartRate" in it.fields },
+            "glance_hrv" to data.glanceReports.count { "heartRateVariability" in it.fields },
+            "glance_spo2" to data.glanceReports.count { "bloodOxygen" in it.fields },
+            "glance_stress" to data.glanceReports.count { "pressure" in it.fields },
+            "glance_blood_pressure" to data.glanceReports.count {
+                "systolicPressure" in it.fields || "diastolicPressure" in it.fields
+            },
+            "glance_arrhythmia" to data.glanceReports.count { "arrhythmiaTotal" in it.fields },
+            "glance_sleep_apnea" to data.glanceReports.count { "sleepApneaGrade" in it.fields },
+            "glance_heart_extra" to data.glanceReports.count {
+                "heartType" in it.fields || "heartResult" in it.fields
+            },
+            "ecg" to data.ecgRecords.size,
+            "pulse" to data.pulseArrhythmiaRecords.size,
+            "checkpoints" to data.historyCheckpoints.size,
+        )
+        for (sample in data.dictionarySamples) {
+            val key = when (sample.metric) {
+                "hrv" -> "hrv_rmssd"
+                "moderate_high_min" -> "exercise_ring_minutes"
+                else -> sample.metric
+            }
+            if (key in DiagnosticLogCodec.healthCounters) rows[key] = (rows[key] ?: 0) + 1
+        }
+        return rows.filterValues { it > 0 }
+    }
+
     fun intoPanel(context: android.content.Context, address: String, data: WatchFitnessData): String {
+        val received = receivedRows(data)
+        WatchDiagnosticLog.info(context, "sync", "health_received", received.mapKeys { "${it.key}_rows" })
         if (data.isEmpty && data.historyCheckpoints.isEmpty()) {
+            WatchDiagnosticLog.info(context, "sync", "health_import", mapOf("result" to "empty"))
             return "手表未返回可保存到本应用的基础健康记录。"
         }
         val database = File(context.noBackupFilesDir, "panel.sqlite")
@@ -119,12 +167,28 @@ internal object WatchHealthImport {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let { payload.put("watch_device_name", it.take(80)) }
-        val raw = panelPython(context).callAttr(
-            "import_watch_health",
-            database.path,
-            payload.toString(),
-        ).toString()
-        val result = JSONObject(raw)
+        val result = try {
+            JSONObject(panelPython(context).callAttr(
+                "import_watch_health",
+                database.path,
+                payload.toString(),
+            ).toString())
+        } catch (error: Exception) {
+            WatchDiagnosticLog.error(context, "sync", "health_import", error, mapOf("result" to "failed"))
+            throw error
+        }
+        val stored = result.optJSONObject("upserted")
+        val details = mutableMapOf<String, Any>("result" to if (stored == null) "counts_unavailable" else "upserted")
+        if (stored != null) {
+            for (metric in DiagnosticLogCodec.healthCounters) {
+                if (metric == "sleep_segments" || metric == "sleep_nights") continue
+                val count = stored.optInt(metric)
+                if (count > 0 || metric in received ||
+                    (metric == "sleep_sessions" && ("sleep_segments" in received || "sleep_nights" in received))
+                ) details["${metric}_rows"] = count
+            }
+        }
+        WatchDiagnosticLog.info(context, "sync", "health_import", details)
         val counts = result.optJSONObject("counts")
         val parts = ArrayList<String>()
         if ((counts?.optInt("daily_summary", 0) ?: 0) > 0) {
@@ -132,6 +196,12 @@ internal object WatchHealthImport {
         }
         if (result.optInt("heart_samples", 0) > 0) {
             parts += "心率 ${result.optInt("heart_samples")} 条"
+        }
+        if (result.optInt("resting_samples") > 0) {
+            parts += "静息心率 ${result.optInt("resting_samples")} 条"
+        }
+        if (result.optInt("ring_days") > 0) {
+            parts += "中高强度活动 ${result.optInt("ring_days")} 天"
         }
         if (result.optInt("oxygen_samples", 0) > 0) {
             parts += "血氧 ${result.optInt("oxygen_samples")} 条"
@@ -145,6 +215,9 @@ internal object WatchHealthImport {
         if (result.optInt("stress_samples", 0) > 0) {
             parts += "压力 ${result.optInt("stress_samples")} 条"
         }
+        if (result.optInt("emotion_samples", 0) > 0) {
+            parts += "情绪状态 ${result.optInt("emotion_samples")} 条"
+        }
         if (result.optInt("hrv_samples", 0) > 0) {
             parts += "HRV ${result.optInt("hrv_samples")} 条"
         }
@@ -152,7 +225,7 @@ internal object WatchHealthImport {
             parts += "皮肤温度 ${result.optInt("wrist_temperature_samples")} 条"
         }
         if (result.optInt("body_temperature_samples", 0) > 0) {
-            parts += "推测体温 ${result.optInt("body_temperature_samples")} 条"
+            parts += "体温 ${result.optInt("body_temperature_samples")} 条"
         }
         if (result.optInt("altitude_samples", 0) > 0) {
             parts += "全天海拔 ${result.optInt("altitude_samples")} 条"
@@ -171,6 +244,12 @@ internal object WatchHealthImport {
         }
         if (result.optInt("workout_gps_points", 0) > 0) {
             parts += "运动 GPS ${result.optInt("workout_gps_points")} 个点"
+        }
+        if (result.optInt("workout_cadence_samples", 0) > 0) {
+            parts += "运动步频 ${result.optInt("workout_cadence_samples")} 组"
+        }
+        if (result.optInt("glance_reports", 0) > 0) {
+            parts += "微体检报告 ${result.optInt("glance_reports")} 份"
         }
         if (result.optInt("ecg_records", 0) > 0) {
             parts += "心电图 ${result.optInt("ecg_records")} 条"

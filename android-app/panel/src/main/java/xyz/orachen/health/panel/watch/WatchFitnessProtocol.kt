@@ -12,6 +12,7 @@ internal data class WatchFitnessSample(
     val heartRate: Int?,
     val oxygen: Int?,
     val restingHeartRate: Int? = null,
+    val exerciseIntensity: Int? = null,
 )
 
 internal data class WatchSleepSegment(
@@ -34,7 +35,9 @@ internal data class WatchFitnessData(
     val dailyTotals: WatchDailyTotals?,
     val trueSleepNights: List<WatchTrueSleepNight> = emptyList(),
     val stressSamples: List<WatchStressSample> = emptyList(),
+    val emotionSamples: List<WatchEmotionSample> = emptyList(),
     val dictionarySamples: List<WatchDictionarySample> = emptyList(),
+    val glanceReports: List<WatchGlanceRecord> = emptyList(),
     val workouts: List<WatchWorkoutSummary> = emptyList(),
     val ecgRecords: List<WatchEcgRecord> = emptyList(),
     val pulseArrhythmiaRecords: List<WatchPulseArrhythmiaRecord> = emptyList(),
@@ -49,7 +52,9 @@ internal data class WatchFitnessData(
             dailyTotals == null &&
             trueSleepNights.isEmpty() &&
             stressSamples.isEmpty() &&
+            emotionSamples.isEmpty() &&
             dictionarySamples.isEmpty() &&
+            glanceReports.isEmpty() &&
             workouts.isEmpty() &&
             ecgRecords.isEmpty() &&
             pulseArrhythmiaRecords.isEmpty() &&
@@ -75,8 +80,9 @@ internal data class WatchFitnessData(
                     sample.calories?.let { item.put("calories_mcal", it) }
                     sample.distanceM?.let { item.put("distance_m", it) }
                     sample.heartRate?.let { item.put("heart_rate", it) }
-                    sample.oxygen?.let { item.put("spo2", it) }
+                    sample.exerciseIntensity?.let { item.put("exercise_intensity", it) }
                     sample.restingHeartRate?.let { item.put("resting_hr", it) }
+                    sample.oxygen?.let { item.put("spo2", it) }
                     array.put(item)
                 }
             },
@@ -117,6 +123,7 @@ internal data class WatchFitnessData(
                     night.avgOxygen?.let { item.put("avg_spo2", it) }
                     night.avgHrv?.let { item.put("avg_hrv", it) }
                     night.avgBreathRate?.let { item.put("avg_breath_rate", it) }
+                    if (night.details.isNotEmpty()) item.put("details", JSONObject(night.details))
                     item.put(
                         "stages",
                         JSONArray().also { stages ->
@@ -161,6 +168,33 @@ internal data class WatchFitnessData(
             },
         )
         root.put(
+            "emotion_samples",
+            JSONArray().also { samples ->
+                for (sample in emotionSamples) {
+                    val item = JSONObject()
+                        .put("start_ms", sample.startMs)
+                        .put("end_ms", sample.endMs)
+                    sample.status?.let { item.put("status", it) }
+                    sample.valence?.let { item.put("valence", it) }
+                    sample.arousal?.let { item.put("arousal", it) }
+                    samples.put(item)
+                }
+            },
+        )
+        root.put(
+            "glance_reports",
+            JSONArray().also { reports ->
+                for (report in glanceReports) {
+                    reports.put(
+                        JSONObject()
+                            .put("start_ms", report.startMs)
+                            .put("fields", JSONObject(report.fields))
+                            .put("timestamps", JSONObject(report.timestamps)),
+                    )
+                }
+            },
+        )
+        root.put(
             "workouts",
             JSONArray().also { items ->
                 for (workout in workouts) {
@@ -172,6 +206,37 @@ internal data class WatchFitnessData(
                         .put("distance_m", workout.distanceM)
                         .put("calories_kcal", workout.caloriesKcal)
                         .put("steps", workout.steps)
+                    workout.minAltitude?.let { item.put("min_alti_m", it) }
+                    workout.maxAltitude?.let { item.put("max_alti_m", it) }
+                    workout.elevationGain?.let { item.put("elevation_gain_m", it) }
+                    workout.elevationLoss?.let { item.put("elevation_loss_m", it) }
+                    if (workout.splits.isNotEmpty()) {
+                        item.put("splits", JSONArray().also { array ->
+                            for (split in workout.splits) {
+                                array.put(
+                                    JSONObject()
+                                        .put("sp", split.paceSeconds)
+                                        .put("sd", split.distanceCm)
+                                        .put("sw", split.correctionWeight),
+                                )
+                            }
+                        })
+                    }
+                    if (workout.cadenceComplete) item.put("cadence_complete", true)
+                    if (workout.cadenceSamples.isNotEmpty()) {
+                        item.put(
+                            "cadence_samples",
+                            JSONArray().also { cadences ->
+                                for (sample in workout.cadenceSamples) {
+                                    cadences.put(
+                                        JSONObject()
+                                            .put("start_ms", sample.startMs)
+                                            .put("spm", sample.spm),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (workout.heartRatesComplete) item.put("heart_rate_complete", true)
                     if (workout.heartRates.isNotEmpty()) {
                         item.put(
@@ -196,7 +261,8 @@ internal data class WatchFitnessData(
                                         JSONArray()
                                             .put(point.startMs)
                                             .put(point.latitude)
-                                            .put(point.longitude),
+                                            .put(point.longitude)
+                                            .apply { point.altitudeM?.let { put(it) } },
                                     )
                                 }
                             },
@@ -310,7 +376,12 @@ internal object WatchFitnessProtocol {
             val heart = sample.heartRate.takeIf { it in 1..250 }
             val oxygen = sample.oxygen.takeIf { it in 1..100 }
             val restingHeart = sample.restingHeartRate.takeIf { it in 25..220 }
-            if (!activityValid && heart == null && oxygen == null && restingHeart == null) continue
+            // Daily fitness minute TLV 9: absent is unknown; 0 is low/unspecified, 1 moderate/high.
+            val intensity = fields.bytesOrEmpty(9).takeIf { it.size in 1..4 }
+                ?.let(WatchDictionaryWire::integerValue)?.takeIf { it in 0..1 }
+            if (!activityValid && heart == null && oxygen == null &&
+                restingHeart == null && intensity == null
+            ) continue
             result += WatchFitnessSample(
                 startMs = start,
                 steps = sample.steps.takeIf { activityValid },
@@ -319,9 +390,43 @@ internal object WatchFitnessProtocol {
                 heartRate = heart,
                 oxygen = oxygen,
                 restingHeartRate = restingHeart,
+                exerciseIntensity = intensity,
             )
         }
         return result
+    }
+
+    class IntervalStats {
+        var entries = 0
+        var invalid = 0
+        var unknown = 0
+        var clipped = 0
+    }
+
+    // Service 7/32 carries intervals, not a score. Expand [start, end) only for
+    // recognized exercise types. Different intervals can cover the same minute.
+    fun intensityMinutes(response: WatchFields, from: Int, until: Int, stats: IntervalStats): Set<Long> {
+        val minutes = linkedSetOf<Long>()
+        for (block in WatchWire.records(response.requireBytes(0x82))) {
+            if (block.tag != 0x83) continue
+            stats.entries++
+            val entry = WatchFields.parse(block.value)
+            val start = entry.intValue(4, -1)
+            val end = entry.intValue(5, -1)
+            if (entry.unsigned(6, -1) !in setOf(0, 1, 2, 3, 4, 9)) {
+                stats.unknown++
+                continue
+            }
+            if (start <= 0 || end <= start || end - start > 86_400) {
+                stats.invalid++
+                continue
+            }
+            val first = maxOf(start, from) / 60
+            val last = minOf(end, until) / 60
+            if (last <= first) stats.clipped++
+            for (minute in first until last) minutes.add(minute * 60_000L)
+        }
+        return minutes
     }
 
     fun sleepPage(response: WatchFields): List<WatchSleepSegment> {

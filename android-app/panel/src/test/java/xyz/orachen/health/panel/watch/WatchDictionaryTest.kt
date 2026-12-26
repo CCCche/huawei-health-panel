@@ -75,6 +75,70 @@ class WatchDictionaryTest {
     }
 
     @Test
+    fun rejectedDictionaryEnvelopesAreClassifiedWithoutIncludingTheirPayloads() {
+        fun envelope(
+            source: String = "hw.watch.health.filesync",
+            destination: String = "hw.unitedevice.datadictionarysync",
+            type: Int = WatchDictionaryWire.DATA,
+        ) = WatchFields()
+            .number(1, type)
+            .put(2, byteArrayOf(0, 1))
+            .put(3, source.toByteArray(StandardCharsets.UTF_8))
+            .put(4, destination.toByteArray(StandardCharsets.UTF_8))
+            .put(6, "DifferentModule".toByteArray(StandardCharsets.UTF_8))
+
+        assertEquals("fingerprint", WatchDictionaryWire.rejectionReason(envelope()))
+        assertEquals(
+            "foreign_source",
+            WatchDictionaryWire.rejectionReason(envelope(source = "other.module")),
+        )
+        assertEquals(
+            "foreign_destination",
+            WatchDictionaryWire.rejectionReason(envelope(destination = "other.module")),
+        )
+        assertEquals(
+            "type_4",
+            WatchDictionaryWire.rejectionReason(
+                envelope(type = 4).put(6, "UniteDeviceManagement".toByteArray(StandardCharsets.UTF_8)),
+            ),
+        )
+    }
+
+    @Test
+    fun pointDictionaryRequestsCarryTheRealtimeMarkerForTemperatureToo() {
+        val request = WatchDictionaryWire.read(
+            7,
+            WatchDictionaryMetric.WRIST_TEMPERATURE,
+            1_800_000_000_000L,
+            1_800_086_400_000L,
+        )
+        val body = request.requireBytes(7)
+        assertEquals(1, body[0].toInt())
+        val range = WatchWire.records(body.copyOfRange(1, body.size))
+        val dictionary = range.single { it.tag == 2 }.value.fold(0) { value, byte ->
+            (value shl 8) or (byte.toInt() and 0xff)
+        }
+        assertEquals(WatchDictionaryMetric.WRIST_TEMPERATURE.dictionary, dictionary)
+        assertEquals(1, range.single { it.tag == 0x0d }.value.single().toInt())
+    }
+
+    @Test
+    fun ringsUseActualMinutesNotTheExerciseGoal() {
+        val metric = WatchDictionaryMetric.RINGS
+        val at = 1_797_000_000_000L
+        fun parse(id: Int): List<WatchDictionarySample> {
+            val page = dictionaryPage(metric, at, at, ByteBuffer.allocate(8).putDouble(17.0).array(), id)
+            return WatchDictionaryParser.read(page, metric, at - 1, at + 1).samples
+        }
+        assertEquals("exercise_goal_min", parse(300002094).single().metric)
+        assertEquals("ring_active_hours", parse(300002312).single().metric)
+        assertEquals("active_goal_hours", parse(300002360).single().metric)
+        assertEquals("moderate_high_min", parse(300002578).single().metric)
+        assertEquals(0, parse(300002242).size)
+        assertEquals(17.0, parse(300002578).single().value, 0.0)
+    }
+
+    @Test
     fun parsesCompactDictionaryAltitudePage() {
         val startMs = 1_798_090_000_000L
         val keys = ByteBuffer.allocate(4).putInt(WatchDictionaryMetric.ALTITUDE.valueType).array()
@@ -110,9 +174,10 @@ class WatchDictionaryTest {
         timestamp: Long,
         revised: Long,
         valueBytes: ByteArray,
+        valueType: Int = metric.valueType,
     ): ByteArray {
         val valueItem = WatchFields()
-            .put(9, ByteBuffer.allocate(4).putInt(metric.valueType).array())
+            .put(9, ByteBuffer.allocate(4).putInt(valueType).array())
             .put(10, valueBytes)
             .encode()
         val values = ByteArrayOutputStream().also {

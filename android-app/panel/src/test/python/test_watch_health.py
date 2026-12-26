@@ -267,6 +267,18 @@ class WatchHealthImportTest(unittest.TestCase):
                     "avg_spo2": 97,
                     "avg_hrv": 54,
                     "avg_breath_rate": 15,
+                    "details": {
+                        "efficiency": 91,
+                        "latency_min": 12,
+                        "snore_freq": 23,
+                        "deep_part_score": 82,
+                        "wake_count": 3,
+                        "rdi": 4,
+                        "bed_ms": self.sleep_light - 10 * 60_000,
+                        "fall_asleep_ms": self.sleep_light,
+                        "wakeup_ms": self.sleep_end,
+                        "rising_ms": self.sleep_end + 5 * 60_000,
+                    },
                     "stages": [
                         {
                             "start_ms": self.sleep_light,
@@ -291,6 +303,24 @@ class WatchHealthImportTest(unittest.TestCase):
             self.assertEqual(61, sleep["avg_hr"])
             self.assertEqual(54, sleep["avg_hrv"])
             self.assertEqual(15, sleep["avg_breath_rate"])
+            self.assertEqual(12, sleep["sleep_latency_min"])
+            self.assertEqual(23, sleep["snore_freq"])
+            self.assertEqual(82, sleep["deep_part_score"])
+            self.assertEqual(
+                {
+                    "efficiency": 91,
+                    "latency_min": 12,
+                    "snore_freq": 23,
+                    "deep_part_score": 82,
+                    "wake_count": 3,
+                    "rdi": 4,
+                    "bed_ms": self.sleep_light - 10 * 60_000,
+                    "fall_asleep_ms": self.sleep_light,
+                    "wakeup_ms": self.sleep_end,
+                    "rising_ms": self.sleep_end + 5 * 60_000,
+                },
+                json.loads(sleep["watch_summary_json"]),
+            )
             day = connection.execute("SELECT * FROM daily_summary").fetchone()
             self.assertEqual(60, day["sleep_total_min"])
             self.assertEqual(88, day["sleep_score"])
@@ -298,6 +328,176 @@ class WatchHealthImportTest(unittest.TestCase):
             self.assertEqual(97, day["sleep_avg_spo2"])
             self.assertEqual(54, day["sleep_avg_hrv"])
             self.assertEqual(15, day["sleep_avg_breath_rate"])
+            self.assertEqual(91, day["sleep_efficiency"])
+
+    def test_osa_research_projection_backfills_existing_points_once(self):
+        with closing(open_health_db(self.database)) as connection, connection:
+            connection.executemany(
+                """INSERT INTO vitals_points
+                   (metric, ts_ms, date, ts_iso, value, unit, updated_at_ms)
+                   VALUES ('osa_level', ?, ?, ?, ?, 'level', 1)""",
+                [
+                    (self.day_0505, "2026-12-19", "2026-12-19T08:05:00+08:00", 0),
+                    (self.day_0506, "2026-12-19", "2026-12-19T08:06:00+08:00", 3),
+                    (self.day_0506 + 60_000, "2026-12-19", "2026-12-19T08:07:00+08:00", 2.5),
+                ],
+            )
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "watch_checkpoint_key": "1" * 64,
+            "watch_history_checks": {"osa": self.day_0506},
+        }
+        first = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        second = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(2, first["upserted"]["osa_backfilled"])
+        self.assertEqual(0, second["upserted"]["osa_backfilled"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            self.assertEqual(
+                [(self.day_0505, 0), (self.day_0506, 3)],
+                [tuple(row) for row in connection.execute(
+                    "SELECT start_ms, risk_code FROM sleep_apnea_results ORDER BY start_ms"
+                )],
+            )
+
+    def test_ring_values_and_device_goals_are_imported_without_guessing(self):
+        values = {
+            "moderate_high_min": 31,
+            "exercise_goal_min": 30,
+            "active_goal_hours": 10,
+            "ring_active_hours": 8,
+            "step_goal": 8000,
+            "calorie_goal_mcal": 420000,
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps({
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "dictionary_samples": [
+                {"metric": metric, "start_ms": self.day_start, "value": value}
+                for metric, value in values.items()
+            ],
+        })))
+        self.assertEqual(1, result["ring_days"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            row = connection.execute(
+                """SELECT moderate_high_min, exercise_goal_min, active_goal_hours,
+                          active_hours, step_goal, calorie_goal_kcal
+                   FROM daily_summary WHERE date = '2026-12-19'"""
+            ).fetchone()
+            self.assertEqual((31, 30, 10, 8, 8000, 420.0), tuple(row))
+
+    def test_workout_pace_cadence_and_elevation_are_preserved(self):
+        start, end = self.day_0505, self.day_0505 + 600_000
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "workouts": [{
+                "start_ms": start,
+                "end_ms": end,
+                "sport_type_id": 258,
+                "duration_s": 600,
+                "distance_m": 3045,
+                "steps": 4000,
+                "splits": [
+                    {"sp": 300, "sd": 104500, "sw": 4500},
+                    {"sp": 360, "sd": 200000, "sw": 10000},
+                ],
+                "cadence_samples": [
+                    {"start_ms": start + 5_000, "spm": 168},
+                    {"start_ms": start + 10_000, "spm": 176},
+                ],
+                "elevation_gain_m": 12.5,
+                "elevation_loss_m": 8.5,
+                "min_alti_m": 34.5,
+                "max_alti_m": 47.0,
+                "gps_points": [
+                    [start + 5_000, 31.0, 121.0, 34.5],
+                    [start + 10_000, 31.0001, 121.0001, 47.0],
+                ],
+            }],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(1, result["workout_cadence_samples"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            row = connection.execute("SELECT * FROM workouts").fetchone()
+            self.assertEqual(341.4, row["pace_avg_s_per_km"])
+            self.assertEqual(300, row["pace_best_s_per_km"])
+            self.assertEqual(172, row["cadence_avg_spm"])
+            self.assertEqual(176, row["cadence_best_spm"])
+            self.assertEqual(12.5, row["elevation_gain_m"])
+            self.assertEqual(8.5, row["elevation_loss_m"])
+            self.assertEqual(34.5, row["min_alti_m"])
+            self.assertEqual(47.0, row["max_alti_m"])
+            self.assertEqual(2, len(json.loads(row["splits_json"])))
+            self.assertEqual(
+                [[5.0, 168], [10.0, 176]],
+                json.loads(row["running_dynamics_json"])["cadence_series"],
+            )
+            track = json.loads(gzip.decompress(row["track_points_gz"]))
+            self.assertEqual([34.5, 47.0], [point[3] for point in track])
+
+    def test_glance_report_projects_standard_vitals_and_keeps_whitelisted_fields(self):
+        result = json.loads(import_watch_health(self.database, json.dumps({
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured + 3_600_000,
+            "watch_checkpoint_key": "1" * 64,
+            "watch_history_checks": {"glance_report_details_v4": self.captured},
+            "glance_reports": [{
+                "start_ms": self.day_0505,
+                "fields": {
+                    "averageHeartRate": 72,
+                    "heartRateVariability": 44,
+                    "bloodOxygen": 98,
+                    "pressure": 31,
+                    "heartType": 2,
+                    "heartResult": 1,
+                    "arrhythmiaTotal": 3,
+                    "arrhythmiaRule": 1,
+                    "arrhythmiaAfPrem": 0,
+                    "arrhythmiaAfAtrial": 0,
+                    "sleepApneaGrade": 2,
+                    "systolicPressure": 120.5,
+                    "diastolicPressure": 80,
+                    "bpheartRate": 71,
+                },
+                "timestamps": {
+                    "hrvTimestamp": self.day_0505 - 60_000,
+                    "sleepApneaTimestamp": self.day_0505 - 120_000,
+                },
+            }],
+        })))
+        self.assertEqual(1, result["glance_reports"])
+        self.assertEqual(1, result["upserted"]["glance_heart_rate"])
+        self.assertEqual(1, result["upserted"]["glance_hrv"])
+        self.assertEqual(1, result["upserted"]["glance_spo2"])
+        self.assertEqual(1, result["upserted"]["glance_stress"])
+        self.assertEqual(1, result["upserted"]["glance_blood_pressure"])
+        self.assertEqual(1, result["upserted"]["glance_arrhythmia"])
+        self.assertEqual(1, result["upserted"]["glance_sleep_apnea"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            report = connection.execute("SELECT * FROM glance_reports").fetchone()
+            self.assertEqual(2, json.loads(report["fields_json"])["heartType"])
+            self.assertEqual(3, json.loads(report["fields_json"])["arrhythmiaTotal"])
+            points = {
+                (metric, timestamp): (value, unit)
+                for metric, timestamp, value, unit in connection.execute(
+                    "SELECT metric, ts_ms, value, unit FROM vitals_points"
+                )
+            }
+            self.assertEqual((72.0, "次/分"), points[("heart_rate", self.day_0505)])
+            self.assertEqual((98.0, "%"), points[("spo2", self.day_0505)])
+            self.assertEqual((31.0, "level"), points[("stress", self.day_0505)])
+            self.assertEqual((44.0, "ms"), points[("hrv_rmssd", self.day_0505 - 60_000)])
+            self.assertEqual((120.5, "mmHg"), points[("blood_pressure_systolic", self.day_0505)])
+            self.assertEqual((80.0, "mmHg"), points[("blood_pressure_diastolic", self.day_0505)])
+            self.assertEqual((2.0, "level"), points[("osa_level", self.day_0505 - 120_000)])
+            self.assertEqual(1, connection.execute("SELECT COUNT(*) FROM sleep_apnea_results").fetchone()[0])
+            day = connection.execute("SELECT hr_avg, spo2_avg, stress_avg, hrv_avg FROM daily_summary").fetchone()
+            self.assertEqual((72.0, 98.0, 31.0, 44.0), tuple(day))
+        detail = get_day_detail(self.database, "2026-12-19")
+        self.assertEqual(2, detail["glance_reports"][0]["fields"]["heartType"])
+        self.assertEqual(self.day_0505 - 60_000,
+                         detail["glance_reports"][0]["timestamps"]["hrvTimestamp"])
 
     def test_sleep_views_ignore_a_saved_fragment_inside_the_complete_night(self):
         fragment_start = self.sleep_light + 5 * 60_000
@@ -441,6 +641,108 @@ class WatchHealthImportTest(unittest.TestCase):
         with closing(open_health_db(self.database, readonly=True)) as connection:
             for table in ("watch_sync_checkpoints", "watch_activity_minutes", "vitals_points"):
                 self.assertEqual(0, connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+    def test_real_rest_and_exercise_are_not_inferred_from_steps_or_heart_rate(self):
+        base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}
+        sample = {"start_ms": self.captured - 60000, "steps": 150, "heart_rate": 105}
+        def summary():
+            with closing(open_health_db(self.database)) as con:
+                return tuple(con.execute("select hr_rest, moderate_high_min from daily_summary").fetchone())
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[sample])))
+        self.assertEqual((None, None), summary())
+        active = dict(sample, exercise_intensity=1)
+        for _ in range(2):
+            import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+                active, dict(active, start_ms=self.captured, exercise_intensity=0)])))
+        self.assertEqual((None, 1), summary())
+        ring = {"metric": "moderate_high_min", "start_ms": self.captured - 120000, "value": 0}
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+            dict(sample, resting_hr=55)], dictionary_samples=[ring])))
+        self.assertEqual((55, 0), summary())
+        import_watch_health(self.database, json.dumps(dict(base, activity_samples=[
+            dict(sample, start_ms=self.captured - 120000, resting_hr=62)],
+            dictionary_samples=[dict(ring, value=21)])))
+        self.assertEqual((55, 21), summary())
+
+    def test_new_intervals_are_not_hidden_by_an_earlier_zero_ring(self):
+        base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}
+        ring = {"metric": "moderate_high_min", "start_ms": self.day_start, "value": 0}
+        def sync(**fields):
+            import_watch_health(self.database, json.dumps(dict(base, **fields)))
+            with closing(open_health_db(self.database)) as con:
+                return con.execute("select moderate_high_min from daily_summary").fetchone()[0]
+        self.assertEqual(0, sync(dictionary_samples=[ring]))
+        active = {"start_ms": self.captured + 60_000, "exercise_intensity": 1}
+        base["captured_at_ms"] += 600_000
+        self.assertEqual(1, sync(activity_samples=[active, active]))
+        self.assertEqual(3, sync(dictionary_samples=[dict(ring, value=3)], activity_samples=[active]))
+
+    def test_upsert_counts_use_valid_unique_metric_keys_including_replays(self):
+        sample = {"start_ms": self.day_0505, "end_ms": self.day_0506, "status": 1, "valence": 12}
+        active = {"start_ms": self.day_0505, "exercise_intensity": 1}
+        payload = json.dumps({
+            "source": "watch_independent_v1", "captured_at_ms": self.captured,
+            "emotion_samples": [sample, sample, dict(sample, status=8, arousal=200)],
+            "activity_samples": [active, active],
+        })
+        for _ in range(2):
+            stored = json.loads(import_watch_health(self.database, payload))["upserted"]
+            self.assertEqual(1, stored["emotion_status"])
+            self.assertEqual(1, stored["emotion_valence"])
+            self.assertNotIn("emotion_arousal", stored)
+            self.assertEqual(1, stored["exercise_intensity"])
+
+    def test_watch_emotion_dictionary_records_keep_their_own_status_and_scores(self):
+        payload = {
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "emotion_samples": [
+                {
+                    "start_ms": self.day_0505,
+                    "end_ms": self.day_0505 + 300_000,
+                    "status": 3,
+                    "valence": 76.5,
+                    "arousal": 41.25,
+                },
+                {
+                    "start_ms": self.day_0506,
+                    "end_ms": self.day_0506 + 240_000,
+                    "status": 1,
+                    "valence": 18.0,
+                    "arousal": 72.5,
+                },
+            ],
+        }
+        result = json.loads(import_watch_health(self.database, json.dumps(payload)))
+        self.assertEqual(2, result["emotion_samples"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            rows = connection.execute(
+                """SELECT metric, value FROM vitals_points
+                   WHERE metric LIKE 'emotion_%' ORDER BY metric, ts_ms"""
+            ).fetchall()
+            self.assertEqual(
+                [
+                    ("emotion_arousal", 41.25),
+                    ("emotion_arousal", 72.5),
+                    ("emotion_status", 3.0),
+                    ("emotion_status", 1.0),
+                    ("emotion_valence", 76.5),
+                    ("emotion_valence", 18.0),
+                ],
+                [tuple(row) for row in rows],
+            )
+            summary = connection.execute(
+                """SELECT emotion_total_count, emotion_pleasant_count,
+                          emotion_peace_count, emotion_unpleasant_count
+                   FROM daily_summary WHERE emotion_total_count > 0"""
+            ).fetchone()
+            self.assertEqual((2, 1, 0, 1), tuple(summary))
+            day = connection.execute(
+                "SELECT date FROM vitals_points WHERE metric = 'emotion_status' LIMIT 1"
+            ).fetchone()[0]
+        detail = get_metric_detail(self.database, "stress", "D", end_date=day)
+        self.assertEqual({"total": 2, "pleasant": 1, "peace": 0, "unpleasant": 1},
+                         detail["emotion"])
 
     def test_basic_sleep_refresh_cannot_replace_saved_science_sleep_at_the_same_start(self):
         base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}

@@ -13,6 +13,19 @@ internal data class WatchWorkoutSummary(
     val heartRates: List<WatchWorkoutHeartRate> = emptyList(),
     val gpsPoints: List<WatchWorkoutGpsPoint> = emptyList(),
     val heartRatesComplete: Boolean = false,
+    val splits: List<WatchPaceSplit> = emptyList(),
+    val cadenceSamples: List<WatchWorkoutCadence> = emptyList(),
+    val cadenceComplete: Boolean = false,
+    val elevationGain: Double? = null,
+    val elevationLoss: Double? = null,
+    val minAltitude: Double? = null,
+    val maxAltitude: Double? = null,
+)
+
+internal data class WatchPaceSplit(
+    val paceSeconds: Int,
+    val distanceCm: Int,
+    val correctionWeight: Int,
 )
 
 internal data class WatchWorkoutHeartRate(
@@ -20,11 +33,23 @@ internal data class WatchWorkoutHeartRate(
     val bpm: Int,
 )
 
+internal data class WatchWorkoutCadence(
+    val startMs: Long,
+    val spm: Int,
+)
+
+internal data class WatchWorkoutSample(
+    val startMs: Long,
+    val bpm: Int?,
+    val cadenceSpm: Int?,
+)
+
 internal object WatchWorkoutProtocol {
     const val SERVICE = 0x17
     const val COUNT = 0x07
     const val TOTALS = 0x08
     const val DATA = 0x0A
+    const val PACE = 0x0C
     const val MAX_SAMPLES_PER_WORKOUT = 4096
     const val MAX_DATA_PAGES = 32
 
@@ -50,6 +75,40 @@ internal object WatchWorkoutProtocol {
                 ByteBuffer.allocate(2).putShort((number and 0xffff).toShort()).array(),
             ).encode(),
         )
+
+    fun paceRequest(number: Int, page: Int): WatchFields = WatchFields().put(
+        0x81, WatchFields().put(2, ByteBuffer.allocate(2).putShort(number.toShort()).array())
+            .put(8, ByteBuffer.allocate(2).putShort(page.toShort()).array()).encode(),
+    )
+
+    fun pacePage(response: WatchFields, number: Int, page: Int): List<WatchPaceSplit> {
+        if (response.has(127)) throw WatchProtocolException("运动配速未确认")
+        val records = WatchWire.records(response.requireBytes(0x81))
+        fun id(tag: Int) = records.singleOrNull { it.tag == tag && it.value.size == 2 }
+            ?.let { WatchDictionaryWire.integerValue(it.value) }
+        if (id(2) != number || id(8) != page) throw WatchProtocolException("配速页编号不匹配")
+        return records.filter { it.tag == 0x83 }.mapNotNull { record ->
+            val fields = WatchFields.parse(record.value)
+            // A page can include both mile and kilometre splits. Only use metric rows.
+            if (fields.unsigned(5, -1) != 0) return@mapNotNull null
+            val pace = fields.intValue(6, -1)
+            val wholeKm = fields.unsigned(4, -1)
+            val correction = fields.unsigned(9, 0)
+            if (pace !in 1..7200 || wholeKm !in 0..1000 || correction !in 0..10000) {
+                return@mapNotNull null
+            }
+            // Tag 04 is whole kilometres. Correction 09 is both the fractional
+            // distance in 1/10000 km and the pace-average weighting used by
+            // Huawei's own workout decoder.
+            val distanceCm = wholeKm * 100_000 + correction * 10
+            if (distanceCm <= 0) return@mapNotNull null
+            WatchPaceSplit(
+                paceSeconds = pace,
+                distanceCm = distanceCm,
+                correctionWeight = correction.takeIf { it > 0 } ?: 10_000,
+            )
+        }
+    }
 
     fun dataRequest(number: Int, page: Int): WatchFields =
         WatchFields().put(
@@ -119,6 +178,10 @@ internal object WatchWorkoutProtocol {
             distanceM = distance,
             caloriesKcal = calories,
             steps = steps,
+            elevationGain = tenths(fields, 0x0b, 0..500_000),
+            elevationLoss = tenths(fields, 0x1b, 0..500_000),
+            minAltitude = tenths(fields, 0x1d, -5_000..90_000),
+            maxAltitude = tenths(fields, 0x1c, -5_000..90_000),
         )
     }
 
@@ -127,7 +190,16 @@ internal object WatchWorkoutProtocol {
         expectedNumber: Int,
         expectedPage: Int,
         summary: WatchWorkoutSummary,
-    ): List<WatchWorkoutHeartRate> {
+    ): List<WatchWorkoutHeartRate> =
+        dataPage(response, expectedNumber, expectedPage, summary)
+            .mapNotNull { sample -> sample.bpm?.let { WatchWorkoutHeartRate(sample.startMs, it) } }
+
+    fun dataPage(
+        response: WatchFields,
+        expectedNumber: Int,
+        expectedPage: Int,
+        summary: WatchWorkoutSummary,
+    ): List<WatchWorkoutSample> {
         if (response.has(127)) throw WatchProtocolException("运动心率回包未确认")
         val fields = WatchFields.parse(response.requireBytes(0x81))
         if (
@@ -165,13 +237,54 @@ internal object WatchWorkoutProtocol {
         ) {
             throw WatchProtocolException("运动明细长度或采样间隔异常")
         }
-        if (columns and 1 == 0) return emptyList()
-        val result = ArrayList<WatchWorkoutHeartRate>(count)
+        val innerLength = fields.unsigned(8, 0)
+        val innerBitmap = fields.unsigned(9, 0)
+        if (columns and 0x3ff.inv() != 0) throw WatchProtocolException("运动明细列位图不受支持")
+        val outerLengths = intArrayOf(1, 2, 1, 2, 2, 4, 0, 2, 2, 2)
+        var expectedWidth = 0
+        for (bit in outerLengths.indices) {
+            if (columns and (1 shl bit) != 0) {
+                expectedWidth += if (bit == 6) innerLength else outerLengths[bit]
+            }
+        }
+        if (expectedWidth != width) throw WatchProtocolException("运动明细列长度不匹配")
+        if ((columns and 0x40 != 0) && innerBitmap and 1 != 0 && innerLength < 2) {
+            throw WatchProtocolException("运动步频列长度异常")
+        }
+        val result = ArrayList<WatchWorkoutSample>(count)
         for (index in 0 until count) {
             val timeMs = (firstSeconds + index.toLong() * intervalSeconds) * 1000L
-            val bpm = data[index * width].toInt() and 0xff
-            if (timeMs !in summary.startMs..summary.endMs || bpm !in 1..250) continue
-            result += WatchWorkoutHeartRate(timeMs, bpm)
+            val row = index * width
+            var offset = 0
+            var bpm: Int? = null
+            var directCadence: Int? = null
+            var innerCadence: Int? = null
+            for (bit in outerLengths.indices) {
+                if (columns and (1 shl bit) == 0) continue
+                when (bit) {
+                    0 -> {
+                        bpm = (data[row + offset].toInt() and 0xff).takeIf { it in 1..250 }
+                        offset += 1
+                    }
+                    2 -> {
+                        directCadence = (data[row + offset].toInt() and 0xff).takeIf { it in 1..250 }
+                        offset += 1
+                    }
+                    6 -> {
+                        if (innerBitmap and 1 != 0 && innerLength >= 2) {
+                            innerCadence = (
+                                ((data[row + offset].toInt() and 0xff) shl 8) or
+                                    (data[row + offset + 1].toInt() and 0xff)
+                                ).takeIf { it in 1..250 }
+                        }
+                        offset += innerLength
+                    }
+                    else -> offset += outerLengths[bit]
+                }
+            }
+            val cadence = directCadence ?: innerCadence
+            if (timeMs !in summary.startMs..summary.endMs || (bpm == null && cadence == null)) continue
+            result += WatchWorkoutSample(timeMs, bpm, cadence)
         }
         return result
     }
@@ -209,6 +322,12 @@ internal object WatchWorkoutProtocol {
         if (bytes == null || bytes.size != 4) return fallback
         return ByteBuffer.wrap(bytes).int
     }
+
+    private fun tenths(
+        fields: Map<Int, ByteArray>,
+        tag: Int,
+        valid: IntRange,
+    ): Double? = signed(fields, tag, Int.MIN_VALUE).takeIf { it in valid }?.div(10.0)
 
     private fun unsigned(fields: Map<Int, ByteArray>, tag: Int, fallback: Int): Int {
         val bytes = fields[tag]

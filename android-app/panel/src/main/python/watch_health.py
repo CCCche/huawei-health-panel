@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
 import gzip
@@ -21,21 +21,26 @@ MAX_SLEEP_SEGMENTS = 20000
 MAX_TRUE_SLEEP_NIGHTS = 1000
 MAX_STRESS_SAMPLES = 5000
 MAX_DICTIONARY_SAMPLES = 60000
+MAX_EMOTION_SAMPLES = 4096
 MAX_WORKOUTS = 1000
 MAX_WORKOUT_HR_SAMPLES = 4096
 MAX_TOTAL_WORKOUT_HR_SAMPLES = 16384
 MAX_WORKOUT_GPS_POINTS = 12000
 MAX_ECG_RECORDS = 32
 MAX_ECG_WAVEFORM_B64 = 65536
+MAX_GLANCE_REPORTS = 4096
 # One sync may now carry bounded workout heart-rate pages, GPS points and compressed ECG
 # waveforms. Every collection still has its own strict count/format limit above and below.
 MAX_PAYLOAD_BYTES = 8_000_000
 ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
 CHECKPOINT_STREAMS = {
     "activity", "activity_backfill", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
-    "skin_temperature", "body_temperature", "altitude", "emotion", "osa", "workout",
-    "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck",
-    "emotion_recheck", "osa_recheck",
+    "skin_temperature", "body_temperature", "altitude", "emotion_pages", "osa", "workout",
+    "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck", "osa_recheck",
+    "glance_report", "glance_report_recheck", "emotion_config", "activity_rings",
+    "daily_rings_recheck", "emotion_recheck_v2", "rest_config", "fitness_fields", "intensity",
+    "true_sleep_details_v2", "glance_report_details_v4", "activity_ring_goals_v2",
+    "workout_details_v3",
 }
 SPORT_NAMES = {
     140: "力量训练",
@@ -56,6 +61,23 @@ SPORT_NAMES = {
     283: "自由训练",
     10001: "HIIT",
 }
+GLANCE_FIELD_RANGES = {
+    "averageHeartRate": (1, 250),
+    "heartRateVariability": (1, 1000),
+    "bloodOxygen": (50, 100),
+    "pressure": (0, 100),
+    "heartType": (0, 100000),
+    "heartResult": (0, 100000),
+    "arrhythmiaTotal": (0, 100000),
+    "arrhythmiaRule": (0, 100000),
+    "arrhythmiaAfPrem": (0, 100000),
+    "arrhythmiaAfAtrial": (0, 100000),
+    "sleepApneaGrade": (0, 1000),
+    "systolicPressure": (50, 260),
+    "diastolicPressure": (30, 180),
+    "bpheartRate": (1, 250),
+}
+GLANCE_TIMESTAMP_FIELDS = {"hrvTimestamp", "sleepApneaTimestamp"}
 
 
 def _local_datetime(ms: int) -> dt.datetime:
@@ -84,6 +106,13 @@ def _integer(value, upper: int, lower: int = 0) -> int | None:
 def _valid_ms(value, now_ms: int) -> int | None:
     parsed = _integer(value, now_ms + 86400_000, 946684800000)
     return parsed
+
+
+def _bounded_score(value, low: float, high: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) and low <= result <= high else None
 
 
 def _daily_bucket(daily: dict[str, dict], date: str) -> dict:
@@ -316,12 +345,35 @@ def _build_true_sleep_sessions(
             totals[stage["stage"]] += stage["min"]
 
         date = _date(end_ms)
+        bucket = _daily_bucket(daily, date)
         total_sleep = round(totals["deep"] + totals["light"] + totals["rem"], 1)
         score = _integer(item.get("sleep_score"), 100, 1)
         avg_hr = _integer(item.get("avg_heart_rate"), 250, 20)
         avg_spo2 = _integer(item.get("avg_spo2"), 100, 50)
         avg_hrv = _integer(item.get("avg_hrv"), 200, 1)
         avg_breath = _integer(item.get("avg_breath_rate"), 80, 6)
+        details = {}
+        raw_details = item.get("details")
+        if isinstance(raw_details, dict):
+            for key, limit in {
+                "efficiency": 100, "latency_min": 1440, "snore_freq": 1000, "deep_part_score": 100,
+                "wake_count": 1000, "rdi": 100, "data_quality": 100, "min_hr": 250, "max_hr": 250,
+                "min_hrv": 200, "max_hrv": 200, "min_spo2": 100, "max_spo2": 100,
+                "min_breath": 80, "max_breath": 80,
+            }.items():
+                number = _integer(raw_details.get(key), limit)
+                if number is not None:
+                    details[key] = number
+            times = {}
+            for key in ("bed", "fall_asleep", "wakeup", "rising"):
+                stamp = _valid_ms(raw_details.get(key + "_ms"), now_ms)
+                if stamp and start_ms - 6 * 3600_000 <= stamp <= end_ms + 6 * 3600_000:
+                    times[key] = stamp
+            if list(times.values()) == sorted(times.values()):
+                details.update({key + "_ms": stamp for key, stamp in times.items()})
+            if total_sleep > bucket.get("_longest_summary", 0):
+                bucket["_longest_summary"] = total_sleep
+                bucket["sleep_details"] = details
         row = {
             "start_ms": start_ms,
             "end_ms": end_ms,
@@ -336,17 +388,17 @@ def _build_true_sleep_sessions(
             "awake_min": round(totals["awake"], 1),
             "nap_min": round(totals["nap"], 1),
             "sleep_score": float(score) if score is not None else None,
-            "sleep_latency_min": None,
+            "sleep_latency_min": details.get("latency_min"),
             "avg_hr": float(avg_hr) if avg_hr is not None else None,
             "avg_hrv": float(avg_hrv) if avg_hrv is not None else None,
             "avg_breath_rate": float(avg_breath) if avg_breath is not None else None,
-            "snore_freq": None,
-            "deep_part_score": None,
+            "snore_freq": details.get("snore_freq"),
+            "deep_part_score": details.get("deep_part_score"),
+            "watch_summary_json": json.dumps(details, separators=(",", ":")) if details else None,
             "baselines_json": None,
             "stages_json": json.dumps(stages, ensure_ascii=False, separators=(",", ":")),
         }
         sessions.append(row)
-        bucket = _daily_bucket(daily, date)
         bucket["sleep_total_min"] += total_sleep
         bucket["sleep_deep_min"] += row["deep_min"]
         bucket["sleep_light_min"] += row["light_min"]
@@ -378,9 +430,11 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     raw_sleep = payload.get("sleep_segments") or []
     raw_true_sleep = payload.get("true_sleep_nights") or []
     raw_stress = payload.get("stress_samples") or []
+    raw_emotion = payload.get("emotion_samples") or []
     raw_dictionary = payload.get("dictionary_samples") or []
     raw_workouts = payload.get("workouts") or []
     raw_ecg = payload.get("ecg_records") or []
+    raw_glance_reports = payload.get("glance_reports") or []
     if not isinstance(raw_samples, list) or len(raw_samples) > MAX_SAMPLES:
         raise ValueError("手表活动采样数量异常")
     if not isinstance(raw_sleep, list) or len(raw_sleep) > MAX_SLEEP_SEGMENTS:
@@ -389,12 +443,16 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         raise ValueError("手表真睡眠记录数量异常")
     if not isinstance(raw_stress, list) or len(raw_stress) > MAX_STRESS_SAMPLES:
         raise ValueError("手表压力采样数量异常")
+    if not isinstance(raw_emotion, list) or len(raw_emotion) > MAX_EMOTION_SAMPLES:
+        raise ValueError("手表情绪状态采样数量异常")
     if not isinstance(raw_dictionary, list) or len(raw_dictionary) > MAX_DICTIONARY_SAMPLES:
         raise ValueError("手表体征字典采样数量异常")
     if not isinstance(raw_workouts, list) or len(raw_workouts) > MAX_WORKOUTS:
         raise ValueError("手表运动记录数量异常")
     if not isinstance(raw_ecg, list) or len(raw_ecg) > MAX_ECG_RECORDS:
         raise ValueError("手表心电图记录数量异常")
+    if not isinstance(raw_glance_reports, list) or len(raw_glance_reports) > MAX_GLANCE_REPORTS:
+        raise ValueError("手表微体检报告数量异常")
 
     now_ms = int(payload.get("captured_at_ms") or dt.datetime.now().timestamp() * 1000)
     device_key = payload.get("watch_checkpoint_key")
@@ -423,7 +481,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     altitude_count = 0
     emotion_count = 0
     osa_count = 0
-    sleep_apnea_rows: list[dict] = []
+    glance_by_start: dict[int, dict] = {}
     workout_heart_rate_count = 0
     workout_gps_point_count = 0
     workout_rows: list[dict] = []
@@ -519,6 +577,18 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "unit": "bpm",
             }
 
+        intensity = _integer(item.get("exercise_intensity"), 1)
+        if intensity is not None:
+            minute = start // 60_000 * 60_000
+            vitals[("exercise_intensity", minute)] = {
+                "metric": "exercise_intensity",
+                "ts_ms": minute,
+                "date": date,
+                "ts_iso": _iso(minute),
+                "value": intensity,
+                "unit": "level",
+            }
+
         spo2 = _integer(item.get("spo2"), 100, 50)
         if spo2 is not None:
             oxygen_count += 1
@@ -559,6 +629,50 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             "unit": "分",
         }
 
+    for item in raw_emotion:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        end = _valid_ms(item.get("end_ms"), now_ms)
+        status = _integer(item.get("status"), 3, 1)
+        valence = _bounded_score(item.get("valence"), 0.0, 100.0)
+        arousal = _bounded_score(item.get("arousal"), 0.0, 100.0)
+        if (
+            start is None
+            or end is None
+            or end < start
+            or (status is None and valence is None and arousal is None)
+        ):
+            continue
+        date = _date(start)
+        # The emotion rows live in vitals_points, but the upstream split-daily
+        # summary only exists when this import also refreshes a daily row for
+        # the same date.  Ensure sparse emotion-only imports create that row so
+        # upsert_batch can recompute the pleasant/peaceful/unpleasant counts.
+        _daily_bucket(daily, date)
+        emotion_count += 1
+        values = (
+            ("emotion_status", status, "level", 0),
+            ("emotion_valence", valence, "score", 3),
+            ("emotion_arousal", arousal, "score", 3),
+        )
+        for metric, value, unit, digits in values:
+            if value is None:
+                continue
+            vitals[(metric, start)] = {
+                "metric": metric,
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": round(float(value), digits) if digits else float(value),
+                "unit": unit,
+            }
+
+    ring_limits = {
+        "exercise_goal_min": (1, 1440, "分钟"), "active_goal_hours": (1, 24, "小时"),
+        "ring_active_hours": (0, 24, "小时"), "step_goal": (1, 200000, "步"),
+        "calorie_goal_mcal": (1000, 20_000_000, "mcal"),
+    }
     for item in raw_dictionary:
         if not isinstance(item, dict):
             continue
@@ -574,7 +688,23 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             continue
         date = _date(start)
         bucket = _daily_bucket(daily, date)
-        if metric == "hrv" and 1 <= value <= 200:
+        if isinstance(metric, str) and metric in ring_limits:
+            low, high, unit = ring_limits[metric]
+            if low <= value <= high and value == int(value):
+                vitals[(metric, start)] = dict(metric=metric, ts_ms=start, date=date, ts_iso=_iso(start),
+                                               value=int(value), unit=unit)
+                dictionary_count += 1
+        elif metric == "moderate_high_min" and 0 <= value <= 1440 and value == int(value):
+            dictionary_count += 1
+            vitals[("exercise_ring_minutes", start)] = {
+                "metric": "exercise_ring_minutes",
+                "ts_ms": start,
+                "date": date,
+                "ts_iso": _iso(start),
+                "value": int(value),
+                "unit": "分钟",
+            }
+        elif metric == "hrv" and 1 <= value <= 200:
             hrv_count += 1
             dictionary_count += 1
             _extreme(bucket, "hrv", value)
@@ -635,6 +765,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             }
         elif metric == "emotion_status" and 1 <= round(float(value)) <= 3:
             emo_val = float(round(float(value)))
+            _daily_bucket(daily, date)
             emotion_count += 1
             dictionary_count += 1
             vitals[("emotion_status", start)] = {
@@ -647,6 +778,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             }
         elif metric in ("emotion_valence", "emotion_arousal") and 0 <= float(value) <= 100:
             score_val = round(float(value), 3)
+            _daily_bucket(daily, date)
             dictionary_count += 1
             vitals[(metric, start)] = {
                 "metric": metric,
@@ -656,7 +788,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": score_val,
                 "unit": "score",
             }
-        elif metric == "osa_level" and 0 <= round(float(value)) <= 10:
+        elif metric == "osa_level" and 0 <= value <= 10 and value == int(value):
             osa_code = int(round(float(value)))
             osa_count += 1
             dictionary_count += 1
@@ -668,11 +800,106 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "value": float(osa_code),
                 "unit": "level",
             }
-            sleep_apnea_rows.append({
-                "start_ms": start,
-                "end_ms": start,
-                "risk_code": osa_code,
+
+    for item in raw_glance_reports:
+        if not isinstance(item, dict):
+            continue
+        start = _valid_ms(item.get("start_ms"), now_ms)
+        raw_fields = item.get("fields")
+        raw_times = item.get("timestamps")
+        if start is None or not isinstance(raw_fields, dict) or not isinstance(raw_times, dict):
+            continue
+        clean_fields = {}
+        for name, (low, high) in GLANCE_FIELD_RANGES.items():
+            value = _bounded_score(raw_fields.get(name), low, high)
+            if value is None:
+                continue
+            decimal_field = name in {"systolicPressure", "diastolicPressure"}
+            if decimal_field or value.is_integer():
+                clean_fields[name] = float(value) if decimal_field else int(value)
+        clean_times = {}
+        for name in GLANCE_TIMESTAMP_FIELDS:
+            stamp = _bounded_score(raw_times.get(name), 946_684_800_000, now_ms + 86_400_000)
+            if stamp is not None and stamp.is_integer():
+                clean_times[name] = int(stamp)
+        if not clean_fields and not clean_times:
+            continue
+        previous = glance_by_start.get(start, {})
+        previous_fields = previous.get("fields", {})
+        previous_fields.update(clean_fields)
+        previous_times = previous.get("timestamps", {})
+        previous_times.update(clean_times)
+        glance_by_start[start] = {
+            "start_ms": start,
+            "fields": previous_fields,
+            "timestamps": previous_times,
+        }
+
+        def add_glance_vital(metric: str, timestamp: int, value: float, unit: str):
+            sample_date = _date(timestamp)
+            bucket = _daily_bucket(daily, sample_date)
+            vitals.setdefault((metric, timestamp), {
+                "metric": metric,
+                "ts_ms": timestamp,
+                "date": sample_date,
+                "ts_iso": _iso(timestamp),
+                "value": float(value),
+                "unit": unit,
             })
+            return bucket
+
+        heart_rate = clean_fields.get("averageHeartRate") or clean_fields.get("bpheartRate")
+        if heart_rate is not None:
+            bucket = add_glance_vital("heart_rate", start, heart_rate, "次/分")
+            _extreme(bucket, "hr", heart_rate)
+            bucket["hr_sum"] += heart_rate
+            bucket["hr_count"] += 1
+            if start >= bucket["_hr_last_ms"]:
+                bucket["hr_last"] = heart_rate
+                bucket["_hr_last_ms"] = start
+        oxygen = clean_fields.get("bloodOxygen")
+        if oxygen is not None:
+            bucket = add_glance_vital("spo2", start, oxygen, "%")
+            _extreme(bucket, "spo2", oxygen)
+            bucket["spo2_sum"] += oxygen
+            bucket["spo2_count"] += 1
+            bucket["spo2_last"] = oxygen
+        pressure = clean_fields.get("pressure")
+        if pressure is not None:
+            bucket = add_glance_vital("stress", start, pressure, "level")
+            _extreme(bucket, "stress", pressure)
+            bucket["stress_sum"] += pressure
+            bucket["stress_count"] += 1
+            bucket["stress_last"] = pressure
+        hrv = clean_fields.get("heartRateVariability")
+        hrv_at = clean_times.get("hrvTimestamp")
+        if hrv is not None and hrv_at is not None:
+            bucket = add_glance_vital("hrv_rmssd", hrv_at, hrv, "ms")
+            _extreme(bucket, "hrv", hrv)
+            bucket["hrv_sum"] += hrv
+            bucket["hrv_count"] += 1
+            bucket["hrv_last"] = hrv
+        systolic = clean_fields.get("systolicPressure")
+        if systolic is not None:
+            add_glance_vital("blood_pressure_systolic", start, systolic, "mmHg")
+        diastolic = clean_fields.get("diastolicPressure")
+        if diastolic is not None:
+            add_glance_vital("blood_pressure_diastolic", start, diastolic, "mmHg")
+        apnea = clean_fields.get("sleepApneaGrade")
+        apnea_at = clean_times.get("sleepApneaTimestamp")
+        if apnea is not None and apnea_at is not None and 0 <= apnea <= 10:
+            add_glance_vital("osa_level", apnea_at, apnea, "level")
+            osa_count += 1
+
+    glance_rows = [
+        {
+            "start_ms": start,
+            "fields_json": json.dumps(item["fields"], separators=(",", ":")),
+            "timestamps_json": json.dumps(item["timestamps"], separators=(",", ":")),
+            "updated_at_ms": now_ms,
+        }
+        for start, item in sorted(glance_by_start.items())
+    ]
 
     for item in raw_workouts:
         if not isinstance(item, dict):
@@ -756,7 +983,41 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         ):
             ready_workouts.append((device_key, start, end))
         heart_values = [bpm for _, bpm in heart_samples]
-        gps_by_time: dict[int, tuple[float, float]] = {}
+        splits = []
+        raw_splits = item.get("splits")
+        if isinstance(raw_splits, list) and len(raw_splits) <= 512:
+            for segment in raw_splits:
+                if not isinstance(segment, dict):
+                    continue
+                pace = _integer(segment.get("sp"), 7200, 1)
+                length = _integer(segment.get("sd"), 10_000_000, 1)
+                weight = _integer(segment.get("sw"), 10_000, 1)
+                if pace and length:
+                    weight = weight or 10_000
+                    splits.append(dict(
+                        sn=len(splits) + 1,
+                        sp=pace,
+                        sd=length,
+                        st=round(pace * length / 100000, 2),
+                        sw=weight,
+                    ))
+        cadence_by_time: dict[int, int] = {}
+        raw_cadences = item.get("cadence_samples") or []
+        if isinstance(raw_cadences, list) and len(raw_cadences) <= MAX_WORKOUT_HR_SAMPLES:
+            for sample in raw_cadences:
+                if not isinstance(sample, dict):
+                    continue
+                sample_ms = _valid_ms(sample.get("start_ms"), now_ms)
+                spm = _integer(sample.get("spm"), 250, 1)
+                if sample_ms is None or spm is None or sample_ms < start or sample_ms > end:
+                    continue
+                previous = cadence_by_time.get(sample_ms)
+                if previous is not None and previous != spm:
+                    continue
+                cadence_by_time[sample_ms] = spm
+        cadence_samples = sorted(cadence_by_time.items())
+        cadence_values = [spm for _, spm in cadence_samples]
+        gps_by_time = {}
         raw_gps_points = item.get("gps_points") or []
         if (
             isinstance(raw_gps_points, list)
@@ -790,7 +1051,8 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                     or (latitude == 0 and longitude == 0)
                 ):
                     continue
-                gps_by_time[point_ms] = (latitude, longitude)
+                altitude = _bounded_score(point[3], -500, 9000) if len(point) > 3 else None
+                gps_by_time[point_ms] = (latitude, longitude, altitude)
         gps_points = sorted(gps_by_time.items())
         if len(gps_points) > MAX_WORKOUT_GPS_POINTS:
             step = (len(gps_points) - 1) / (MAX_WORKOUT_GPS_POINTS - 1)
@@ -798,11 +1060,14 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 gps_points[int(round(index * step))]
                 for index in range(MAX_WORKOUT_GPS_POINTS)
             ]
+        heights = [point[2] for _, point in gps_points if point[2] is not None]
+        low = _bounded_score(item.get("min_alti_m"), -500, 9000)
+        high = _bounded_score(item.get("max_alti_m"), -500, 9000)
         track_points_gz = None
         if len(gps_points) >= 2:
             track_points = [
-                [point_ms, latitude, longitude, None, None, None]
-                for point_ms, (latitude, longitude) in gps_points
+                [point_ms, latitude, longitude, altitude, None, None]
+                for point_ms, (latitude, longitude, altitude) in gps_points
             ]
             track_points_gz = gzip.compress(
                 json.dumps(
@@ -831,19 +1096,28 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 if heart_values
                 else None,
                 "hr_max": max(heart_values) if heart_values else None,
-                "pace_avg_s_per_km": None,
-                "pace_best_s_per_km": None,
-                "cadence_avg_spm": None,
-                "cadence_best_spm": None,
-                "elevation_gain_m": None,
-                "elevation_loss_m": None,
-                "max_alti_m": None,
-                "min_alti_m": None,
+                "pace_avg_s_per_km": round(sum(s["sp"] * s["sw"] for s in splits) /
+                                           sum(s["sw"] for s in splits), 1) if splits else None,
+                "pace_best_s_per_km": min((s["sp"] for s in splits), default=None),
+                "cadence_avg_spm": round(sum(cadence_values) / len(cadence_values), 1)
+                if cadence_values
+                else None,
+                "cadence_best_spm": max(cadence_values, default=None),
+                "elevation_gain_m": _bounded_score(item.get("elevation_gain_m"), 0, 50000),
+                "elevation_loss_m": _bounded_score(item.get("elevation_loss_m"), 0, 50000),
+                "max_alti_m": high if high is not None else max(heights, default=None),
+                "min_alti_m": low if low is not None else min(heights, default=None),
                 "avg_gct_ms": None,
                 "has_gps": 1 if track_points_gz else 0,
                 "gps_point_count": len(gps_points) if track_points_gz else 0,
-                "splits_json": None,
-                "running_dynamics_json": None,
+                "splits_json": json.dumps(splits, separators=(",", ":")) if splits else None,
+                "running_dynamics_json": json.dumps(
+                    {"cadence_series": [
+                        [round((sample_ms - start) / 1000.0, 3), spm]
+                        for sample_ms, spm in cadence_samples
+                    ]},
+                    separators=(",", ":"),
+                ) if cadence_samples else None,
                 "track_points_gz": track_points_gz,
                 "updated_at_ms": now_ms,
             }
@@ -1004,6 +1278,13 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
             if bucket["sleep_avg_breath_rate"] is not None
             else None,
         }
+        details = bucket.get("sleep_details", {})
+        for key in ("bed", "fall_asleep", "wakeup", "rising"):
+            if key + "_ms" in details:
+                row["sleep_" + key + "_iso"] = _iso(details[key + "_ms"])
+        for key in ("efficiency", "latency_min", "snore_freq"):
+            if key in details:
+                row["sleep_" + key] = details[key]
         daily_rows.append(row)
 
     vital_rows = list(vitals.values()) + list(hourly.values())
@@ -1018,9 +1299,9 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "daily_summary": daily_rows,
         "sleep_sessions": sleep_sessions,
         "vitals_points": vital_rows,
+        "glance_reports": glance_rows,
         "workouts": workout_rows,
         "ecg_records": ecg_rows,
-        "sleep_apnea_results": sleep_apnea_rows,
         "sync_meta": {
             "watch_independent_last_sync_ms": str(now_ms),
             "watch_independent_source": "watch_independent_v1",
@@ -1040,10 +1321,57 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         pulse_result = store_watch_pulse_arrhythmia(connection, payload, now_ms)
 
     dates = sorted({row["date"] for row in daily_rows})
+    # Committed upserts, not newly inserted points. Overlapping windows can
+    # rewrite the same key; count the normalized rows, never their values.
+    stored = Counter(metric for metric, _ in vitals)
+    stored.update({
+        "activity": len(cached_activity),
+        "daily_summary": counts["daily_summary"],
+        "sleep_sessions": counts["sleep_sessions"],
+        "workouts": counts["workouts"],
+        "ecg": counts.get("ecg_records", 0),
+        "pulse": pulse_result["records"],
+        "checkpoints": len(checkpoints),
+        "osa_backfilled": counts.get("osa_backfilled", 0),
+        "sleep_details": sum(bool(s.get("watch_summary_json")) for s in sleep_sessions),
+        "glance_reports": counts.get("glance_reports", 0),
+        "workout_cadence": sum(row.get("cadence_avg_spm") is not None for row in workout_rows),
+    })
+    stored.update({
+        "glance_heart_rate": sum(
+            "averageHeartRate" in item["fields"] or "bpheartRate" in item["fields"]
+            for item in glance_by_start.values()
+        ),
+        "glance_hrv": sum(
+            "heartRateVariability" in item["fields"] and "hrvTimestamp" in item["timestamps"]
+            for item in glance_by_start.values()
+        ),
+        "glance_spo2": sum("bloodOxygen" in item["fields"] for item in glance_by_start.values()),
+        "glance_stress": sum("pressure" in item["fields"] for item in glance_by_start.values()),
+        "glance_blood_pressure": sum(
+            "systolicPressure" in item["fields"] or "diastolicPressure" in item["fields"]
+            for item in glance_by_start.values()
+        ),
+        "glance_arrhythmia": sum("arrhythmiaTotal" in item["fields"] for item in glance_by_start.values()),
+        "glance_sleep_apnea": sum(
+            "sleepApneaGrade" in item["fields"] and "sleepApneaTimestamp" in item["timestamps"]
+            for item in glance_by_start.values()
+        ),
+        "glance_heart_extra": sum(
+            "heartType" in item["fields"] or "heartResult" in item["fields"]
+            for item in glance_by_start.values()
+        ),
+    })
     result = {
         "counts": counts,
+        "upserted": stored,
         "activity_samples": activity_count,
         "heart_samples": heart_count,
+        "resting_samples": sum(metric == "resting_hr" for metric, _ in vitals),
+        "ring_days": len({
+            row["date"] for row in vitals.values()
+            if row["metric"] in ("exercise_ring_minutes", "exercise_intensity")
+        }),
         "oxygen_samples": oxygen_count,
         "sleep_segments": len(raw_sleep),
         "sleep_sessions": len(sleep_sessions),
@@ -1056,9 +1384,13 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "emotion_samples": emotion_count,
         "osa_samples": osa_count,
         "workouts": len(workout_rows),
+        "workout_cadence_samples": sum(
+            row.get("cadence_avg_spm") is not None for row in workout_rows
+        ),
         "workout_heart_rate_samples": workout_heart_rate_count,
         "workout_gps_points": workout_gps_point_count,
         "ecg_records": len(ecg_rows),
+        "glance_reports": len(glance_rows),
         "pulse_arrhythmia_records": pulse_result["records"],
         "pulse_arrhythmia_capability": pulse_result["capability"],
         "date_min": dates[0] if dates else None,

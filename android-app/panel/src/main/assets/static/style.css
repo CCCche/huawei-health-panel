@@ -2562,6 +2562,15 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   max-width: 100%;
 }
 
+/* The scroll container clips to its own box. Reserve room for the shared glass
+   segment's 1px outline and soft shadow so the bottom and side rim stay whole. */
+.workouts-toolbar .h-scroll-pills {
+  width: calc(100% + 16px);
+  max-width: none;
+  margin: -8px -8px -10px;
+  padding: 8px 8px 10px;
+}
+
 .h-scroll-pills::-webkit-scrollbar { display: none; }
 
 .chip-pill {

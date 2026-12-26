@@ -11,6 +11,7 @@ internal object WatchFeaturePreferences {
         "game_flashback" to false,
         "music_control" to false,
         "wifi_sync" to false,
+        "weather_sync" to false,
         "notification_bridge" to false,
         "alarm_bridge" to false,
         "timer_bridge" to false,

@@ -8,7 +8,6 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.cos
-import kotlin.math.roundToInt
 
 class WatchWorkoutGpsTest {
     @Test
@@ -66,6 +65,8 @@ class WatchWorkoutGpsTest {
         )
         assertEquals(2, route.size)
         assertEquals(31.0, route.first().latitude, 0.01)
+        assertEquals(150, route[0].altitudeM)
+        assertEquals(160, route[1].altitudeM)
         assertTrue(WatchWorkoutGps.parse(ByteArray(0), summary(startSeconds)).isEmpty())
         assertThrows(WatchProtocolException::class.java) {
             WatchWorkoutGps.parse(ByteArray(61), summary(startSeconds))
@@ -93,9 +94,9 @@ class WatchWorkoutGpsTest {
         buffer.putDouble(121.0)
         buffer.putDouble(31.0)
         buffer.position(headerSize)
-        appendPoint(buffer, intervalSeconds = 5, dx = 10f, dy = 20f, paused = false, stride)
-        appendPoint(buffer, intervalSeconds = 5, dx = 5f, dy = 10f, paused = false, stride)
-        appendPoint(buffer, intervalSeconds = 5, dx = 50f, dy = 50f, paused = true, stride)
+        appendPoint(buffer, 5, 10f, 20f, false, stride, altitudeM = 150)
+        appendPoint(buffer, 5, 5f, 10f, false, stride, altitudeM = 160)
+        appendPoint(buffer, 5, 50f, 50f, true, stride, altitudeM = 170)
         return buffer.array()
     }
 
@@ -106,6 +107,7 @@ class WatchWorkoutGpsTest {
         dy: Float,
         paused: Boolean,
         stride: Int,
+        altitudeM: Int,
     ) {
         val start = buffer.position()
         buffer.putShort(intervalSeconds.toShort())
@@ -115,7 +117,8 @@ class WatchWorkoutGpsTest {
         buffer.position(start + 14)
         buffer.put((if (paused) 1 else 0).toByte())
         if (stride == 19) {
-            buffer.putInt((52f * 1000).roundToInt())
+            buffer.putShort(altitudeM.toShort())
+            buffer.putShort(0)
         }
         buffer.position(start + stride)
     }

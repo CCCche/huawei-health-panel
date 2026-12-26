@@ -94,6 +94,8 @@ class WatchPulseArrhythmiaTest {
             WatchPulseArrhythmiaProtocol.requiresWindowSplit(130 * 1024),
         )
         assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(100 * 1024))
+        assertTrue(WatchPulseArrhythmiaProtocol.requiresWindowSplit(100 * 1024, backfill = true))
+        assertFalse(WatchPulseArrhythmiaProtocol.requiresWindowSplit(20 * 1024, backfill = true))
     }
 
     private fun file(

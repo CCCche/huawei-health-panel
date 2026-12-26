@@ -1053,6 +1053,9 @@ class PanelActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun watchWeatherStatus(): String = WatchWeatherSync.status(applicationContext)
+
+        @JavascriptInterface
         fun setWatchFeatureSetting(key: String, enabled: Boolean): Boolean {
             if (enabled &&
                 !WatchPlatformCapabilityDetector.supportsFeature(applicationContext, key)
@@ -1104,6 +1107,7 @@ class PanelActivity : AppCompatActivity() {
             if (saved && key == "coloros_live") {
                 WatchMediaLiveMonitor.onFeatureChanged(applicationContext, enabled)
             }
+            if (saved && key == "weather_sync") WatchWeatherSync.reset(applicationContext)
             if (saved && key == "music_control") {
                 WatchMusicControlBridge.onFeatureChanged(applicationContext, enabled)
                 WatchAutoSyncService.musicSettingsChanged(applicationContext)

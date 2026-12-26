@@ -281,6 +281,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                     device.address,
                     classicSocket.inputStream,
                     classicSocket.outputStream,
+                    manualRefresh = true,
                     progress = { stage ->
                         android.util.Log.d("WatchSync", stage)
                         main.post {

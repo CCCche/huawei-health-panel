@@ -401,9 +401,27 @@
     { id: "D", label: "日" },
     { id: "W", label: "周" },
     { id: "M", label: "月" },
-    { id: "6M", label: "6个月" },
-    { id: "Y", label: "年" },
+    { id: "6M", label: "半年" },
+    { id: "Y", label: "全年" },
   ];
+  const METRIC_SCOPE_STORAGE_KEY = "hwh_metric_detail_scope";
+  const METRIC_SCOPE_IDS = new Set(SCOPE_LABELS.map((item) => item.id));
+
+  function getMetricScopePreference() {
+    try {
+      const value = localStorage.getItem(METRIC_SCOPE_STORAGE_KEY);
+      return METRIC_SCOPE_IDS.has(value) ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setMetricScopePreference(scope) {
+    if (!METRIC_SCOPE_IDS.has(scope)) return;
+    try {
+      localStorage.setItem(METRIC_SCOPE_STORAGE_KEY, scope);
+    } catch (_) {}
+  }
 
   const METRIC_META = {
     body_composition: { title: "身体测量数据", colorVar: "var(--body-weight)" },
@@ -1112,9 +1130,8 @@
     const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
     const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-    function updateHeaderMorph() {
-      rafId = 0;
-      const y = Math.max(0, window.scrollY || document.documentElement.scrollTop || 0);
+    function applyHeaderMorph(scrollTop) {
+      const y = Math.max(0, scrollTop || 0);
       const raw = Math.min(1, y / MAX_SCROLL);
       const p = easeOutCubic(raw);
       const shift = easeInOutCubic(raw);
@@ -1127,9 +1144,20 @@
       }
     }
 
+    function updateHeaderMorph() {
+      rafId = 0;
+      applyHeaderMorph(window.scrollY || document.documentElement.scrollTop || 0);
+    }
+
     function scheduleHeaderMorph() {
       if (!rafId) rafId = requestAnimationFrame(updateHeaderMorph);
     }
+
+    window.__syncHeaderMorphForNavigation = (scrollTop = 0) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      applyHeaderMorph(scrollTop);
+    };
 
     window.addEventListener("scroll", scheduleHeaderMorph, { passive: true });
     window.addEventListener("resize", scheduleHeaderMorph, { passive: true });
@@ -2652,6 +2680,7 @@
     game_flashback: false,
     music_control: false,
     wifi_sync: false,
+    weather_sync: false,
     device_space: false,
     notification_bridge: false,
     alarm_bridge: false,
@@ -2723,6 +2752,7 @@
     alarm_bridge: "clock",
     timer_bridge: "clock",
     calendar_bridge: "calendar",
+    weather_sync: "weather",
   });
 
   let watchPlatformCapabilityState = {
@@ -2731,6 +2761,7 @@
     device_space: true,
     clock: true,
     calendar: true,
+    weather: true,
     scope_reload: true,
   };
 
@@ -2745,6 +2776,7 @@
             device_space: parsed.device_space === true,
             clock: parsed.clock === true,
             calendar: parsed.calendar === true,
+            weather: parsed.weather === true,
             scope_reload: parsed.scope_reload === true,
           };
         }
@@ -2775,6 +2807,8 @@
         return "当前系统未提供 ColorOS 时钟，闹钟与计时器联动不可用";
       case "calendar":
         return "当前系统未提供 ColorOS 日历，日历提醒联动不可用";
+      case "weather":
+        return "当前系统未提供 ColorOS 天气服务";
       case "scope_reload":
         return "当前系统没有可重载的 ColorOS 作用域";
       default:
@@ -3313,6 +3347,21 @@
 
   function renderWatchFeaturePreferences() {
     renderWatchPlatformCapabilities();
+    const weather = $("watch-weather-status");
+    if (weather && supportsWatchPlatformCapability("weather")) {
+      const result = window.__panelNative?.watchWeatherStatus?.();
+      weather.textContent = !watchFeaturePreferences.weather_sync
+        ? "需要 ROOT，随健康同步发送手机天气中的当前城市和预报"
+        : ({
+          provider_unavailable: "无法读取系统天气，请检查 ROOT 授权和城市设置",
+          refresh_needed: "请先打开手机天气刷新，再回到首页下拉同步",
+          unsupported: "当前设备未声明天气支持",
+          current_sent: "已发送当前天气",
+          forecast_sent: "已发送当前天气和预报",
+          start_rejected: "设备未接受天气同步",
+          unconfirmed: "设备未确认天气服务，下次同步时再试",
+        })[result] || "等待下次健康同步，也可以回到首页下拉同步";
+    }
     document.querySelectorAll("[data-watch-feature]").forEach((button) => {
       const enabled = Boolean(watchFeaturePreferences[button.dataset.watchFeature]);
       button.setAttribute("aria-checked", String(enabled));
@@ -5988,17 +6037,16 @@
       sheet.style.opacity = pose.op.toFixed(4);
     };
 
-    const computePoseAt = (elapsedMs) => {
-      if (startTime === null) return { ...startPose };
-      const u = Math.max(0, Math.min(1, elapsedMs / duration));
+    const computePoseAtProgress = (progress) => {
+      const u = Math.max(0, Math.min(1, progress));
       const p = solveCubicBezierY(u, bezier[0], bezier[1], bezier[2], bezier[3]);
-      const lerp = (a, b) => a + (b - a) * p;
+      const lerp = (a, b, amount = p) => a + (b - a) * amount;
       let op;
       if (held) {
         const k = solveCubicBezierY(u, 0.25, 0.46, 0.45, 0.94);
         op = startPose.op * (1 - k);
       } else if (opening) {
-        op = u >= 0.32 ? 1 : solveCubicBezierY(u / 0.32, 0.22, 1, 0.36, 1);
+        op = u >= 0.24 ? 1 : solveCubicBezierY(u / 0.24, 0.22, 1, 0.36, 1);
       } else if (u <= 0.22) {
         op = 1;
       } else if (u >= 0.88) {
@@ -6007,8 +6055,13 @@
         const k = solveCubicBezierY((u - 0.22) / 0.66, 0.42, 0, 0.58, 1);
         op = 1 - k;
       }
+      // Reveal the destination's own title bar as soon as the expanding sheet
+      // becomes opaque. Moving the top clip edge at the old pace kept the
+      // header clipped until the final frame, which looked like the title bar
+      // stalled before its glass rim suddenly appeared.
+      const topP = opening && !held ? Math.min(1, p * 3) : p;
       return {
-        t: lerp(startPose.t, endPose.t),
+        t: lerp(startPose.t, endPose.t, topP),
         r: lerp(startPose.r, endPose.r),
         b: lerp(startPose.b, endPose.b),
         l: lerp(startPose.l, endPose.l),
@@ -6016,6 +6069,8 @@
         op,
       };
     };
+    const computePoseAt = (elapsedMs) =>
+      startTime === null ? { ...startPose } : computePoseAtProgress(elapsedMs / duration);
 
     cancelSheetAnimations(sheet);
     document.documentElement.classList.add("ct-animating");
@@ -6068,12 +6123,25 @@
       startTime = now;
       if (typeof sheet.animate === "function") {
         const easingStr = `cubic-bezier(${bezier[0]}, ${bezier[1]}, ${bezier[2]}, ${bezier[3]})`;
+        const openingGeometry = opening && !held
+          ? Array.from({ length: 13 }, (_, index) => {
+              const offset = index / 12;
+              return {
+                clipPath: formatClipPath(computePoseAtProgress(offset)),
+                offset,
+              };
+            })
+          : [
+              { clipPath: formatClipPath(startPose) },
+              { clipPath: formatClipPath(endPose) },
+            ];
         const geomAnim = sheet.animate(
-          [
-            { clipPath: formatClipPath(startPose) },
-            { clipPath: formatClipPath(endPose) },
-          ],
-          { duration, easing: easingStr, fill: "both" },
+          openingGeometry,
+          {
+            duration,
+            easing: opening && !held ? "linear" : easingStr,
+            fill: "both",
+          },
         );
         let opKeyframes;
         if (held) {
@@ -6145,6 +6213,10 @@
     cancelActiveTransition();
     window.__clearGlassTouchLight?.(true);
     window.__panelPtr?.onCancelDrag?.();
+    // The incoming sheet is pinned at the top. Reset the outgoing tab's
+    // scroll-driven header pose before its first visible frame, otherwise the
+    // detail title and glass rim snap after the card expansion completes.
+    window.__syncHeaderMorphForNavigation?.(0);
     const rect = clampRectToViewport(originMeta?.rect, window.innerWidth, window.innerHeight);
     if (!canUseContainerTransform() || !rect || !targetEl) {
       prepare?.();
@@ -7287,7 +7359,7 @@
     let mode = "automatic";
     let filter = "all";
     let shown = 30;
-    const scopes = ["日", "周", "月", "6个月", "年"];
+    const scopes = ["日", "周", "月", "半年", "全年"];
     const filters = [
       { id: "all", label: "全部" },
       { id: "normal", label: "规则心率" },
@@ -8172,7 +8244,10 @@
     if (existingCard && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       body.querySelector(".vascular-result")?.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 220 });
     }
-    ResearchUI.bindSegment(body.querySelector(".research-segment"), scope => update({scope}));
+    ResearchUI.bindSegment(body.querySelector(".research-segment"), scope => {
+      setMetricScopePreference(scope);
+      update({scope});
+    });
     ResearchUI.bindDateStepper(body.querySelector("[data-research-stepper]"), period, endDate => update({endDate}));
     const chart = body.querySelector(".vascular-chart");
     if (chart) {
@@ -8416,7 +8491,10 @@
       Object.assign(detailState,{endDate:data.end},changes);
       fetchAndRenderMetricDetail({keepDisplay:true});
     };
-    ResearchUI.bindSegment(body.querySelector(".research-segment"),scope => update({scope}));
+    ResearchUI.bindSegment(body.querySelector(".research-segment"),scope => {
+      setMetricScopePreference(scope);
+      update({scope});
+    });
     ResearchUI.bindDateStepper(overview.querySelector("[data-research-stepper]"),period,endDate => update({endDate}));
     overview.querySelector(".research-details-entry").onclick = event => openRespiratoryDetails(data,event.currentTarget);
   }
@@ -8577,6 +8655,7 @@
   async function openMetricDetail(metric, opts = {}, originEl = null) {
     metric = normalizeTemperatureMetric(metric);
     if (!restoringNavigation) cancelActiveTransition();
+    if (!restoringNavigation) window.__syncHeaderMorphForNavigation?.(0);
     const shouldAnimate = Boolean(!restoringNavigation && originEl && canUseContainerTransform());
     const originMeta = shouldAnimate ? captureOriginCard(originEl) : null;
     pushHealthView("metric", { metric, metricOptions: opts });
@@ -8610,7 +8689,8 @@
       return;
     }
 
-    const initScope = opts.scope || defaultMetricScope(metric);
+    const sharedScope = opts.endDate ? null : getMetricScopePreference();
+    const initScope = sharedScope || opts.scope || defaultMetricScope(metric);
     const initSleepMode = opts.sleepMode || "stages";
     detailState = {
       metric,
@@ -10466,7 +10546,7 @@
         <div class="card-header" style="margin-bottom:6px;">
           <h3 class="card-title"><span class="dot-badge" style="background:var(--apple-green)"></span>训练日历</h3>
           <div class="mini-pill-seg" role="group" aria-label="训练日历周期">
-            <button class="mini-pill-btn ${heatmapSpan === "26w" ? "active" : ""}" data-hspan="26w" aria-pressed="${heatmapSpan === "26w"}" type="button">6个月</button>
+            <button class="mini-pill-btn ${heatmapSpan === "26w" ? "active" : ""}" data-hspan="26w" aria-pressed="${heatmapSpan === "26w"}" type="button">半年</button>
             <button class="mini-pill-btn ${heatmapSpan === "52w" ? "active" : ""}" data-hspan="52w" aria-pressed="${heatmapSpan === "52w"}" type="button">全年</button>
           </div>
         </div>
@@ -10797,10 +10877,10 @@
     // Hero 1: Activity Rings
     const cal = Number(latest.calories_kcal || 0);
     const calGoal = Number(latest.calorie_goal_kcal || 300);
-    const exMin = Number(latest.moderate_high_min || 0);
-    const exGoal = 25;
+    const exMin = latest.moderate_high_min ?? null;
+    const exGoal = Number(latest.exercise_goal_min) || 25;
     const actHrs = Number(latest.active_hours || 0);
-    const actGoal = 12;
+    const actGoal = Number(latest.active_goal_hours) || 12;
 
     const heroRingsEl = $("hero-rings-card");
     Object.assign(heroRingsEl.dataset, {metric: "activity", scope: "D", endDate: refDate});
@@ -11396,6 +11476,7 @@
     body.querySelectorAll("[data-temp-scope]").forEach((button) => {
       button.onclick = () => {
         if (detailState.scope === button.dataset.tempScope) return;
+        setMetricScopePreference(button.dataset.tempScope);
         selectGlassSegment($("temperature-scope-bar"), button);
         detailState.scope = button.dataset.tempScope;
         fetchAndRenderMetricDetail();
@@ -13730,6 +13811,7 @@
       body.querySelectorAll("#detail-scope-bar .scope-btn").forEach((b) => {
         b.addEventListener("click", () => {
           if (!detailState || detailState.scope === b.dataset.scope) return;
+          setMetricScopePreference(b.dataset.scope);
           selectGlassSegment($("detail-scope-bar"), b);
           detailState.scope = b.dataset.scope;
           detailState.pendingDir = "crossfade";
@@ -15912,7 +15994,7 @@
             <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.move_kcal || 0), 0), 0)} 千卡</p>
           </div>
           <div class="hourly-mini-card">
-            <div class="metric-title" style="color:var(--ring-ex);margin-bottom:6px;">中高强度锻炼 · 逐时</div>
+            <div class="metric-title" style="color:var(--ring-ex);margin-bottom:6px;">${data.hourly_walking ? "有步数的分钟" : "中高强度锻炼"} · 逐时</div>
             ${drawMini24hSvg(hours, (h) => h.ex_min, p.ex, "m", p)}
             <p class="card-note hourly-mini-readout" data-hourly-readout data-default="全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟">全天 ${fmtNum(hours.reduce((sum, h) => sum + Number(h.ex_min || 0), 0), 0)} 分钟</p>
           </div>
@@ -16006,8 +16088,8 @@
 
     const ringCompletion = [
       [latest.calories_kcal, Number(latest.calorie_goal_kcal) || 300],
-      [latest.moderate_high_min, 25],
-      [latest.active_hours, 12],
+      [latest.moderate_high_min, Number(latest.exercise_goal_min) || 25],
+      [latest.active_hours, Number(latest.active_goal_hours) || 12],
     ].map(([value, goal]) => value == null ? "—" : `${Math.round(Number(value) / goal * 100)}%`).join(" / ");
     const ath = data.athletic_summary || {};
     const bodyCard = bodyCompositionCard(data);

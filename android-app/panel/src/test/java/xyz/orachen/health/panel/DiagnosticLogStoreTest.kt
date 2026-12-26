@@ -9,6 +9,16 @@ import org.junit.Test
 
 class DiagnosticLogStoreTest {
     @Test
+    fun exportsOnlyKnownBoundedHealthRowCounts() {
+        val record = DiagnosticLogCodec.sanitize(1000, "INFO", "sync", "health_import", mapOf(
+            "emotion_status_rows" to 0, "exercise_intensity_rows" to 4,
+            "heart_rate" to 70, "unknown_rows" to 3, "spo2_rows" to -1, "stress_rows" to 1798295555616L,
+        ))
+        assertEquals(mapOf("emotion_status_rows" to 0L, "exercise_intensity_rows" to 4L),
+            DiagnosticLogCodec.decode(DiagnosticLogCodec.encode(record))!!.details)
+    }
+
+    @Test
     fun allowlistDropsFreeTextAndKeepsOnlySafeStatusFields() {
         val record = DiagnosticLogCodec.sanitize(
             timestampMs = 1_000L,
