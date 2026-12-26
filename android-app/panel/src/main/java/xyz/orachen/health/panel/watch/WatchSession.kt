@@ -412,6 +412,7 @@ internal class WatchSession(
                 extendedCapabilities?.supports(WatchDictionaryMetric.EMOTION.capabilityBit) == true
         val queryEmotion = supportsEmotion &&
             (manualRefresh || history.scheduled(WatchHealthStream.EMOTION_RECHECK, 30 * 60_000L))
+        if (!queryEmotion) report("emotion_status", if (supportsEmotion) "cooldown" else "unsupported", 0)
         if (queryEmotion) announceConnected()
         val supportsTemperature =
             extendedCapabilities?.supports(WatchDictionaryMetric.WRIST_TEMPERATURE.capabilityBit) == true
@@ -762,6 +763,8 @@ internal class WatchSession(
             } catch (_: WatchProtocolException) {
                 report("exercise_intervals", "unconfirmed", 0)
             }
+        } else {
+            report("exercise_intervals", "unsupported", 0)
         }
         val recent = pullPulseArrhythmiaSafely(pulseArrhythmiaHint)
         val backfill = pulseArrhythmiaHint?.backfill
@@ -854,15 +857,21 @@ internal class WatchSession(
         )
         val count = WatchDictionaryWire.integerValue(reply.bytesOrEmpty(1))
         if (count !in 0..65535 || reply.has(127)) throw WatchProtocolException("活动页数未确认")
+        report("exercise_intervals", if (count > 8) "pages_capped" else "pages", count)
         val minutes = linkedSetOf<Long>()
+        val stats = WatchFitnessProtocol.IntervalStats()
         for (index in WatchFitnessProtocol.latestPageIndexes(count, 8)) {
             dispatchHealthBoundary()
             val page = requestService(
                 7, 0x20, WatchFields().put(1, ByteBuffer.allocate(2).putShort(index.toShort()).array()),
                 "同步中高强度活动",
             )
-            minutes += WatchFitnessProtocol.intensityMinutes(page, from, until)
+            minutes += WatchFitnessProtocol.intensityMinutes(page, from, until, stats)
         }
+        if (count > 0 && stats.entries == 0) report("exercise_intervals", "empty_pages", count)
+        if (stats.invalid > 0) report("exercise_intervals", "invalid_intervals", stats.invalid)
+        if (stats.unknown > 0) report("exercise_intervals", "unknown_type", stats.unknown)
+        if (stats.clipped > 0) report("exercise_intervals", "no_full_minute", stats.clipped)
         if (count <= 8 && (count == 0 || minutes.isNotEmpty())) history.confirm(stream)
         return minutes
     }
@@ -1503,6 +1512,9 @@ internal class WatchSession(
             }
             var from = history.startMs(stream)
             var pages = 0
+            var received = 0
+            var entries = 0
+            var parsedCount = 0
             val maxPages = if (accountVerified) 160 else 16
             while (pages < maxPages && from < until) {
                 dispatchHealthBoundary()
@@ -1551,7 +1563,9 @@ internal class WatchSession(
                     progress("${metric.label}：设备未返回新数据")
                     break
                 }
-                if (metric == WatchDictionaryMetric.RINGS) report(metric.kind, "page", page.samples.size)
+                received++
+                entries += page.entries
+                parsedCount += page.samples.size + page.emotions.size
                 if (metric == WatchDictionaryMetric.RINGS && page.entries > 0 && page.samples.isEmpty()) break
                 result += page.samples
                 emotions += page.emotions
@@ -1567,6 +1581,14 @@ internal class WatchSession(
                 }
                 if (next <= from) break
                 from = next
+            }
+            if (received > 0) {
+                val outcome = when {
+                    parsedCount > 0 -> "parsed"
+                    entries > 0 -> "no_usable_samples"
+                    else -> "empty_page"
+                }
+                report(metric.kind, outcome, parsedCount)
             }
         }
         return WatchDictionaryPull(result, emotions)

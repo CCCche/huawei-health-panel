@@ -21,10 +21,16 @@ class WatchFitnessProtocolTest {
             interval(60, 180, 2)
             interval(180, 240, 255)
             interval(240, 120, 1)
+            interval(360, 420, 1)
         }
         val page = WatchFields().number(1, 0).put(0x82, nested.toByteArray())
+        val stats = WatchFitnessProtocol.IntervalStats()
         assertEquals(setOf(0L, 60L, 120L).map { (start + it) * 1000 }.toSet(),
-            WatchFitnessProtocol.intensityMinutes(page, start, start + 240))
+            WatchFitnessProtocol.intensityMinutes(page, start, start + 240, stats))
+        assertEquals(5, stats.entries)
+        assertEquals(1, stats.invalid)
+        assertEquals(1, stats.unknown)
+        assertEquals(1, stats.clipped)
     }
 
     @Test

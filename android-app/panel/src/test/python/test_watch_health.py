@@ -464,6 +464,21 @@ class WatchHealthImportTest(unittest.TestCase):
             dictionary_samples=[dict(ring, value=21)])))
         self.assertEqual((55, 21), summary())
 
+    def test_upsert_counts_use_valid_unique_metric_keys_including_replays(self):
+        sample = {"start_ms": self.day_0505, "end_ms": self.day_0506, "status": 1, "valence": 12}
+        active = {"start_ms": self.day_0505, "exercise_intensity": 1}
+        payload = json.dumps({
+            "source": "watch_independent_v1", "captured_at_ms": self.captured,
+            "emotion_samples": [sample, sample, dict(sample, status=8, arousal=200)],
+            "activity_samples": [active, active],
+        })
+        for _ in range(2):
+            stored = json.loads(import_watch_health(self.database, payload))["upserted"]
+            self.assertEqual(1, stored["emotion_status"])
+            self.assertEqual(1, stored["emotion_valence"])
+            self.assertNotIn("emotion_arousal", stored)
+            self.assertEqual(1, stored["exercise_intensity"])
+
     def test_watch_emotion_dictionary_records_keep_their_own_status_and_scores(self):
         payload = {
             "source": "watch_independent_v1",

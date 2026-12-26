@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
 import gzip
@@ -1115,8 +1115,21 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         pulse_result = store_watch_pulse_arrhythmia(connection, payload, now_ms)
 
     dates = sorted({row["date"] for row in daily_rows})
+    # Committed upserts, not newly inserted points. Overlapping windows can
+    # rewrite the same key; count the normalized rows, never their values.
+    stored = Counter(metric for metric, _ in vitals)
+    stored.update({
+        "activity": len(cached_activity),
+        "daily_summary": counts["daily_summary"],
+        "sleep_sessions": counts["sleep_sessions"],
+        "workouts": counts["workouts"],
+        "ecg": counts.get("ecg_records", 0),
+        "pulse": pulse_result["records"],
+        "checkpoints": len(checkpoints),
+    })
     result = {
         "counts": counts,
+        "upserted": stored,
         "activity_samples": activity_count,
         "heart_samples": heart_count,
         "resting_samples": sum(metric == "resting_hr" for metric, _ in vitals),

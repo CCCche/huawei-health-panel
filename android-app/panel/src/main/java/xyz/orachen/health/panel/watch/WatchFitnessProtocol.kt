@@ -348,20 +348,34 @@ internal object WatchFitnessProtocol {
         return result
     }
 
+    class IntervalStats {
+        var entries = 0
+        var invalid = 0
+        var unknown = 0
+        var clipped = 0
+    }
+
     // Service 7/32 carries intervals, not a score. Expand [start, end) only for
     // recognized exercise types. Different intervals can cover the same minute.
-    fun intensityMinutes(response: WatchFields, from: Int, until: Int): Set<Long> {
+    fun intensityMinutes(response: WatchFields, from: Int, until: Int, stats: IntervalStats): Set<Long> {
         val minutes = linkedSetOf<Long>()
         for (block in WatchWire.records(response.requireBytes(0x82))) {
             if (block.tag != 0x83) continue
+            stats.entries++
             val entry = WatchFields.parse(block.value)
             val start = entry.intValue(4, -1)
             val end = entry.intValue(5, -1)
-            if (entry.unsigned(6, -1) !in setOf(0, 1, 2, 3, 4, 9) ||
-                start <= 0 || end <= start || end - start > 86_400
-            ) continue
+            if (entry.unsigned(6, -1) !in setOf(0, 1, 2, 3, 4, 9)) {
+                stats.unknown++
+                continue
+            }
+            if (start <= 0 || end <= start || end - start > 86_400) {
+                stats.invalid++
+                continue
+            }
             val first = maxOf(start, from) / 60
             val last = minOf(end, until) / 60
+            if (last <= first) stats.clipped++
             for (minute in first until last) minutes.add(minute * 60_000L)
         }
         return minutes

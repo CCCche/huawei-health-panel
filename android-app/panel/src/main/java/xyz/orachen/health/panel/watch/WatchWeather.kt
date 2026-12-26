@@ -56,17 +56,24 @@ internal object ColorWeatherData {
     }.minWithOrNull(compareBy({ it["current"] != "1" }, { it["location"] != "1" },
         { it["sort"]?.toIntOrNull() ?: Int.MAX_VALUE }))
 
-    fun parse(city: Map<String, String>, rows: List<Map<String, String>>, now: Long): WatchWeather? {
-        val name = city["city_name"]?.trim()?.takeIf { it.isNotBlank() && it.toByteArray().size <= 64 } ?: return null
+    data class Observation(val reason: String, val weather: WatchWeather? = null)
+
+    fun inspect(city: Map<String, String>, rows: List<Map<String, String>>, now: Long): Observation {
+        val name = city["city_name"]?.trim()?.takeIf { it.isNotBlank() && it.toByteArray().size <= 64 }
+            ?: return Observation("invalid_city")
+        if (rows.isEmpty()) return Observation("empty_provider")
         val forecasts = rows.filter { it["city_id"] == city["_id"] }.associateBy { it["weather_index"]?.toIntOrNull() }
-        val current = forecasts[0] ?: return null
-        val expires = current["current_expired"]?.toLongOrNull() ?: return null
+        val current = forecasts[0] ?: return Observation("missing_today")
+        val expires = current["current_expired"]?.toLongOrNull() ?: return Observation("missing_expiry")
         // ColorOS may request a refresh after only a few minutes. Keep the real observation
         // time when using a cached report, never substitute the time HP happened to sync.
         val updated = city["update_time"]?.toLongOrNull()?.takeIf {
             it in (now - 2 * 3_600_000L)..now && it <= expires
         }
-        if (expires !in now..(now + 86_400_000L) && updated == null) return null
+        val fresh = expires in now..(now + 86_400_000L)
+        if (!fresh && updated == null) {
+            return Observation(if (expires < now) "expired" else "invalid_expiry")
+        }
         fun String?.degrees() = this?.toDoubleOrNull()?.takeIf { it in -90.0..70.0 }?.roundToInt()
         fun String?.seconds() = this?.toLongOrNull()?.div(1000)?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
         val days = mutableListOf<WatchWeatherDay>()
@@ -79,8 +86,10 @@ internal object ColorWeatherData {
             days += WatchWeatherDay(date, high, low, icon(data["day_weather"]),
                 data["sunrise_time"].seconds(), data["sunset_time"].seconds())
         }
-        if (days.isEmpty()) return null
-        return WatchWeather(name, current["current_temp"].degrees() ?: return null, icon(current["current_weather"]),
+        if (days.isEmpty()) return Observation("invalid_forecast")
+        val temperature = current["current_temp"].degrees() ?: return Observation("invalid_current")
+        val weather = WatchWeather(name, temperature, icon(current["current_weather"]),
             current["avg_aqi"]?.toIntOrNull()?.takeIf { it in 0..500 }, days, updated?.div(1000)?.toInt())
+        return Observation(if (fresh) "fresh" else "cached", weather)
     }
 }

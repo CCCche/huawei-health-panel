@@ -102,8 +102,40 @@ internal object WatchHealthImport {
         }
     }
 
+    internal fun receivedRows(data: WatchFitnessData): Map<String, Int> {
+        val rows = linkedMapOf(
+            "activity" to data.samples.count { it.steps != null || it.calories != null || it.distanceM != null },
+            "heart_rate" to data.samples.count { it.heartRate != null },
+            "resting_hr" to data.samples.count { it.restingHeartRate != null },
+            "spo2" to data.samples.count { it.oxygen != null },
+            "exercise_intensity" to data.samples.count { it.exerciseIntensity != null },
+            "stress" to data.stressSamples.size,
+            "emotion_status" to data.emotionSamples.count { it.status != null },
+            "emotion_valence" to data.emotionSamples.count { it.valence != null },
+            "emotion_arousal" to data.emotionSamples.count { it.arousal != null },
+            "sleep_segments" to data.sleepSegments.size,
+            "sleep_nights" to data.trueSleepNights.size,
+            "workouts" to data.workouts.size,
+            "ecg" to data.ecgRecords.size,
+            "pulse" to data.pulseArrhythmiaRecords.size,
+            "checkpoints" to data.historyCheckpoints.size,
+        )
+        for (sample in data.dictionarySamples) {
+            val key = when (sample.metric) {
+                "hrv" -> "hrv_rmssd"
+                "moderate_high_min" -> "exercise_ring_minutes"
+                else -> sample.metric
+            }
+            if (key in DiagnosticLogCodec.healthCounters) rows[key] = (rows[key] ?: 0) + 1
+        }
+        return rows.filterValues { it > 0 }
+    }
+
     fun intoPanel(context: android.content.Context, address: String, data: WatchFitnessData): String {
+        val received = receivedRows(data)
+        WatchDiagnosticLog.info(context, "sync", "health_received", received.mapKeys { "${it.key}_rows" })
         if (data.isEmpty && data.historyCheckpoints.isEmpty()) {
+            WatchDiagnosticLog.info(context, "sync", "health_import", mapOf("result" to "empty"))
             return "手表未返回可保存到本应用的基础健康记录。"
         }
         val database = File(context.noBackupFilesDir, "panel.sqlite")
@@ -119,12 +151,28 @@ internal object WatchHealthImport {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let { payload.put("watch_device_name", it.take(80)) }
-        val raw = panelPython(context).callAttr(
-            "import_watch_health",
-            database.path,
-            payload.toString(),
-        ).toString()
-        val result = JSONObject(raw)
+        val result = try {
+            JSONObject(panelPython(context).callAttr(
+                "import_watch_health",
+                database.path,
+                payload.toString(),
+            ).toString())
+        } catch (error: Exception) {
+            WatchDiagnosticLog.error(context, "sync", "health_import", error, mapOf("result" to "failed"))
+            throw error
+        }
+        val stored = result.optJSONObject("upserted")
+        val details = mutableMapOf<String, Any>("result" to if (stored == null) "counts_unavailable" else "upserted")
+        if (stored != null) {
+            for (metric in DiagnosticLogCodec.healthCounters) {
+                if (metric == "sleep_segments" || metric == "sleep_nights") continue
+                val count = stored.optInt(metric)
+                if (count > 0 || metric in received ||
+                    (metric == "sleep_sessions" && ("sleep_segments" in received || "sleep_nights" in received))
+                ) details["${metric}_rows"] = count
+            }
+        }
+        WatchDiagnosticLog.info(context, "sync", "health_import", details)
         val counts = result.optJSONObject("counts")
         val parts = ArrayList<String>()
         if ((counts?.optInt("daily_summary", 0) ?: 0) > 0) {

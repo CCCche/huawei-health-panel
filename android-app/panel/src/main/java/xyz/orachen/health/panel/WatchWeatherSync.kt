@@ -16,6 +16,8 @@ internal object WatchWeatherSync {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
+    private class QueryFailure(val reason: String) : Exception()
+
     private fun query(args: String): List<Map<String, String>> {
         val process = ProcessBuilder("su", "-c", BASE + args).redirectErrorStream(true).start()
         val rows = mutableListOf<Map<String, String>>()
@@ -28,9 +30,11 @@ internal object WatchWeatherSync {
             }
         }
         try {
-            if (!process.waitFor(2, TimeUnit.SECONDS) || process.exitValue() != 0) return emptyList()
+            if (!process.waitFor(2, TimeUnit.SECONDS)) throw QueryFailure("query_timeout")
+            if (process.exitValue() != 0) throw QueryFailure("query_failed")
             reader.join(200)
-            return if (reader.isAlive) emptyList() else rows
+            if (reader.isAlive) throw QueryFailure("reader_timeout")
+            return rows
         } finally {
             if (process.isAlive) process.destroyForcibly()
         }
@@ -46,27 +50,37 @@ internal object WatchWeatherSync {
         if (now - prefs.getLong(key, 0) in 0 until gap) return
         prefs.edit().putLong(key, now).apply()
         var count = 0
+        var stage = "city"
+        var code = "missing_city"
         val result = try {
             val city = ColorWeatherData.city(query("attent_city --projection _id:current:location:sort:city_name:update_time"))
             val id = city?.get("_id")?.toIntOrNull()
             if (city == null || id == null) "provider_unavailable" else {
+                stage = "forecast"
                 val rows = query("oppo_weather_info --projection city_id:date:weather_index:current_weather:" +
                     "current_temp:current_expired:day_temp:night_temp:day_weather:sunrise_time:sunset_time:avg_aqi " +
                     "--where city_id=$id")
-                val weather = ColorWeatherData.parse(city, rows, System.currentTimeMillis())
+                val observation = ColorWeatherData.inspect(city, rows, System.currentTimeMillis())
+                code = observation.reason
+                val weather = observation.weather
                 if (weather == null) "refresh_needed"
                 else if (!WatchFeaturePreferences.read(context).optBoolean("weather_sync")) "disabled"
                 else {
+                    stage = "send"
                     count = weather.days.size
                     session.sendWeather(weather)
                 }
             }
+        } catch (failure: QueryFailure) {
+            code = failure.reason
+            if (stage == "city") "provider_unavailable" else "refresh_needed"
         } catch (_: Exception) {
+            if (stage != "send") code = "provider_error"
             "unconfirmed"
         }
         prefs.edit().putString("result", result).apply()
         WatchDiagnosticLog.info(context, "sync", "health_stream",
-            mapOf("feature" to "weather", "result" to result, "count" to count))
+            mapOf("feature" to "weather", "result" to result, "count" to count, "stage" to stage, "code" to code))
     }
 
     fun status(context: Context): String =
