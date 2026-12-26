@@ -7,6 +7,7 @@ internal data class WatchWorkoutGpsPoint(
     val startMs: Long,
     val latitude: Double,
     val longitude: Double,
+    val altitudeM: Int? = null,
 )
 
 internal object WatchWorkoutGps {
@@ -69,6 +70,7 @@ internal object WatchWorkoutGps {
             val dy = input.float
             input.position(at + 14)
             val paused = input.get().toInt() == 1
+            val altitude = if (hasAltitude) input.short.toInt().takeIf { it in -500..9000 } else null
             input.position(at + stride)
             if (interval < 0 || !dx.isFinite() || !dy.isFinite()) {
                 throw WatchProtocolException("GPS 点增量异常")
@@ -93,7 +95,7 @@ internal object WatchWorkoutGps {
             if (!validCoordinate(latitude, longitude)) {
                 throw WatchProtocolException("GPS 点坐标越界")
             }
-            points += WatchWorkoutGpsPoint(whenMs, latitude, longitude)
+            points += WatchWorkoutGpsPoint(whenMs, latitude, longitude, altitude)
             lastTime = whenMs
         }
         if (points.size < 2) return emptyList()

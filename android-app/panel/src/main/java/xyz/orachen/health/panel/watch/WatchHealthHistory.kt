@@ -9,6 +9,7 @@ internal enum class WatchHealthStream(val key: String, val initialDays: Int, val
     ACTIVITY_BACKFILL("activity_backfill", 7, 0),
     BASIC_SLEEP("basic_sleep", 30, 1),
     TRUE_SLEEP("true_sleep", 30, 1),
+    TRUE_SLEEP_DETAILS("true_sleep_details_v2", 30, 1),
     STRESS("stress", 7, 0),
     RRI("rri", 1, 0),
     ECG("ecg", 30, 0),
@@ -18,9 +19,11 @@ internal enum class WatchHealthStream(val key: String, val initialDays: Int, val
     // Older local builds advanced "emotion" on a bare ACK. Use a clean cursor.
     EMOTION("emotion_pages", 1, 0),
     GLANCE("glance_report", 7, 0),
+    GLANCE_DETAILS("glance_report_details_v4", 7, 0),
     GLANCE_RECHECK("glance_report_recheck", 1, 0),
     EMOTION_CONFIG("emotion_config", 1, 0),
     RINGS("activity_rings", 1, 0),
+    RINGS_GOALS("activity_ring_goals_v2", 1, 0),
     RINGS_RECHECK("daily_rings_recheck", 1, 0),
     EMOTION_RECHECK("emotion_recheck_v2", 1, 0),
     INTENSITY("intensity", 2, 0),
@@ -29,6 +32,7 @@ internal enum class WatchHealthStream(val key: String, val initialDays: Int, val
     SKIN("skin_temperature", 7, 0),
     BODY("body_temperature", 7, 0),
     WORKOUT("workout", 90, 1),
+    WORKOUT_DETAILS("workout_details_v3", 90, 1),
     HRV_RECHECK("hrv_recheck", 1, 0),
     SKIN_RECHECK("skin_recheck", 1, 0),
     BODY_RECHECK("body_recheck", 1, 0),
@@ -97,6 +101,14 @@ internal class WatchHealthHistory(
     fun startMs(stream: WatchHealthStream): Long {
         val floor = (endMs - stream.initialDays * 86_400_000L).coerceAtLeast(1000)
         val last = previous[stream]?.takeIf { it in floor..endMs } ?: return floor
+        if (
+            (stream == WatchHealthStream.TRUE_SLEEP &&
+                !previous.containsKey(WatchHealthStream.TRUE_SLEEP_DETAILS)) ||
+            (stream == WatchHealthStream.GLANCE &&
+                !previous.containsKey(WatchHealthStream.GLANCE_DETAILS)) ||
+            (stream == WatchHealthStream.WORKOUT &&
+                !previous.containsKey(WatchHealthStream.WORKOUT_DETAILS))
+        ) return floor
         val overlap = last - 7_200_000L
         // Upgrade once to read the newly supported resting HR and exercise fields.
         if (stream == WatchHealthStream.ACTIVITY && previous.containsKey(WatchHealthStream.ACTIVITY) &&
@@ -149,6 +161,8 @@ internal class WatchHealthHistory(
 
     fun scheduled(stream: WatchHealthStream, minimumGapMs: Long): Boolean =
         previous[stream]?.let { last -> last > endMs || endMs - last >= minimumGapMs } ?: true
+
+    fun needsUpgrade(marker: WatchHealthStream): Boolean = !previous.containsKey(marker)
 
     fun checkpoints(): Map<WatchHealthStream, Long> = confirmed.toMap()
 }

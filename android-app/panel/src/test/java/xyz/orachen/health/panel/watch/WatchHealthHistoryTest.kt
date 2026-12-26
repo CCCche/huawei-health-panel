@@ -19,6 +19,7 @@ class WatchHealthHistoryTest {
             mapOf(
                 WatchHealthStream.ACTIVITY to prior,
                 WatchHealthStream.TRUE_SLEEP to prior,
+                WatchHealthStream.TRUE_SLEEP_DETAILS to prior,
                 WatchHealthStream.FITNESS_FIELDS to prior,
             ),
             zone = zone,
@@ -34,6 +35,23 @@ class WatchHealthHistoryTest {
         for (stream in listOf(WatchHealthStream.ACTIVITY, WatchHealthStream.EMOTION, WatchHealthStream.RINGS)) {
             assertEquals(now - 86_400_000L, history.startMs(stream))
         }
+    }
+
+    @Test
+    fun detailedSleepWorkoutAndGlanceUpgradeOnceFromTheirFullBoundedWindows() {
+        val prior = now - 600_000L
+        val history = WatchHealthHistory(
+            now,
+            mapOf(
+                WatchHealthStream.TRUE_SLEEP to prior,
+                WatchHealthStream.WORKOUT to prior,
+                WatchHealthStream.GLANCE to prior,
+            ),
+            zone = zone,
+        )
+        assertEquals(now - 30L * 86_400_000L, history.startMs(WatchHealthStream.TRUE_SLEEP))
+        assertEquals(now - 90L * 86_400_000L, history.startMs(WatchHealthStream.WORKOUT))
+        assertEquals(now - 7L * 86_400_000L, history.startMs(WatchHealthStream.GLANCE))
     }
 
     @Test

@@ -37,6 +37,7 @@ internal data class WatchFitnessData(
     val stressSamples: List<WatchStressSample> = emptyList(),
     val emotionSamples: List<WatchEmotionSample> = emptyList(),
     val dictionarySamples: List<WatchDictionarySample> = emptyList(),
+    val glanceReports: List<WatchGlanceRecord> = emptyList(),
     val workouts: List<WatchWorkoutSummary> = emptyList(),
     val ecgRecords: List<WatchEcgRecord> = emptyList(),
     val pulseArrhythmiaRecords: List<WatchPulseArrhythmiaRecord> = emptyList(),
@@ -53,6 +54,7 @@ internal data class WatchFitnessData(
             stressSamples.isEmpty() &&
             emotionSamples.isEmpty() &&
             dictionarySamples.isEmpty() &&
+            glanceReports.isEmpty() &&
             workouts.isEmpty() &&
             ecgRecords.isEmpty() &&
             pulseArrhythmiaRecords.isEmpty() &&
@@ -121,6 +123,7 @@ internal data class WatchFitnessData(
                     night.avgOxygen?.let { item.put("avg_spo2", it) }
                     night.avgHrv?.let { item.put("avg_hrv", it) }
                     night.avgBreathRate?.let { item.put("avg_breath_rate", it) }
+                    if (night.details.isNotEmpty()) item.put("details", JSONObject(night.details))
                     item.put(
                         "stages",
                         JSONArray().also { stages ->
@@ -179,6 +182,19 @@ internal data class WatchFitnessData(
             },
         )
         root.put(
+            "glance_reports",
+            JSONArray().also { reports ->
+                for (report in glanceReports) {
+                    reports.put(
+                        JSONObject()
+                            .put("start_ms", report.startMs)
+                            .put("fields", JSONObject(report.fields))
+                            .put("timestamps", JSONObject(report.timestamps)),
+                    )
+                }
+            },
+        )
+        root.put(
             "workouts",
             JSONArray().also { items ->
                 for (workout in workouts) {
@@ -190,6 +206,37 @@ internal data class WatchFitnessData(
                         .put("distance_m", workout.distanceM)
                         .put("calories_kcal", workout.caloriesKcal)
                         .put("steps", workout.steps)
+                    workout.minAltitude?.let { item.put("min_alti_m", it) }
+                    workout.maxAltitude?.let { item.put("max_alti_m", it) }
+                    workout.elevationGain?.let { item.put("elevation_gain_m", it) }
+                    workout.elevationLoss?.let { item.put("elevation_loss_m", it) }
+                    if (workout.splits.isNotEmpty()) {
+                        item.put("splits", JSONArray().also { array ->
+                            for (split in workout.splits) {
+                                array.put(
+                                    JSONObject()
+                                        .put("sp", split.paceSeconds)
+                                        .put("sd", split.distanceCm)
+                                        .put("sw", split.correctionWeight),
+                                )
+                            }
+                        })
+                    }
+                    if (workout.cadenceComplete) item.put("cadence_complete", true)
+                    if (workout.cadenceSamples.isNotEmpty()) {
+                        item.put(
+                            "cadence_samples",
+                            JSONArray().also { cadences ->
+                                for (sample in workout.cadenceSamples) {
+                                    cadences.put(
+                                        JSONObject()
+                                            .put("start_ms", sample.startMs)
+                                            .put("spm", sample.spm),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (workout.heartRatesComplete) item.put("heart_rate_complete", true)
                     if (workout.heartRates.isNotEmpty()) {
                         item.put(
@@ -214,7 +261,8 @@ internal data class WatchFitnessData(
                                         JSONArray()
                                             .put(point.startMs)
                                             .put(point.latitude)
-                                            .put(point.longitude),
+                                            .put(point.longitude)
+                                            .apply { point.altitudeM?.let { put(it) } },
                                     )
                                 }
                             },

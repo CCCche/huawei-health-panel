@@ -33,6 +33,14 @@ internal data class WatchGlanceReport(
     val emotions: List<WatchEmotionSample> = emptyList(),
     val temperatures: List<WatchDictionarySample> = emptyList(),
     val fieldsPresent: Set<String> = emptySet(),
+    val records: List<WatchGlanceRecord> = emptyList(),
+    val unavailable: Set<String> = emptySet(),
+)
+
+internal data class WatchGlanceRecord(
+    val startMs: Long,
+    val fields: Map<String, Double>,
+    val timestamps: Map<String, Long> = emptyMap(),
 )
 
 /** Temperatures use the report start, while emotion has its own timestamp. */
@@ -41,11 +49,43 @@ internal object WatchGlanceProtocol {
     private const val STATUS = 700017197
     private const val TIMESTAMP = 700017203
 
+    private const val AVERAGE_HEART_RATE = 700017999
+    private const val HRV = 700017706
+    private const val HRV_TIMESTAMP = 700017530
+    private const val BLOOD_OXYGEN = 700017750
     private const val SKIN = 700017287
     private const val BODY = 700017542
+    private const val PRESSURE = 700017363
+    private const val HEART_TYPE = 700017360
+    private const val HEART_RESULT = 700017869
+    private const val ARRHYTHMIA_TOTAL = 700017115
+    private const val ARRHYTHMIA_RULE = 700017189
+    private const val ARRHYTHMIA_AF_PREM = 700017186
+    private const val ARRHYTHMIA_AF_ATRIAL = 700017175
+    private const val SLEEP_APNEA_GRADE = 700017509
+    private const val SLEEP_APNEA_TIMESTAMP = 700017928
+    private const val SYSTOLIC = 700017237
+    private const val DIASTOLIC = 700017713
+    private const val BP_HEART_RATE = 700017288
     private val keys = mapOf(
         STATUS to "emotionStatus", TIMESTAMP to "emotionTimestamp",
         SKIN to "skinTemperature", BODY to "bodyTemperature",
+        AVERAGE_HEART_RATE to "averageHeartRate",
+        HRV to "heartRateVariability",
+        HRV_TIMESTAMP to "hrvTimestamp",
+        BLOOD_OXYGEN to "bloodOxygen",
+        PRESSURE to "pressure",
+        HEART_TYPE to "heartType",
+        HEART_RESULT to "heartResult",
+        ARRHYTHMIA_TOTAL to "arrhythmiaTotal",
+        ARRHYTHMIA_RULE to "arrhythmiaRule",
+        ARRHYTHMIA_AF_PREM to "arrhythmiaAfPrem",
+        ARRHYTHMIA_AF_ATRIAL to "arrhythmiaAfAtrial",
+        SLEEP_APNEA_GRADE to "sleepApneaGrade",
+        SLEEP_APNEA_TIMESTAMP to "sleepApneaTimestamp",
+        SYSTOLIC to "systolicPressure",
+        DIASTOLIC to "diastolicPressure",
+        BP_HEART_RATE to "bpheartRate",
     )
 
     fun parse(file: ByteArray, nowMs: Long): WatchGlanceReport {
@@ -56,7 +96,9 @@ internal object WatchGlanceProtocol {
         input.position(32)
         val result = linkedMapOf<Long, WatchEmotionSample>()
         val temperatures = linkedMapOf<Pair<String, Long>, WatchDictionarySample>()
+        val records = ArrayList<WatchGlanceRecord>()
         val present = mutableSetOf<String>()
+        val unavailable = mutableSetOf<String>()
         var entries = 0
         while (input.hasRemaining()) {
             if (input.remaining() < 32 || ++entries > 512) throw WatchProtocolException("微体检报告条目异常")
@@ -108,13 +150,87 @@ internal object WatchGlanceProtocol {
             }
             temperature(SKIN, WatchDictionaryMetric.WRIST_TEMPERATURE, 20.0)
             temperature(BODY, WatchDictionaryMetric.BODY_TEMPERATURE, 34.0)
+            fun value(
+                id: Int,
+                name: String,
+                range: ClosedFloatingPointRange<Double>,
+                integer: Boolean = false,
+            ): Double? {
+                if (id !in fields) return null
+                present += name
+                val raw = fields[id] ?: return null
+                if (raw < 0.0) {
+                    unavailable += name
+                    return null
+                }
+                return raw.takeIf {
+                    it.isFinite() && it in range && (!integer || it % 1.0 == 0.0)
+                }
+            }
+            fun timestamp(id: Int, name: String): Long? {
+                if (id !in fields) return null
+                present += name
+                val raw = fields[id] ?: return null
+                if (raw % 1.0 != 0.0) return null
+                val number = raw.toLong()
+                return when {
+                    number in 946_684_800L..(nowMs / 1000) -> number * 1000
+                    number in 946_684_800_000L..nowMs -> number
+                    else -> null
+                }
+            }
+            val normalized = linkedMapOf<String, Double>()
+            value(AVERAGE_HEART_RATE, "averageHeartRate", 1.0..250.0, true)
+                ?.let { normalized["averageHeartRate"] = it }
+            value(HRV, "heartRateVariability", 1.0..1000.0, true)
+                ?.let { normalized["heartRateVariability"] = it }
+            value(BLOOD_OXYGEN, "bloodOxygen", 50.0..100.0, true)
+                ?.let { normalized["bloodOxygen"] = it }
+            value(PRESSURE, "pressure", 0.0..100.0, true)
+                ?.let { normalized["pressure"] = it }
+            value(HEART_TYPE, "heartType", 0.0..100_000.0, true)
+                ?.let { normalized["heartType"] = it }
+            value(HEART_RESULT, "heartResult", 0.0..100_000.0, true)
+                ?.let { normalized["heartResult"] = it }
+            value(ARRHYTHMIA_TOTAL, "arrhythmiaTotal", 0.0..100_000.0, true)
+                ?.let { normalized["arrhythmiaTotal"] = it }
+            value(ARRHYTHMIA_RULE, "arrhythmiaRule", 0.0..100_000.0, true)
+                ?.let { normalized["arrhythmiaRule"] = it }
+            value(ARRHYTHMIA_AF_PREM, "arrhythmiaAfPrem", 0.0..100_000.0, true)
+                ?.let { normalized["arrhythmiaAfPrem"] = it }
+            value(ARRHYTHMIA_AF_ATRIAL, "arrhythmiaAfAtrial", 0.0..100_000.0, true)
+                ?.let { normalized["arrhythmiaAfAtrial"] = it }
+            value(SLEEP_APNEA_GRADE, "sleepApneaGrade", 0.0..1000.0, true)
+                ?.let { normalized["sleepApneaGrade"] = it }
+            // The Industry SDK exports these two fields as doubles.
+            value(SYSTOLIC, "systolicPressure", 50.0..260.0)
+                ?.let { normalized["systolicPressure"] = it }
+            value(DIASTOLIC, "diastolicPressure", 30.0..180.0)
+                ?.let { normalized["diastolicPressure"] = it }
+            value(BP_HEART_RATE, "bpheartRate", 1.0..250.0, true)
+                ?.let { normalized["bpheartRate"] = it }
+            val normalizedTimes = linkedMapOf<String, Long>()
+            timestamp(HRV_TIMESTAMP, "hrvTimestamp")?.let { normalizedTimes["hrvTimestamp"] = it }
+            timestamp(SLEEP_APNEA_TIMESTAMP, "sleepApneaTimestamp")
+                ?.let { normalizedTimes["sleepApneaTimestamp"] = it }
+            if (
+                startMs in 946_684_800_000L..nowMs &&
+                (normalized.isNotEmpty() || normalizedTimes.isNotEmpty())
+            ) {
+                records += WatchGlanceRecord(startMs, normalized, normalizedTimes)
+            }
             if (STATUS in fields) present += "emotion"
-            val timestamp = fields[TIMESTAMP]?.takeIf { it % 1.0 == 0.0 }?.toLong() ?: continue
-            val ms = if (timestamp in 946684800L..(nowMs / 1000)) timestamp * 1000 else timestamp
+            val ms = timestamp(TIMESTAMP, "emotionTimestamp") ?: continue
             val status = fields[STATUS]
             if (status == null || status !in 1.0..3.0 || status % 1.0 != 0.0 || ms !in 946684800000L..nowMs) continue
             result[ms] = WatchEmotionSample(ms, ms, status.toInt(), null, null)
         }
-        return WatchGlanceReport(result.values.toList(), temperatures.values.toList(), present)
+        return WatchGlanceReport(
+            result.values.toList(),
+            temperatures.values.toList(),
+            present,
+            records.distinctBy { it.startMs },
+            unavailable,
+        )
     }
 }

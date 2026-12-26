@@ -3,6 +3,7 @@ package xyz.orachen.health.panel.watch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -83,6 +84,65 @@ class WatchEmotionProtocolTest {
         )
         assertEquals(1, config.unsigned(6, -1))
         assertEquals(1, WatchFields.parse(config.requireBytes(7)).unsigned(1, -1))
+    }
+
+    @Test
+    fun parsesWhitelistedGlanceMeasurementsWithIndependentTimestamps() {
+        val seconds = 1_800_000_000
+        val summary = """
+            {
+              "averageHeartRate":72,
+              "heartRateVariability":44,
+              "hrvTimestamp":${seconds - 60},
+              "bloodOxygen":98,
+              "pressure":31,
+              "heartType":2,
+              "heartResult":1,
+              "arrhythmiaTotal":3,
+              "arrhythmiaRule":1,
+              "arrhythmiaAfPrem":0,
+              "arrhythmiaAfAtrial":0,
+              "sleepApneaGrade":2,
+              "sleepApneaTimestamp":${seconds - 120},
+              "systolicPressure":120.5,
+              "diastolicPressure":80,
+              "bpheartRate":71,
+              "emotionStatus":2,
+              "emotionTimestamp":${seconds - 30}
+            }
+        """.trimIndent().toByteArray()
+        val file = ByteBuffer.allocate(64 + summary.size).apply {
+            putInt(capacity()).putInt(700017)
+            position(32)
+            putInt(seconds).putInt(seconds + 20).put(1).put(1).putShort(summary.size.toShort())
+            position(64)
+            put(summary)
+        }.array()
+        val parsed = WatchGlanceProtocol.parse(file, seconds * 1000L + 60_000)
+        val record = parsed.records.single()
+        assertEquals(72.0, record.fields["averageHeartRate"]!!, 0.0)
+        assertEquals(44.0, record.fields["heartRateVariability"]!!, 0.0)
+        assertEquals(98.0, record.fields["bloodOxygen"]!!, 0.0)
+        assertEquals(31.0, record.fields["pressure"]!!, 0.0)
+        assertEquals(120.5, record.fields["systolicPressure"]!!, 0.0)
+        assertEquals(80.0, record.fields["diastolicPressure"]!!, 0.0)
+        assertEquals(3.0, record.fields["arrhythmiaTotal"]!!, 0.0)
+        assertEquals((seconds - 60) * 1000L, record.timestamps["hrvTimestamp"])
+        assertEquals((seconds - 120) * 1000L, record.timestamps["sleepApneaTimestamp"])
+        assertEquals((seconds - 30) * 1000L, parsed.emotions.single().startMs)
+
+        val negative = """{"systolicPressure":-1,"diastolicPressure":-1}""".toByteArray()
+        val negativeFile = ByteBuffer.allocate(64 + negative.size).apply {
+            putInt(capacity()).putInt(700017)
+            position(32)
+            putInt(seconds).putInt(seconds + 20).put(1).put(1).putShort(negative.size.toShort())
+            position(64)
+            put(negative)
+        }.array()
+        val unavailable = WatchGlanceProtocol.parse(negativeFile, seconds * 1000L + 60_000)
+        assertTrue("systolicPressure" in unavailable.unavailable)
+        assertTrue("diastolicPressure" in unavailable.unavailable)
+        assertTrue(unavailable.records.isEmpty())
     }
 
     @Test

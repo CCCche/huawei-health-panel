@@ -345,6 +345,11 @@ internal object WatchDictionaryParser {
             }
             WatchDictionaryMetric.RINGS -> when (valueType) {
                 300002578, 300002182 -> "moderate_high_min"
+                300002094 -> "exercise_goal_min"
+                300002360 -> "active_goal_hours"
+                300002312, 300002748 -> "ring_active_hours"
+                300002263, 300002125 -> "calorie_goal_mcal"
+                300002058 -> "step_goal"
                 else -> null
             }
             else -> if (valueType == metric.valueType) metric.kind else null
@@ -374,6 +379,11 @@ internal object WatchDictionaryParser {
             val rounded = value.roundToLong().toDouble()
             if (rounded !in 0.0..10.0) null else rounded
         }
+        "exercise_goal_min" -> value.takeIf { it in 1.0..1440.0 && it % 1 == 0.0 }
+        "active_goal_hours" -> value.takeIf { it in 1.0..24.0 && it % 1 == 0.0 }
+        "ring_active_hours" -> value.takeIf { it in 0.0..24.0 && it % 1 == 0.0 }
+        "calorie_goal_mcal" -> value.takeIf { it in 1000.0..20_000_000.0 }
+        "step_goal" -> value.takeIf { it in 1.0..200_000.0 && it % 1 == 0.0 }
         "moderate_high_min" -> {
             val rounded = value.roundToLong().toDouble()
             if (rounded !in 0.0..1440.0) null else rounded

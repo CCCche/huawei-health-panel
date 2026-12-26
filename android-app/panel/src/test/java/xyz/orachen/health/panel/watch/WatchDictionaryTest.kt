@@ -130,7 +130,11 @@ class WatchDictionaryTest {
             val page = dictionaryPage(metric, at, at, ByteBuffer.allocate(8).putDouble(17.0).array(), id)
             return WatchDictionaryParser.read(page, metric, at - 1, at + 1).samples
         }
-        assertEquals(0, parse(300002094).size)
+        assertEquals("exercise_goal_min", parse(300002094).single().metric)
+        assertEquals("ring_active_hours", parse(300002312).single().metric)
+        assertEquals("active_goal_hours", parse(300002360).single().metric)
+        assertEquals("moderate_high_min", parse(300002578).single().metric)
+        assertEquals(0, parse(300002242).size)
         assertEquals(17.0, parse(300002578).single().value, 0.0)
     }
 

@@ -61,7 +61,12 @@ internal object DiagnosticLogCodec {
         "emotion_status", "emotion_valence", "emotion_arousal", "exercise_intensity",
         "exercise_ring_minutes", "skin_temperature", "body_temperature", "altitude",
         "osa_level", "daily_summary", "sleep_segments", "sleep_nights", "sleep_sessions",
-        "workouts", "ecg", "pulse", "checkpoints",
+        "exercise_goal_min", "active_goal_hours", "ring_active_hours", "calorie_goal_mcal", "step_goal",
+        "workouts", "ecg", "pulse", "checkpoints", "osa_backfilled", "sleep_details",
+        "workout_pace", "workout_cadence", "glance_reports", "glance_heart_rate",
+        "glance_hrv", "glance_spo2", "glance_stress", "glance_blood_pressure",
+        "glance_arrhythmia", "glance_sleep_apnea", "glance_heart_extra",
+        "skin_temperature_baseline",
     )
     private val rowKeys = healthCounters.mapTo(mutableSetOf()) { "${it}_rows" }
     private val numberKeys = setOf(

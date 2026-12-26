@@ -115,7 +115,23 @@ internal object WatchHealthImport {
             "emotion_arousal" to data.emotionSamples.count { it.arousal != null },
             "sleep_segments" to data.sleepSegments.size,
             "sleep_nights" to data.trueSleepNights.size,
+            "sleep_details" to data.trueSleepNights.count { it.details.isNotEmpty() },
             "workouts" to data.workouts.size,
+            "workout_pace" to data.workouts.count { it.splits.isNotEmpty() },
+            "workout_cadence" to data.workouts.count { it.cadenceSamples.isNotEmpty() },
+            "glance_reports" to data.glanceReports.size,
+            "glance_heart_rate" to data.glanceReports.count { "averageHeartRate" in it.fields },
+            "glance_hrv" to data.glanceReports.count { "heartRateVariability" in it.fields },
+            "glance_spo2" to data.glanceReports.count { "bloodOxygen" in it.fields },
+            "glance_stress" to data.glanceReports.count { "pressure" in it.fields },
+            "glance_blood_pressure" to data.glanceReports.count {
+                "systolicPressure" in it.fields || "diastolicPressure" in it.fields
+            },
+            "glance_arrhythmia" to data.glanceReports.count { "arrhythmiaTotal" in it.fields },
+            "glance_sleep_apnea" to data.glanceReports.count { "sleepApneaGrade" in it.fields },
+            "glance_heart_extra" to data.glanceReports.count {
+                "heartType" in it.fields || "heartResult" in it.fields
+            },
             "ecg" to data.ecgRecords.size,
             "pulse" to data.pulseArrhythmiaRecords.size,
             "checkpoints" to data.historyCheckpoints.size,
@@ -228,6 +244,12 @@ internal object WatchHealthImport {
         }
         if (result.optInt("workout_gps_points", 0) > 0) {
             parts += "运动 GPS ${result.optInt("workout_gps_points")} 个点"
+        }
+        if (result.optInt("workout_cadence_samples", 0) > 0) {
+            parts += "运动步频 ${result.optInt("workout_cadence_samples")} 组"
+        }
+        if (result.optInt("glance_reports", 0) > 0) {
+            parts += "微体检报告 ${result.optInt("glance_reports")} 份"
         }
         if (result.optInt("ecg_records", 0) > 0) {
             parts += "心电图 ${result.optInt("ecg_records")} 条"

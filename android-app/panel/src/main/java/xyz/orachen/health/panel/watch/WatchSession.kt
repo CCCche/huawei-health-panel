@@ -430,6 +430,11 @@ internal class WatchSession(
         }
         val samples = ArrayList<WatchFitnessSample>()
         val sleep = ArrayList<WatchSleepSegment>()
+        if (supportsTemperature) {
+            // 400012 exposes absolute skin temperature. The SDK does not declare
+            // a watch-side baseline delta, so keep that dashboard field unset.
+            report("skin_temperature_baseline", "unsupported", 0)
+        }
         val supportsSteps = capabilities == null ||
             (capabilities.supports(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT) &&
                 capabilities.supports(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_DATA))
@@ -626,7 +631,9 @@ internal class WatchSession(
         val hasIntervals = capabilities?.supports(7, 0x1f) == true && capabilities.supports(7, 0x20)
         val hasRings = capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true &&
             extendedCapabilities?.supports(WatchDictionaryMetric.RINGS.capabilityBit) == true
-        val ringsDue = manualRefresh || history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L)
+        val ringsDue = manualRefresh ||
+            history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L) ||
+            history.needsUpgrade(WatchHealthStream.RINGS_GOALS)
         val dictionary = if (
             capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true
         ) {
@@ -715,6 +722,7 @@ internal class WatchSession(
                     beforeComplete = { parsed = WatchGlanceProtocol.parse(it, history.nowMs) },
                 )
                 if (file != null) history.confirm(WatchHealthStream.GLANCE)
+                history.confirm(WatchHealthStream.GLANCE_DETAILS)
                 fun record(metric: String, count: Int) {
                     report("glance_$metric", when {
                         file == null -> "no_report"
@@ -727,6 +735,57 @@ internal class WatchSession(
                 for (kind in listOf("skin_temperature", "body_temperature")) {
                     record(kind, parsed.temperatures.count { it.metric == kind })
                 }
+                fun recordReport(source: String, metric: String, count: Int) {
+                    report("glance_$metric", when {
+                        file == null -> "no_report"
+                        count > 0 -> "parsed"
+                        source in parsed.unavailable -> "no_measurement"
+                        source in parsed.fieldsPresent -> "invalid"
+                        else -> "missing"
+                    }, count)
+                }
+                recordReport(
+                    "averageHeartRate",
+                    "heart_rate",
+                    parsed.records.count { "averageHeartRate" in it.fields },
+                )
+                recordReport(
+                    "heartRateVariability",
+                    "hrv",
+                    parsed.records.count { "heartRateVariability" in it.fields },
+                )
+                recordReport(
+                    "bloodOxygen",
+                    "spo2",
+                    parsed.records.count { "bloodOxygen" in it.fields },
+                )
+                recordReport(
+                    "pressure",
+                    "stress",
+                    parsed.records.count { "pressure" in it.fields },
+                )
+                recordReport(
+                    "systolicPressure",
+                    "blood_pressure",
+                    parsed.records.count { "systolicPressure" in it.fields },
+                )
+                recordReport(
+                    "arrhythmiaTotal",
+                    "arrhythmia",
+                    parsed.records.count { "arrhythmiaTotal" in it.fields },
+                )
+                recordReport(
+                    "sleepApneaGrade",
+                    "sleep_apnea",
+                    parsed.records.count { "sleepApneaGrade" in it.fields },
+                )
+                recordReport(
+                    "heartResult",
+                    "heart_extra",
+                    parsed.records.count {
+                        "heartType" in it.fields || "heartResult" in it.fields
+                    },
+                )
                 parsed
             } catch (_: WatchProtocolException) {
                 report("glance_report", "unconfirmed", 0)
@@ -766,15 +825,21 @@ internal class WatchSession(
             for (ms in minutes.orEmpty()) {
                 samples += WatchFitnessSample(ms, null, null, null, null, null, exerciseIntensity = 1)
             }
-            if (minutes.isNullOrEmpty()) {
+            // Goals and stand hours are not part of the exercise interval service.
+            if (minutes.isNullOrEmpty() || (hasRings && ringsDue)) {
                 when {
                     !hasRings -> report("activity_rings", "unsupported", 0)
                     !ringsDue -> report("activity_rings", "cooldown", 0)
                     else -> {
-                        report("activity_rings", if (minutes == null) "fallback_error" else "fallback_empty", 0)
+                        report("activity_rings", when {
+                            minutes == null -> "fallback_error"
+                            minutes.isEmpty() -> "fallback_empty"
+                            else -> "goals"
+                        }, 0)
                         // Keep this optional query isolated from already collected health data.
                         try {
                             val rings = pullDictionaryData(listOf(WatchDictionaryMetric.RINGS), history, false)
+                            history.confirm(WatchHealthStream.RINGS_GOALS)
                             if (rings.samples.isEmpty()) history.confirm(WatchHealthStream.RINGS_RECHECK)
                             for (sample in rings.samples) {
                                 combinedDictionary["${sample.metric}:${sample.startMs}"] = sample
@@ -837,6 +902,7 @@ internal class WatchSession(
                 .distinctBy { it.startMs to (it.status != null) },
             dictionarySamples = (combinedDictionary.values + late.samples)
                 .distinctBy { it.metric to it.startMs },
+            glanceReports = glance.records,
             workouts = workouts,
             ecgRecords = ecg,
             pulseArrhythmiaRecords = pulseArrhythmia.records,
@@ -1278,8 +1344,12 @@ internal class WatchSession(
                     window = workoutWindow,
                     number = workout.number,
                     pageCount = pages,
-                    nextPage = if (workoutWindow in history.savedWorkoutHeart) pages
-                        else previous?.takeIf { it.pageCount == pages }?.nextPage ?: 0,
+                    nextPage = when {
+                        previous?.pageCount == pages -> previous.nextPage
+                        workoutWindow in history.savedWorkoutHeart &&
+                            !history.needsUpgrade(WatchHealthStream.WORKOUT_DETAILS) -> pages
+                        else -> 0
+                    },
                     needsGps = (workout.hasTrajectory || previous?.needsGps == true) &&
                         workoutWindow !in history.savedGps,
                     retryAtMs = previous?.retryAtMs ?: 0,
@@ -1287,16 +1357,18 @@ internal class WatchSession(
                 )
                 var nextPage = task.nextPage
                 var attemptedHeart = false
+                val splits = pullWorkoutSplits(workout, detailDeadlineNanos)
                 val detailed = if (
                     nextPage < pages && task.retryAtMs <= history.nowMs &&
                     detailSamples < MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES &&
                     System.nanoTime() < detailDeadlineNanos
                 ) {
                     val heartRates = java.util.TreeMap<Long, Int>()
+                    val cadences = java.util.TreeMap<Long, Int>()
                     for (page in nextPage until pages) {
                         try {
                             if (
-                                detailSamples + heartRates.size >=
+                                detailSamples + maxOf(heartRates.size, cadences.size) >=
                                 MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES ||
                                 System.nanoTime() >= detailDeadlineNanos
                             ) {
@@ -1307,7 +1379,7 @@ internal class WatchSession(
                                 "同步运动心率明细 ${index + 1}/${ids.size} " +
                                     "第 ${page + 1}/${workout.dataCount} 页",
                             )
-                            val samples = WatchWorkoutProtocol.heartRatePage(
+                            val samples = WatchWorkoutProtocol.dataPage(
                                 requestService(
                                     WatchWorkoutProtocol.SERVICE,
                                     WatchWorkoutProtocol.DATA,
@@ -1318,14 +1390,24 @@ internal class WatchSession(
                                 page,
                                 summary,
                             )
-                            if (detailSamples + heartRates.size + samples.size > MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES) break
+                            if (
+                                detailSamples + maxOf(
+                                    heartRates.size + samples.count { it.bpm != null },
+                                    cadences.size + samples.count { it.cadenceSpm != null },
+                                ) > MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES
+                            ) break
                             for (sample in samples) {
-                                val previous = heartRates.putIfAbsent(
-                                    sample.startMs,
-                                    sample.bpm,
-                                )
-                                if (previous != null && previous != sample.bpm) {
-                                    throw WatchProtocolException("运动心率重复时间值冲突")
+                                sample.bpm?.let { bpm ->
+                                    val previous = heartRates.putIfAbsent(sample.startMs, bpm)
+                                    if (previous != null && previous != bpm) {
+                                        throw WatchProtocolException("运动心率重复时间值冲突")
+                                    }
+                                }
+                                sample.cadenceSpm?.let { spm ->
+                                    val previous = cadences.putIfAbsent(sample.startMs, spm)
+                                    if (previous != null && previous != spm) {
+                                        throw WatchProtocolException("运动步频重复时间值冲突")
+                                    }
                                 }
                             }
                             nextPage = page + 1
@@ -1338,13 +1420,29 @@ internal class WatchSession(
                         }
                     }
                     val accepted = heartRates.entries.map { WatchWorkoutHeartRate(it.key, it.value) }
-                    detailSamples += accepted.size
+                    val acceptedCadence =
+                        cadences.entries.map { WatchWorkoutCadence(it.key, it.value) }
+                    detailSamples += maxOf(accepted.size, acceptedCadence.size)
                     if (accepted.isNotEmpty()) workoutsWithHeartRate++
-                    summary.copy(heartRates = accepted, heartRatesComplete = nextPage == pages)
+                    if (acceptedCadence.isNotEmpty()) {
+                        report("workout_cadence", "parsed", acceptedCadence.size)
+                    } else {
+                        report(
+                            "workout_cadence",
+                            if (nextPage == pages) "empty" else "incomplete",
+                            0,
+                        )
+                    }
+                    summary.copy(
+                        heartRates = accepted,
+                        heartRatesComplete = nextPage == pages,
+                        cadenceSamples = acceptedCadence,
+                        cadenceComplete = nextPage == pages,
+                    )
                 } else {
-                    summary
+                    summary.copy(splits = splits)
                 }
-                result += detailed
+                result += detailed.copy(splits = splits)
                 updates[workoutWindow] = Triple(task, nextPage, attemptedHeart)
                 if (task.needsGps && task.retryAtMs <= history.nowMs) {
                     gpsCandidates += workout to detailed
@@ -1371,6 +1469,12 @@ internal class WatchSession(
             ))
         }
         if (summariesComplete) history.confirm(WatchHealthStream.WORKOUT, end.toLong() * 1000)
+        if (
+            summariesComplete &&
+            updates.values.all { (task, nextPage) -> nextPage >= task.pageCount }
+        ) {
+            history.confirm(WatchHealthStream.WORKOUT_DETAILS)
+        }
         val summary = buildString {
             append("运动摘要解析完成：${result.size} 条")
             if (workoutsWithHeartRate > 0) {
@@ -1382,6 +1486,47 @@ internal class WatchSession(
         }
         progress(summary)
         return result
+    }
+
+    private fun pullWorkoutSplits(
+        workout: WatchWorkoutProtocol.WorkoutId,
+        deadlineNanos: Long,
+    ): List<WatchPaceSplit> {
+        if (workout.paceCount !in 1..WatchWorkoutProtocol.MAX_DATA_PAGES) {
+            report("workout_pace", "none", 0)
+            return emptyList()
+        }
+        if (
+            inspectedHealthCapabilities?.supports(
+                WatchWorkoutProtocol.SERVICE,
+                WatchWorkoutProtocol.PACE,
+            ) != true
+        ) {
+            report("workout_pace", "unsupported", 0)
+            return emptyList()
+        }
+        val splits = mutableListOf<WatchPaceSplit>()
+        try {
+            for (page in 0 until workout.paceCount) {
+                if (System.nanoTime() >= deadlineNanos) {
+                    throw WatchProtocolException("配速分页已到本轮时限")
+                }
+                dispatchHealthBoundary()
+                val response = requestService(
+                    WatchWorkoutProtocol.SERVICE,
+                    WatchWorkoutProtocol.PACE,
+                    WatchWorkoutProtocol.paceRequest(workout.number, page),
+                    "读取运动配速",
+                )
+                splits += WatchWorkoutProtocol.pacePage(response, workout.number, page)
+                if (splits.size > 512) throw WatchProtocolException("配速分段过多")
+            }
+            report("workout_pace", "parsed", splits.size)
+            return splits
+        } catch (_: WatchProtocolException) {
+            report("workout_pace", "incomplete", 0)
+            return emptyList()
+        }
     }
 
     private fun attachWorkoutGpsRoutes(
@@ -1900,6 +2045,7 @@ internal class WatchSession(
             file,
             supportsBedTime = extendedCapabilities?.supports(199) == true,
         ).also {
+            history.confirm(WatchHealthStream.TRUE_SLEEP_DETAILS)
             progress("真睡眠解析完成：${it.size} 晚")
         }
     }

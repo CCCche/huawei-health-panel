@@ -48,13 +48,13 @@ class WatchWorkoutProtocolTest {
             firstSeconds = firstSeconds,
             intervalSeconds = 5,
             count = 3,
-            width = 2,
+            width = 3,
             columns = 3,
         )
         val data = byteArrayOf(
-            70, 11,
-            71, 12,
-            99, 13,
+            70, 0, 11,
+            71, 0, 12,
+            99, 0, 13,
         )
 
         val samples = WatchWorkoutProtocol.heartRatePage(
@@ -105,10 +105,10 @@ class WatchWorkoutProtocolTest {
                     firstSeconds = firstSeconds,
                     intervalSeconds = 5,
                     count = 2,
-                    width = 1,
+                    width = 2,
                     columns = 2,
                 ),
-                byteArrayOf(1, 2),
+                byteArrayOf(1, 2, 3, 4),
             ),
             expectedNumber = 7,
             expectedPage = 0,
@@ -145,6 +145,76 @@ class WatchWorkoutProtocolTest {
         }
     }
 
+    @Test
+    fun decodesMetricPaceSplitsWithWholeKilometresAndCorrectionWeights() {
+        val blocks = ByteArrayOutputStream().also { output ->
+            record(
+                output,
+                0x83,
+                WatchFields()
+                    .put(4, ByteBuffer.allocate(2).putShort(1).array())
+                    .number(5, 0)
+                    .put(6, ByteBuffer.allocate(4).putInt(300).array())
+                    .put(9, ByteBuffer.allocate(2).putShort(4500).array())
+                    .encode(),
+            )
+            record(
+                output,
+                0x83,
+                WatchFields()
+                    .put(4, ByteBuffer.allocate(2).putShort(1).array())
+                    .number(5, 1) // miles
+                    .put(6, ByteBuffer.allocate(4).putInt(500).array())
+                    .put(9, ByteBuffer.allocate(2).putShort(9000).array())
+                    .encode(),
+            )
+        }.toByteArray()
+        val splits = WatchWorkoutProtocol.pacePage(blocksResponse(blocks), 7, 0)
+        assertEquals(
+            listOf(WatchPaceSplit(300, 145_000, 4500)),
+            splits,
+        )
+    }
+
+    @Test
+    fun convertsWorkoutAltitudeAndReadsDirectOrInnerCadenceColumns() {
+        val response = ByteArrayOutputStream().also { output ->
+            record(output, 0x02, ByteBuffer.allocate(2).putShort(7).array())
+            record(output, 0x04, ByteBuffer.allocate(4).putInt(1_800_000_000).array())
+            record(output, 0x05, ByteBuffer.allocate(4).putInt(1_800_000_600).array())
+            record(output, 0x07, ByteBuffer.allocate(4).putInt(1000).array())
+            record(output, 0x0b, ByteBuffer.allocate(4).putInt(125).array())
+            record(output, 0x1c, ByteBuffer.allocate(4).putInt(1470).array())
+        }.toByteArray()
+        val summary = WatchWorkoutProtocol.totals(
+            WatchFields().put(0x81, response),
+            expectedNumber = 7,
+        )
+        assertEquals(12.5, summary.elevationGain!!, 0.001)
+        assertEquals(147.0, summary.maxAltitude!!, 0.001)
+
+        val first = 1_800_000_010
+        val directHeader = header(7, 0, first, 5, 2, 2, 0x05)
+        val direct = WatchWorkoutProtocol.dataPage(
+            dataReply(7, 0, directHeader, byteArrayOf(70, 168.toByte(), 71, 176.toByte())),
+            7,
+            0,
+            summary,
+        )
+        assertEquals(listOf(70, 71), direct.map { it.bpm })
+        assertEquals(listOf(168, 176), direct.map { it.cadenceSpm })
+
+        val innerHeader = header(7, 0, first, 5, 2, 2, 0x40)
+        val innerReply = WatchFields().put(
+            0x81,
+            WatchFields().number(2, 7).number(3, 0).put(4, innerHeader)
+                .put(5, byteArrayOf(0, 164.toByte(), 0, 172.toByte())).number(8, 2).number(9, 1).encode(),
+        )
+        val inner = WatchWorkoutProtocol.dataPage(innerReply, 7, 0, summary)
+        assertEquals(listOf(164, 172), inner.map { it.cadenceSpm })
+        assertTrue(inner.all { it.bpm == null })
+    }
+
     private fun summary(startSeconds: Int, endSeconds: Int) = WatchWorkoutSummary(
         startMs = startSeconds * 1000L,
         endMs = endSeconds * 1000L,
@@ -167,6 +237,15 @@ class WatchWorkoutProtocolTest {
             .put(4, header)
             .put(5, data)
             .encode()
+        return WatchFields().put(0x81, nested)
+    }
+
+    private fun blocksResponse(blocks: ByteArray): WatchFields {
+        val nested = ByteArrayOutputStream().also { output ->
+            record(output, 0x02, ByteBuffer.allocate(2).putShort(7).array())
+            record(output, 0x08, ByteBuffer.allocate(2).putShort(0).array())
+            output.write(blocks)
+        }.toByteArray()
         return WatchFields().put(0x81, nested)
     }
 

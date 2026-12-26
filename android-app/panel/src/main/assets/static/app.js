@@ -10878,9 +10878,9 @@
     const cal = Number(latest.calories_kcal || 0);
     const calGoal = Number(latest.calorie_goal_kcal || 300);
     const exMin = latest.moderate_high_min ?? null;
-    const exGoal = 25;
+    const exGoal = Number(latest.exercise_goal_min) || 25;
     const actHrs = Number(latest.active_hours || 0);
-    const actGoal = 12;
+    const actGoal = Number(latest.active_goal_hours) || 12;
 
     const heroRingsEl = $("hero-rings-card");
     Object.assign(heroRingsEl.dataset, {metric: "activity", scope: "D", endDate: refDate});
@@ -16088,8 +16088,8 @@
 
     const ringCompletion = [
       [latest.calories_kcal, Number(latest.calorie_goal_kcal) || 300],
-      [latest.moderate_high_min, 25],
-      [latest.active_hours, 12],
+      [latest.moderate_high_min, Number(latest.exercise_goal_min) || 25],
+      [latest.active_hours, Number(latest.active_goal_hours) || 12],
     ].map(([value, goal]) => value == null ? "—" : `${Math.round(Number(value) / goal * 100)}%`).join(" / ");
     const ath = data.athletic_summary || {};
     const bodyCard = bodyCompositionCard(data);

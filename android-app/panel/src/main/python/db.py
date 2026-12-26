@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS daily_summary (
     active_duration_s INTEGER,
     active_hours INTEGER,
     moderate_high_min INTEGER,
+    exercise_goal_min INTEGER,
+    active_goal_hours INTEGER,
     step_goal INTEGER,
     calorie_goal_kcal REAL,
     basal_metabolism_kcal REAL,
@@ -138,6 +140,7 @@ CREATE TABLE IF NOT EXISTS sleep_sessions (
     snore_freq REAL,
     deep_part_score REAL,
     baselines_json TEXT,
+    watch_summary_json TEXT,
     stages_json TEXT,
     updated_at_ms INTEGER NOT NULL
 );
@@ -257,6 +260,14 @@ CREATE TABLE IF NOT EXISTS sleep_apnea_results (
     risk_code INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS glance_reports (
+    start_ms INTEGER PRIMARY KEY,
+    fields_json TEXT NOT NULL,
+    timestamps_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_glance_report_start ON glance_reports(start_ms);
+
 CREATE TABLE IF NOT EXISTS pulse_arrhythmia (
     start_ms INTEGER PRIMARY KEY,
     code INTEGER NOT NULL,
@@ -308,7 +319,7 @@ BODY_COMP_COLS = [
 
 DAILY_COLS = [
     "date", "steps", "calories_kcal", "distance_m", "active_duration_s",
-    "active_hours", "moderate_high_min", "step_goal", "calorie_goal_kcal",
+    "active_hours", "moderate_high_min", "exercise_goal_min", "active_goal_hours", "step_goal", "calorie_goal_kcal",
     "basal_metabolism_kcal", "hr_rest", "hr_min", "hr_avg", "hr_max",
     "hr_last", "hrv_min", "hrv_avg", "hrv_max", "hrv_last", "spo2_min",
     "spo2_avg", "spo2_max", "spo2_last", "stress_min", "stress_avg",
@@ -336,10 +347,11 @@ SLEEP_COLS = [
     "total_sleep_min", "deep_min", "light_min", "rem_min", "awake_min",
     "nap_min", "sleep_score", "sleep_latency_min", "avg_hr", "avg_hrv",
     "avg_breath_rate", "snore_freq", "deep_part_score", "baselines_json",
-    "stages_json", "updated_at_ms",
+    "stages_json", "watch_summary_json", "updated_at_ms",
 ]
 
 VITALS_COLS = ["metric", "ts_ms", "date", "ts_iso", "value", "unit", "updated_at_ms"]
+GLANCE_COLS = ["start_ms", "fields_json", "timestamps_json", "updated_at_ms"]
 
 WORKOUT_COLS = [
     "start_ms", "end_ms", "date", "start_iso", "end_iso", "duration_s",
@@ -365,6 +377,11 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
     """Safely add newly introduced tables and nullable columns."""
     con.executescript(BODY_COMP_SCHEMA_SQL)
     existing = {r[1] for r in con.execute("PRAGMA table_info(daily_summary);").fetchall()}
+    if not any(r[1] == "watch_summary_json" for r in con.execute("PRAGMA table_info(sleep_sessions)")):
+        con.execute("ALTER TABLE sleep_sessions ADD COLUMN watch_summary_json TEXT")
+    for col in ("exercise_goal_min", "active_goal_hours"):
+        if col not in existing:
+            con.execute(f"ALTER TABLE daily_summary ADD COLUMN {col} INTEGER")
     for col in ("vo2max", "training_load", "running_index", "temp_min", "temp_avg", "temp_max",
                 "temp_last", "skin_temp_baseline_delta",
                 "altitude_min_m", "altitude_avg_m", "altitude_max_m", "altitude_last_m"):
@@ -433,6 +450,7 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         "workouts": 0,
         "devices": 0,
         "body_composition": 0,
+        "glance_reports": 0,
     }
     now_ms = int(payload.get("synced_at_ms") or 0)
 
@@ -467,7 +485,10 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 (row["date"], row["date"], row["start_ms"], row["end_ms"]),
             ).fetchone()]
         if sleep_rows:
-            sql = _build_upsert_sql("sleep_sessions", SLEEP_COLS, ["start_ms"], coalesce_cols={"sleep_score", "sleep_latency_min", "avg_hr", "avg_hrv", "avg_breath_rate", "snore_freq", "deep_part_score", "baselines_json"})
+            sql = _build_upsert_sql("sleep_sessions", SLEEP_COLS, ["start_ms"], coalesce_cols={
+                "sleep_score", "sleep_latency_min", "avg_hr", "avg_hrv", "avg_breath_rate",
+                "snore_freq", "deep_part_score", "baselines_json", "watch_summary_json",
+            })
             vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in SLEEP_COLS) for row in sleep_rows]
             con.executemany(sql, vals)
             counts["sleep_sessions"] = len(vals)
@@ -478,6 +499,33 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             vals = [tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in VITALS_COLS) for row in vitals_rows]
             con.executemany(sql, vals)
             counts["vitals_points"] = len(vals)
+
+        glance_rows = payload.get("glance_reports") or []
+        if glance_rows:
+            sql = _build_upsert_sql(
+                "glance_reports",
+                GLANCE_COLS,
+                ["start_ms"],
+                coalesce_cols={"fields_json", "timestamps_json"},
+            )
+            vals = [
+                tuple(row.get(c, now_ms if c == "updated_at_ms" else None) for c in GLANCE_COLS)
+                for row in glance_rows
+            ]
+            con.executemany(sql, vals)
+            counts["glance_reports"] = len(vals)
+
+        if "watch_sync_checkpoints" in payload:
+            # Older watch imports committed the OSA point but omitted the research
+            # projection. Repair only absent keys, preserving imported time ranges.
+            con.execute(
+                """INSERT INTO sleep_apnea_results(start_ms, end_ms, risk_code)
+                   SELECT ts_ms, ts_ms, CAST(value AS INTEGER) FROM vitals_points AS v
+                   WHERE metric = 'osa_level' AND ts_ms > 0 AND value BETWEEN 0 AND 10
+                     AND value = CAST(value AS INTEGER)
+                     AND NOT EXISTS (SELECT 1 FROM sleep_apnea_results a WHERE a.start_ms = v.ts_ms)"""
+            )
+            counts["osa_backfilled"] = con.execute("SELECT changes()").fetchone()[0]
 
         watch_activity = payload.get("watch_activity_minutes") or []
         if watch_activity:
@@ -511,8 +559,11 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 )
                 con.execute(
                     """UPDATE daily_summary SET active_duration_s = max(coalesce(active_duration_s, 0), ?),
-                              active_hours = max(coalesce(active_hours, 0), ?) WHERE date = ?""",
-                    (totals[3], totals[4], date),
+                              active_hours = coalesce(
+                                  (SELECT value FROM vitals_points WHERE metric='ring_active_hours'
+                                   AND date=? ORDER BY ts_ms DESC LIMIT 1), max(coalesce(active_hours, 0), ?))
+                       WHERE date = ?""",
+                    (totals[3], date, totals[4], date),
                 )
             for device_key, date, hour_ms, hour_iso in {(r[0], r[2], r[3], r[4]) for r in watch_activity}:
                 steps, calories, active = con.execute(
@@ -549,6 +600,17 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             "altitude": ("altitude", "_m", 1),
         }
         for date, metric in payload.get("refresh_watch_vitals_days") or ():
+            ring_column = {"step_goal": "step_goal", "calorie_goal_mcal": "calorie_goal_kcal",
+                           "exercise_goal_min": "exercise_goal_min", "active_goal_hours": "active_goal_hours",
+                           "ring_active_hours": "active_hours"}.get(metric)
+            if ring_column:
+                con.execute(
+                    f"""UPDATE daily_summary SET {ring_column} = (
+                            SELECT value / ? FROM vitals_points WHERE metric=? AND date=?
+                            ORDER BY ts_ms DESC LIMIT 1) WHERE date=?""",
+                    (1000.0 if metric == "calorie_goal_mcal" else 1, metric, date, date),
+                )
+                continue
             if metric in ("exercise_intensity", "exercise_ring_minutes"):
                 # A ring is a daily snapshot, often stamped at midnight. A later
                 # interval must not stay hidden behind this morning's
