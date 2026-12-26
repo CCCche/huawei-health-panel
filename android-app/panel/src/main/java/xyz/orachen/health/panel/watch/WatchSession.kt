@@ -104,6 +104,7 @@ internal class WatchSession(
     private val serviceSupportCache = HashMap<Int, WatchWifiSupport>()
     private var healthBoundary: (() -> Unit)? = null
     private var fileExchangeDepth = 0
+    private val writeLock = Any()
 
     internal fun <T> runHealthWork(onBoundary: (() -> Unit)?, work: () -> T): T {
         val previous = healthBoundary
@@ -703,7 +704,9 @@ internal class WatchSession(
 
     fun write(service: Int, command: Int, data: WatchFields) {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
-        writePacket(service, command, encrypted(data))
+        synchronized(writeLock) {
+            writePacket(service, command, encrypted(data))
+        }
     }
 
     override fun openReminder(id: Int, title: String, snoozeMinutes: Int) {
@@ -864,6 +867,38 @@ internal class WatchSession(
                 if (fields.unsigned(124, 0) == 1) clearBytes(fields) else payload
             }.getOrDefault(payload)
             WatchSleepProtocol.parseAction(clear)?.let { return it }
+        }
+    }
+
+    /**
+     * Reads one packet for a long-lived listener, decrypting encrypted payloads and answering
+     * phone-info queries inline so the link stays alive while waiting for watch events.
+     * Must only be called from a single reader thread.
+     */
+    fun readIncomingPayload(): Triple<Int, Int, ByteArray> {
+        while (true) {
+            val reply = WatchWire.read(input)
+            if (reply.size < 2) continue
+            val service = reply[0].toInt() and 0xff
+            val command = reply[1].toInt() and 0xff
+            val payload = reply.copyOfRange(2, reply.size)
+            if (service == 1 && command == 0x10) {
+                runCatching {
+                    val plain = clearBytes(WatchFields.parse(payload))
+                    val tags = WatchWire.records(plain).map { it.tag }
+                    if (127 !in tags && tags.isNotEmpty()) {
+                        synchronized(writeLock) {
+                            writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                        }
+                    }
+                }
+                continue
+            }
+            val clear = runCatching {
+                val fields = WatchFields.parse(payload)
+                if (fields.unsigned(124, 0) == 1) clearBytes(fields) else payload
+            }.getOrDefault(payload)
+            return Triple(service, command, clear)
         }
     }
 
@@ -2237,14 +2272,16 @@ internal class WatchSession(
     }
 
     private fun writePacket(service: Int, command: Int, fields: WatchFields) {
-        val packet = WatchCrypto.concat(
-            byteArrayOf(
-                (service and 0xff).toByte(),
-                (command and 0xff).toByte(),
-            ),
-            fields.encode(),
-        )
-        WatchWire.write(output, fragmentSize, packet)
+        synchronized(writeLock) {
+            val packet = WatchCrypto.concat(
+                byteArrayOf(
+                    (service and 0xff).toByte(),
+                    (command and 0xff).toByte(),
+                ),
+                fields.encode(),
+            )
+            WatchWire.write(output, fragmentSize, packet)
+        }
     }
 
     private fun receiveResponseBytes(
@@ -2276,7 +2313,9 @@ internal class WatchSession(
                     val plain = clearBytes(pendingPhoneInfo!!)
                     val tags = WatchWire.records(plain).map { it.tag }
                     if (127 !in tags && tags.isNotEmpty()) {
-                        writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                        synchronized(writeLock) {
+                            writePacket(1, 0x10, encrypted(buildPhoneInfoReply(tags)))
+                        }
                     }
                 }
                 return@repeat
