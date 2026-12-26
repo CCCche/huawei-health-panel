@@ -1084,6 +1084,7 @@ class PanelActivity : AppCompatActivity() {
                 "device_space",
                 "game_flashback",
                 "wifi_sync",
+                "music_control",
             )
             if (saved && !enabled) {
                 val disabledKind = when (key) {
@@ -1107,6 +1108,10 @@ class PanelActivity : AppCompatActivity() {
                 WatchMediaLiveMonitor.onFeatureChanged(applicationContext, enabled)
             }
             if (saved && key == "weather_sync") WatchWeatherSync.reset(applicationContext)
+            if (saved && key == "music_control") {
+                WatchMusicControlBridge.onFeatureChanged(applicationContext, enabled)
+                WatchAutoSyncService.musicSettingsChanged(applicationContext)
+            }
             if (saved && key == "wifi_sync") {
                 if (!enabled) WatchWifiSyncQueue.clear()
                 WatchAutoSyncService.wifiSettingsChanged(applicationContext)

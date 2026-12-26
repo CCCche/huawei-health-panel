@@ -2678,6 +2678,7 @@
     background_sync: true,
     coloros_live: false,
     game_flashback: false,
+    music_control: false,
     wifi_sync: false,
     weather_sync: false,
     device_space: false,

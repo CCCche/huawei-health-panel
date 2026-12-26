@@ -51,6 +51,7 @@ internal object DiagnosticLogCodec {
         "device_space",
         "wifi_sync",
         "sleep_link",
+        "music_control",
         "battery_alerts",
         "watch_linked",
     )
