@@ -108,6 +108,8 @@ internal class WatchSession(
     private var phoneInfoSent = false
     private var connectedStatusSent = false
     private val pendingAsyncPages = ArrayDeque<WatchDictionaryReply>()
+    // A fallback request in the same session must not match an earlier page's ACK.
+    private var dictionarySequence = (requestId % 32_000L).toInt()
     private var inspectedHealthCapabilities: WatchHealthCapabilities.Report? = null
     private var extendedCapabilities: WatchCapabilities? = null
     private val serviceSupportCache = HashMap<Int, WatchWifiSupport>()
@@ -621,6 +623,10 @@ internal class WatchSession(
             emptyList()
         }
         val compactKinds = compactDictionary.mapTo(HashSet()) { it.metric }
+        val hasIntervals = capabilities?.supports(7, 0x1f) == true && capabilities.supports(7, 0x20)
+        val hasRings = capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true &&
+            extendedCapabilities?.supports(WatchDictionaryMetric.RINGS.capabilityBit) == true
+        val ringsDue = manualRefresh || history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L)
         val dictionary = if (
             capabilities?.supports(WatchDictionaryWire.SERVICE, WatchDictionaryWire.COMMAND) == true
         ) {
@@ -631,11 +637,7 @@ internal class WatchSession(
             if (queryEmotion && WatchDictionaryMetric.EMOTION.kind !in compactKinds) {
                 supported += WatchDictionaryMetric.EMOTION
             }
-            if (extendedCapabilities?.supports(WatchDictionaryMetric.RINGS.capabilityBit) == true &&
-                !(capabilities.supports(7, 0x1f) && capabilities.supports(7, 0x20)) &&
-                (manualRefresh ||
-                    history.scheduled(WatchHealthStream.RINGS_RECHECK, 2 * 3_600_000L))
-            ) {
+            if (hasRings && !hasIntervals && ringsDue) {
                 supported += WatchDictionaryMetric.RINGS
             }
             if (
@@ -754,15 +756,35 @@ internal class WatchSession(
             emptyList()
         }
         report("exercise_intensity", "samples", samples.count { it.exerciseIntensity != null })
-        if (capabilities?.supports(7, 0x1f) == true && capabilities.supports(7, 0x20)) {
-            try {
-                val minutes = pullIntensityMinutes(history)
-                report("exercise_intervals", "minutes", minutes.size)
-                for (ms in minutes) {
-                    samples += WatchFitnessSample(ms, null, null, null, null, null, exerciseIntensity = 1)
-                }
+        if (hasIntervals) {
+            val minutes = try {
+                pullIntensityMinutes(history).also { report("exercise_intervals", "minutes", it.size) }
             } catch (_: WatchProtocolException) {
                 report("exercise_intervals", "unconfirmed", 0)
+                null
+            }
+            for (ms in minutes.orEmpty()) {
+                samples += WatchFitnessSample(ms, null, null, null, null, null, exerciseIntensity = 1)
+            }
+            if (minutes.isNullOrEmpty()) {
+                when {
+                    !hasRings -> report("activity_rings", "unsupported", 0)
+                    !ringsDue -> report("activity_rings", "cooldown", 0)
+                    else -> {
+                        report("activity_rings", if (minutes == null) "fallback_error" else "fallback_empty", 0)
+                        // Keep this optional query isolated from already collected health data.
+                        try {
+                            val rings = pullDictionaryData(listOf(WatchDictionaryMetric.RINGS), history, false)
+                            if (rings.samples.isEmpty()) history.confirm(WatchHealthStream.RINGS_RECHECK)
+                            for (sample in rings.samples) {
+                                combinedDictionary["${sample.metric}:${sample.startMs}"] = sample
+                            }
+                        } catch (_: WatchProtocolException) {
+                            history.confirm(WatchHealthStream.RINGS_RECHECK)
+                            report("activity_rings", "protocol_error", 0)
+                        }
+                    }
+                }
             }
         } else {
             report("exercise_intervals", "unsupported", 0)
@@ -1497,13 +1519,12 @@ internal class WatchSession(
         forceTemperature: Boolean,
     ): WatchDictionaryPull {
         if (metrics.isEmpty()) return WatchDictionaryPull()
-        // Do not reuse the same pair of request IDs on every short-lived connection.
-        var sequence = (requestId % 32_000L).toInt() + 1
+        val pingSequence = ++dictionarySequence
         progress("握手设备体征字典")
         writePacket(
             WatchDictionaryWire.SERVICE,
             WatchDictionaryWire.COMMAND,
-            encrypted(WatchDictionaryWire.ping(sequence)),
+            encrypted(WatchDictionaryWire.ping(pingSequence)),
         )
         var available = false
         for (attempt in 0 until 8) {
@@ -1513,7 +1534,7 @@ internal class WatchSession(
                 break
             } ?: continue
             if (queueAsyncPage(reply)) continue
-            if (reply.sequence == sequence &&
+            if (reply.sequence == pingSequence &&
                 reply.type == WatchDictionaryWire.ACK &&
                 reply.code == WatchDictionaryWire.AVAILABLE
             ) {
@@ -1554,7 +1575,7 @@ internal class WatchSession(
             while (pages < maxPages && from < until) {
                 dispatchHealthBoundary()
                 pages++
-                sequence++
+                val sequence = ++dictionarySequence
                 progress("同步${metric.label} $pages")
                 writePacket(
                     WatchDictionaryWire.SERVICE,
@@ -1739,17 +1760,7 @@ internal class WatchSession(
             metric == WatchDictionaryMetric.BODY_TEMPERATURE ||
             metric == WatchDictionaryMetric.ALTITUDE ||
             metric == WatchDictionaryMetric.OSA
-        val waitNs = if (
-            metric == WatchDictionaryMetric.EMOTION ||
-            metric == WatchDictionaryMetric.WRIST_TEMPERATURE ||
-            metric == WatchDictionaryMetric.BODY_TEMPERATURE ||
-            metric == WatchDictionaryMetric.ALTITUDE ||
-            metric == WatchDictionaryMetric.OSA
-        ) {
-            5_000_000_000L
-        } else {
-            1_500_000_000L
-        }
+        val waitNs = if (asynchronous) 5_000_000_000L else 1_500_000_000L
         val deadline = System.nanoTime() + waitNs
         var reason = "timeout"
         fun missing(): T? {

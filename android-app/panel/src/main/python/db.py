@@ -550,12 +550,24 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
         }
         for date, metric in payload.get("refresh_watch_vitals_days") or ():
             if metric in ("exercise_intensity", "exercise_ring_minutes"):
+                # A ring is a daily snapshot, often stamped at midnight. A later
+                # interval must not stay hidden behind this morning's
+                # zero. Never add the two totals: they cover overlapping minutes.
+                ring = con.execute(
+                    """SELECT value, updated_at_ms FROM vitals_points
+                       WHERE date = ? AND metric = 'exercise_ring_minutes'
+                       ORDER BY ts_ms DESC LIMIT 1""", (date,),
+                ).fetchone()
+                total, latest_active = con.execute(
+                    """SELECT sum(value), max(CASE WHEN value = 1 THEN ts_ms END)
+                       FROM vitals_points WHERE date = ? AND metric = 'exercise_intensity'""",
+                    (date,),
+                ).fetchone()
+                if ring is not None:
+                    newer_activity = latest_active is not None and ring[1] < now_ms and latest_active + 60_000 > ring[1]
+                    total = max(ring[0], total) if newer_activity else ring[0]
                 con.execute(
-                    """UPDATE daily_summary SET moderate_high_min = coalesce(
-                           (SELECT value FROM vitals_points WHERE date = ? AND metric = 'exercise_ring_minutes'
-                            ORDER BY ts_ms DESC LIMIT 1),
-                           (SELECT sum(value) FROM vitals_points WHERE date = ? AND metric = 'exercise_intensity')
-                       ) WHERE date = ?""", (date, date, date),
+                    "UPDATE daily_summary SET moderate_high_min = ? WHERE date = ?", (total, date),
                 )
                 continue
             if metric == "resting_hr":

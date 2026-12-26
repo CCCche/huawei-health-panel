@@ -10,7 +10,13 @@ import kotlin.concurrent.thread
 internal object WatchWeatherSync {
     private const val BASE = "content query --uri content://com.coloros.weather.service.provider.data/"
     private const val PREFS = "watch_weather"
-    private const val INTERVAL = 30 * 60_000L
+
+    internal fun retryDelayMs(result: String?, manual: Boolean): Long = when {
+        result == "current_sent" || result == "forecast_sent" ->
+            if (manual) 60_000L else 30 * 60_000L
+        manual -> 15_000L
+        else -> 5 * 60_000L
+    }
 
     fun reset(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -46,9 +52,8 @@ internal object WatchWeatherSync {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val key = WatchHealthImport.checkpointKey(address)
         val now = System.currentTimeMillis()
-        val gap = if (manual) 60_000L else INTERVAL
+        val gap = retryDelayMs(prefs.getString("result_$key", null), manual)
         if (now - prefs.getLong(key, 0) in 0 until gap) return
-        prefs.edit().putLong(key, now).apply()
         var count = 0
         var stage = "city"
         var code = "missing_city"
@@ -78,7 +83,10 @@ internal object WatchWeatherSync {
             if (stage != "send") code = "provider_error"
             "unconfirmed"
         }
-        prefs.edit().putString("result", result).apply()
+        if (WatchFeaturePreferences.read(context).optBoolean("weather_sync")) {
+            prefs.edit().putLong(key, System.currentTimeMillis())
+                .putString("result_$key", result).putString("result", result).apply()
+        }
         WatchDiagnosticLog.info(context, "sync", "health_stream",
             mapOf("feature" to "weather", "result" to result, "count" to count, "stage" to stage, "code" to code))
     }

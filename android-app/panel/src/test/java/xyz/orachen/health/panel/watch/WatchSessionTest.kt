@@ -97,8 +97,10 @@ class WatchSessionTest {
         assertEquals("light", data.trueSleepNights.single().stages.single().stage)
         assertEquals(1, data.stressSamples.size)
         assertEquals(55, data.stressSamples.single().score)
-        assertEquals(run.stages.joinToString(), 3, data.dictionarySamples.size)
+        assertEquals(run.stages.joinToString(), 4, data.dictionarySamples.size)
         val dictionary = data.dictionarySamples.associateBy { it.metric }
+        assertEquals(17.0, dictionary.getValue("moderate_high_min").value, 0.0)
+        assertTrue(WatchHealthStream.RINGS in data.historyCheckpoints)
         assertEquals(54.0, dictionary.getValue("hrv").value, 0.0)
         assertEquals(32.1, dictionary.getValue("skin_temperature").value, 0.01)
         assertEquals(36.8, dictionary.getValue("body_temperature").value, 0.01)
@@ -814,6 +816,17 @@ class WatchSessionTest {
             val range = decryptRequest(expect(7, 0x1f), expectedCounter = 51)
             assertTrue(range.intValue(2, 0) < range.intValue(3, 0))
             rawReply(7, 0x1f, encryptedReply(WatchFields().number(1, 0)))
+            // The watch advertises both paths, but the interval service returned zero pages.
+            val ping = serveDictionaryPing(52)
+            for (page in 0..1) {
+                val request = decryptRequest(expect(0x34, 1), expectedCounter = 53 + page * 2)
+                assertEquals(ping.unsigned(2, 0) + 1 + page, request.unsigned(2, 0))
+                assertEquals(300002, WatchDictionaryParser.replyDictionary(request.requireBytes(7)))
+                val reply = dictionaryDataReply(700 + page, WatchDictionaryMetric.RINGS, 17.0, page == 0)
+                rawReply(0x34, 1, encryptedReply(reply))
+                val ack = decryptRequest(expect(0x34, 1), expectedCounter = 54 + page * 2)
+                assertEquals(700 + page, ack.unsigned(2, 0))
+            }
         }
 
         private fun serveWifi() {
@@ -1127,7 +1140,7 @@ class WatchSessionTest {
                 .array()
         }
 
-        private fun serveDictionary(firstCounter: Int) {
+        private fun serveDictionaryPing(firstCounter: Int): WatchFields {
             val ping = decryptRequest(expect(0x34, 0x01), expectedCounter = firstCounter)
             rawReply(
                 0x34,
@@ -1141,6 +1154,11 @@ class WatchSessionTest {
                         .integer(8, WatchDictionaryWire.AVAILABLE),
                 ),
             )
+            return ping
+        }
+
+        private fun serveDictionary(firstCounter: Int) {
+            val ping = serveDictionaryPing(firstCounter)
             val config = decryptRequest(expect(0x37, 0x01), expectedCounter = firstCounter + 1)
             assertEquals("hw.health.emotion", String(config.requireBytes(1), StandardCharsets.UTF_8))
             assertEquals(
@@ -1248,6 +1266,8 @@ class WatchSessionTest {
                         500031347 to 76.5,
                         500031842 to 41.25,
                     )
+                } else if (metric == WatchDictionaryMetric.RINGS) {
+                    listOf(300002578 to value)
                 } else {
                     listOf(metric.valueType to value)
                 }

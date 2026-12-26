@@ -464,6 +464,19 @@ class WatchHealthImportTest(unittest.TestCase):
             dictionary_samples=[dict(ring, value=21)])))
         self.assertEqual((55, 21), summary())
 
+    def test_new_intervals_are_not_hidden_by_an_earlier_zero_ring(self):
+        base = {"source": "watch_independent_v1", "captured_at_ms": self.captured}
+        ring = {"metric": "moderate_high_min", "start_ms": self.day_start, "value": 0}
+        def sync(**fields):
+            import_watch_health(self.database, json.dumps(dict(base, **fields)))
+            with closing(open_health_db(self.database)) as con:
+                return con.execute("select moderate_high_min from daily_summary").fetchone()[0]
+        self.assertEqual(0, sync(dictionary_samples=[ring]))
+        active = {"start_ms": self.captured + 60_000, "exercise_intensity": 1}
+        base["captured_at_ms"] += 600_000
+        self.assertEqual(1, sync(activity_samples=[active, active]))
+        self.assertEqual(3, sync(dictionary_samples=[dict(ring, value=3)], activity_samples=[active]))
+
     def test_upsert_counts_use_valid_unique_metric_keys_including_replays(self):
         sample = {"start_ms": self.day_0505, "end_ms": self.day_0506, "status": 1, "valence": 12}
         active = {"start_ms": self.day_0505, "exercise_intensity": 1}

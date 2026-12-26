@@ -41,6 +41,7 @@ internal data class WatchWeather(
 }
 
 internal object ColorWeatherData {
+    private const val CACHE_GRACE_MS = 2 * 3_600_000L
     private val icons = listOf("晴","多云","阴","阵雨","雷阵雨","雷阵雨伴有冰雹","雨夹雪","小雨",
         "中雨","大雨","暴雨","大暴雨","特大暴雨","阵雪","小雪","中雪","大雪","暴雪","雾","冻雨",
         "沙尘暴","小到中雨","中到大雨","大到暴雨","暴雨到大暴雨","大暴雨到特大暴雨","小到中雪",
@@ -65,14 +66,13 @@ internal object ColorWeatherData {
         val forecasts = rows.filter { it["city_id"] == city["_id"] }.associateBy { it["weather_index"]?.toIntOrNull() }
         val current = forecasts[0] ?: return Observation("missing_today")
         val expires = current["current_expired"]?.toLongOrNull() ?: return Observation("missing_expiry")
-        // ColorOS may request a refresh after only a few minutes. Keep the real observation
-        // time when using a cached report, never substitute the time HP happened to sync.
+        // The current forecast can refresh without changing the city row. Bound
+        // reuse by its own expiry; neither expiry nor sync time is an observation.
+        if (expires <= 0 || expires > now + 86_400_000L) return Observation("invalid_expiry")
+        if (expires < now - CACHE_GRACE_MS) return Observation("expired")
+        val fresh = expires >= now
         val updated = city["update_time"]?.toLongOrNull()?.takeIf {
-            it in (now - 2 * 3_600_000L)..now && it <= expires
-        }
-        val fresh = expires in now..(now + 86_400_000L)
-        if (!fresh && updated == null) {
-            return Observation(if (expires < now) "expired" else "invalid_expiry")
+            it in (now - CACHE_GRACE_MS)..minOf(now, expires)
         }
         fun String?.degrees() = this?.toDoubleOrNull()?.takeIf { it in -90.0..70.0 }?.roundToInt()
         fun String?.seconds() = this?.toLongOrNull()?.div(1000)?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
