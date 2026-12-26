@@ -9,6 +9,7 @@ internal object WatchFeaturePreferences {
         "background_sync" to true,
         "coloros_live" to false,
         "game_flashback" to false,
+        "music_control" to false,
         "wifi_sync" to false,
         "notification_bridge" to false,
         "alarm_bridge" to false,

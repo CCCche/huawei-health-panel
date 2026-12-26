@@ -39,6 +39,7 @@ class WatchNotificationListener : NotificationListenerService() {
         super.onListenerConnected()
         record("connected")
         WatchMediaLiveMonitor.refresh(applicationContext)
+        WatchMusicControlBridge.refresh(applicationContext)
     }
 
     override fun onNotificationPosted(

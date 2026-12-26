@@ -20,7 +20,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.widget.RemoteViews
+import xyz.orachen.health.panel.watch.WatchMusicProtocol
 import xyz.orachen.health.panel.watch.WatchProtocolConstants
+import xyz.orachen.health.panel.watch.WatchSleepProtocol
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -174,6 +176,8 @@ class WatchAutoSyncService : Service() {
             "xyz.orachen.health.panel.WIFI_SETTINGS_CHANGED"
         const val ACTION_SLEEP_SETTINGS_CHANGED =
             "xyz.orachen.health.panel.SLEEP_SETTINGS_CHANGED"
+        const val ACTION_MUSIC_SETTINGS_CHANGED =
+            "xyz.orachen.health.panel.WATCH_MUSIC_SETTINGS_CHANGED"
         const val DEFERRED_RETRY_INTERVAL_MS = 15_000L
         const val SLEEP_LISTEN_ROTATE_MS = 15L * 60_000L
         const val DEVICE_SPACE_REFRESH_MIN_INTERVAL_MS = 15_000L
@@ -221,6 +225,7 @@ class WatchAutoSyncService : Service() {
                 !preferences.optBoolean("timer_bridge", false) &&
                 !preferences.optBoolean("calendar_bridge", false) &&
                 !preferences.optBoolean("coloros_live", false) &&
+                !preferences.optBoolean("music_control", false) &&
                 !preferences.optBoolean("game_flashback", false) &&
                 !preferences.optBoolean("wifi_sync", false) &&
                 !WatchSleepLinkPreferences.read(app).anyEnabled &&
@@ -380,6 +385,19 @@ class WatchAutoSyncService : Service() {
                 }
             }
         }
+
+        fun musicSettingsChanged(context: Context) {
+            val app = context.applicationContext
+            if (WatchFeaturePreferences.read(app).optBoolean("music_control", false)) start(app)
+            if (running) {
+                runCatching {
+                    app.startService(
+                        Intent(app, WatchAutoSyncService::class.java)
+                            .setAction(ACTION_MUSIC_SETTINGS_CHANGED),
+                    )
+                }
+            }
+        }
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -396,10 +414,10 @@ class WatchAutoSyncService : Service() {
     private var socket: BluetoothSocket? = null
 
     @Volatile
-    private var sleepListening = false
+    private var realtimeListening = false
 
     @Volatile
-    private var sleepListenerWakeRequested = false
+    private var realtimeListenerWakeRequested = false
 
     @Volatile
     private var immediateRetry = false
@@ -408,7 +426,7 @@ class WatchAutoSyncService : Service() {
     private var pulseResumeOnly = false
 
     @Volatile
-    private var sleepRotationTask: ScheduledFuture<*>? = null
+    private var listenRotationTask: ScheduledFuture<*>? = null
 
     @Volatile
     private var loopStarted = false
@@ -426,10 +444,11 @@ class WatchAutoSyncService : Service() {
         activeInstance = this
         running = true
         WatchDiagnosticsContext.attach(applicationContext)
-        sleepInterruptor = { interruptSleepListener() }
+        sleepInterruptor = { interruptRealtimeListener() }
         batteryAlertMonitor.start()
         wifiNetworkMonitor.start()
         WatchMediaLiveMonitor.refresh(applicationContext)
+        WatchMusicControlBridge.refresh(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -442,6 +461,7 @@ class WatchAutoSyncService : Service() {
             ACTION_BATTERY_SETTINGS_CHANGED -> "battery_settings_changed"
             ACTION_WIFI_SETTINGS_CHANGED -> "wifi_settings_changed"
             ACTION_SLEEP_SETTINGS_CHANGED -> "sleep_settings_changed"
+            ACTION_MUSIC_SETTINGS_CHANGED -> "music_settings_changed"
             else -> "sticky_restart"
         }
         WatchDiagnosticLog.info(
@@ -489,9 +509,12 @@ class WatchAutoSyncService : Service() {
                 wake.release()
             }
             ACTION_SLEEP_SETTINGS_CHANGED -> {
-                if (!WatchSleepLinkPreferences.read(applicationContext).anyEnabled) {
-                    interruptSleepListener()
-                }
+                interruptRealtimeListener()
+                wake.release()
+            }
+            ACTION_MUSIC_SETTINGS_CHANGED -> {
+                WatchMusicControlBridge.refresh(applicationContext)
+                interruptRealtimeListener()
                 wake.release()
             }
             ACTION_SYNC_NOW -> wake.release()
@@ -595,7 +618,9 @@ class WatchAutoSyncService : Service() {
                     Thread.currentThread().interrupt()
                     break
                 }
-            } else if (WatchSleepLinkPreferences.read(applicationContext).anyEnabled) {
+            } else if (WatchSleepLinkPreferences.read(applicationContext).anyEnabled ||
+                preferences.optBoolean("music_control", false)
+            ) {
                 try {
                     wake.tryAcquire(WatchBackgroundSyncPolicy.ROUTINE_INTERVAL_MS, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
@@ -616,6 +641,7 @@ class WatchAutoSyncService : Service() {
                     "device_space",
                     "wifi_sync",
                     "sleep_link",
+                    "music_control",
                 ).any { features.optBoolean(it, false) } ||
                     WatchBatteryAlertPreferences.read(applicationContext).anyEnabled ||
                     WatchSleepLinkPreferences.read(applicationContext).anyEnabled
@@ -652,6 +678,7 @@ class WatchAutoSyncService : Service() {
             preferences.optBoolean("timer_bridge", false) ||
             preferences.optBoolean("calendar_bridge", false)
         val liveEnabled = preferences.optBoolean("coloros_live", false)
+        val musicEnabled = preferences.optBoolean("music_control", false)
         val gameFlashback = preferences.optBoolean("game_flashback", false)
         val wifiEnabled = preferences.optBoolean("wifi_sync", false)
         val deviceSpace = preferences.optBoolean("device_space", false)
@@ -663,7 +690,7 @@ class WatchAutoSyncService : Service() {
         val hasLiveWork = WatchLiveWindowQueue.hasWork()
         val hasWifiWork = WatchWifiSyncQueue.hasWork()
         if (!background && !notifications && !reminderBridge && !liveEnabled &&
-            !gameFlashback &&
+            !gameFlashback && !musicEnabled &&
             !wifiEnabled && !sleepEnabled && !deviceSpace &&
             !batteryAlerts && !hasLiveWork && !hasWifiWork
         ) {
@@ -683,7 +710,7 @@ class WatchAutoSyncService : Service() {
         }
         if (!pullHealth && !hasNotificationWork && !hasReminderWork &&
             !((liveEnabled || gameFlashback) && hasLiveWork) &&
-            !(wifiEnabled && hasWifiWork) && !sleepEnabled &&
+            !(wifiEnabled && hasWifiWork) && !sleepEnabled && !musicEnabled &&
             !batteryOnlyRefresh && !hasBatteryWork && !(periodicBatterySampling && !background)
         ) {
             return true
@@ -701,6 +728,7 @@ class WatchAutoSyncService : Service() {
                 "device_space" to deviceSpace,
                 "wifi_sync" to wifiEnabled,
                 "sleep_link" to sleepEnabled,
+                "music_control" to musicEnabled,
                 "battery_alerts" to batteryAlerts,
             ),
         )
@@ -854,17 +882,16 @@ class WatchAutoSyncService : Service() {
                 } else {
                     null
                 },
-                afterHealth = if (sleepEnabled) {
+                afterHealth = if (sleepEnabled || musicEnabled) {
                     { session ->
-                        if (!session.supportsSleepStatus()) {
+                        val listenSleep = sleepEnabled && session.supportsSleepStatus()
+                        if (sleepEnabled && !listenSleep) {
                             WatchSleepLinkPreferences.recordEvent(
                                 app,
                                 "sleep-link:unsupported-device",
                             )
-                            "当前设备未声明睡眠状态能力，未保持实时监听"
-                        } else {
-                            listenForSleepEvents(app, session)
                         }
+                        listenForRealtimeEvents(app, session, listenSleep, musicEnabled)
                     }
                 } else {
                     null
@@ -981,7 +1008,7 @@ class WatchAutoSyncService : Service() {
         } catch (error: IOException) {
             if (stopped) {
                 false
-            } else if (sleepListenerWakeRequested) {
+            } else if (realtimeListenerWakeRequested) {
                 updateStatus("正在切换设备会话")
                 false
             } else {
@@ -990,10 +1017,10 @@ class WatchAutoSyncService : Service() {
             }
         } finally {
             cancelWatchdog()
-            sleepRotationTask?.cancel(false)
-            sleepRotationTask = null
-            sleepListening = false
-            sleepListenerWakeRequested = false
+            listenRotationTask?.cancel(false)
+            listenRotationTask = null
+            realtimeListening = false
+            realtimeListenerWakeRequested = false
             runCatching { opened?.close() }
             socket = null
             WatchSyncGate.release()
@@ -1041,26 +1068,28 @@ class WatchAutoSyncService : Service() {
         )
     }
 
-    private fun interruptSleepListener() {
-        if (!sleepListening) return
-        sleepListenerWakeRequested = true
+    private fun interruptRealtimeListener() {
+        if (!realtimeListening) return
+        realtimeListenerWakeRequested = true
         immediateRetry = true
         runCatching { socket?.close() }
     }
 
-    private fun listenForSleepEvents(
+    private fun listenForRealtimeEvents(
         app: android.content.Context,
         session: xyz.orachen.health.panel.watch.WatchSession,
+        listenSleep: Boolean,
+        listenMusic: Boolean,
     ): String {
-        val activeSocket = socket ?: return "入睡监听无法取得当前蓝牙会话"
+        val activeSocket = socket ?: return "实时监听无法取得当前蓝牙会话"
         cancelWatchdog()
-        sleepListenerWakeRequested = false
-        sleepListening = true
-        sleepRotationTask?.cancel(false)
-        sleepRotationTask = watchdog.schedule(
+        realtimeListenerWakeRequested = false
+        realtimeListening = true
+        listenRotationTask?.cancel(false)
+        listenRotationTask = watchdog.schedule(
             {
-                if (socket === activeSocket && sleepListening) {
-                    sleepListenerWakeRequested = true
+                if (socket === activeSocket && realtimeListening) {
+                    realtimeListenerWakeRequested = true
                     immediateRetry = true
                     runCatching { activeSocket.close() }
                 }
@@ -1068,26 +1097,83 @@ class WatchAutoSyncService : Service() {
             SLEEP_LISTEN_ROTATE_MS,
             TimeUnit.MILLISECONDS,
         )
-        updateStatus("已连接，正在监听设备实时入睡与醒来状态")
+        if (listenMusic) {
+            WatchMusicControlBridge.attachSession(app, session)
+        }
+        updateStatus(
+            when {
+                listenMusic && listenSleep -> "已连接，手表音乐控制与睡眠联动监听中"
+                listenMusic -> "已连接，手表音乐控制监听中"
+                else -> "已连接，正在监听设备实时入睡与醒来状态"
+            },
+        )
         try {
-            while (!stopped && WatchSleepLinkPreferences.read(app).anyEnabled) {
-                val event = session.receiveSleepAction()
-                WatchSleepLinkController.handle(app, event)
-                updateStatus(
-                    when (event) {
-                        xyz.orachen.health.panel.watch.WatchSleepEvent.FALL_ASLEEP ->
-                            "设备检测到入睡，已执行联动"
-                        xyz.orachen.health.panel.watch.WatchSleepEvent.WAKE_UP ->
-                            "设备检测到醒来，已执行联动"
-                    },
-                )
+            while (!stopped) {
+                val musicActive = listenMusic && WatchFeaturePreferences.read(app)
+                    .optBoolean("music_control", false)
+                val sleepActive = listenSleep &&
+                    WatchSleepLinkPreferences.read(app).anyEnabled
+                if (!musicActive && !sleepActive) break
+                val (service, command, payload) = session.readIncomingPayload()
+                if (service == WatchMusicProtocol.SERVICE) {
+                    if (musicActive) {
+                        when (command) {
+                            WatchMusicProtocol.COMMAND_CONTROL -> {
+                                val action = WatchMusicProtocol.parseControl(payload)
+                                runCatching {
+                                    session.write(
+                                        WatchMusicProtocol.SERVICE,
+                                        WatchMusicProtocol.COMMAND_CONTROL,
+                                        WatchMusicProtocol.ackFields(),
+                                    )
+                                }
+                                if (action != null) {
+                                    WatchMusicControlBridge.handleControl(app, action)
+                                    updateStatus(
+                                        "手表音乐按键已响应：${action.button?.name ?: action.rawCode}",
+                                    )
+                                }
+                            }
+                            WatchMusicProtocol.COMMAND_STATUS -> {
+                                runCatching {
+                                    session.write(
+                                        WatchMusicProtocol.SERVICE,
+                                        WatchMusicProtocol.COMMAND_STATUS,
+                                        WatchMusicProtocol.ackFields(),
+                                    )
+                                }
+                                WatchMusicControlBridge.pushNowForWatch()
+                            }
+                            else -> Unit
+                        }
+                    }
+                    continue
+                }
+                if (sleepActive &&
+                    service == WatchSleepProtocol.SERVICE &&
+                    command == WatchSleepProtocol.COMMAND
+                ) {
+                    val event = WatchSleepProtocol.parseAction(payload) ?: continue
+                    WatchSleepLinkController.handle(app, event)
+                    updateStatus(
+                        when (event) {
+                            xyz.orachen.health.panel.watch.WatchSleepEvent.FALL_ASLEEP ->
+                                "设备检测到入睡，已执行联动"
+                            xyz.orachen.health.panel.watch.WatchSleepEvent.WAKE_UP ->
+                                "设备检测到醒来，已执行联动"
+                        },
+                    )
+                }
             }
         } finally {
-            sleepRotationTask?.cancel(false)
-            sleepRotationTask = null
-            sleepListening = false
+            if (listenMusic) {
+                WatchMusicControlBridge.detachSession(session)
+            }
+            listenRotationTask?.cancel(false)
+            listenRotationTask = null
+            realtimeListening = false
         }
-        return "入睡监听已结束"
+        return if (listenMusic) "手表音乐监听已结束" else "入睡监听已结束"
     }
 
     private fun cancelWatchdog() {
@@ -1210,8 +1296,8 @@ class WatchAutoSyncService : Service() {
         batteryAlertMonitor.stop()
         wifiNetworkMonitor.stop()
         WatchMediaLiveMonitor.detach()
-        sleepRotationTask?.cancel(false)
-        sleepRotationTask = null
+        listenRotationTask?.cancel(false)
+        listenRotationTask = null
         sleepInterruptor = null
         runCatching { socket?.close() }
         socket = null
