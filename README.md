@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.7-orange.svg" alt="Version v1.7.7" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.8-orange.svg" alt="Version v1.7.8" /></a>
   </p>
 </div>
 
@@ -156,6 +156,11 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.8`（`versionCode = 98`）
+
+- 合入 [PR #11](https://github.com/CCCche/huawei-health-panel/pull/11)，体能训练页新增「导出 TCX 压缩包」入口，支持将全部已同步运动批量导出为标准 Garmin TCX 格式 ZIP。
+- 补齐无 GPS 室内运动与蓝牙直连运动的心率/步频轨迹导出、数据库读写并发保护、桌面网页端提示与窄屏顶栏排版适配。
 
 ### `v1.7.7`（`versionCode = 97`）
 

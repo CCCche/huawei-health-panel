@@ -16,7 +16,7 @@ from dashboard_api import (
     get_workout_detail_full, get_workouts_list,
 )
 from db import ECG_COLS, open_health_db, upsert_batch
-from workout_tcx_export import export_workouts_tcx_zip
+from workout_tcx_export import export_workouts_tcx_zip as _export_workouts_tcx_zip
 from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
 from watch_health import import_watch_health as _import_watch_health
 from watch_health import watch_health_sync_state
@@ -547,6 +547,11 @@ def export_panel_database(source, destination):
         with closing(sqlite3.connect(destination)) as target:
             original.backup(target)
             target.execute("PRAGMA journal_mode=DELETE").fetchall()
+
+
+def export_workouts_tcx_zip(db_path: str, out_zip_path: str) -> str:
+    """Export all workouts to a TCX ZIP while synchronizing DB reads with _db_lock."""
+    return _export_workouts_tcx_zip(db_path, out_zip_path, db_lock=_db_lock)
 
 
 

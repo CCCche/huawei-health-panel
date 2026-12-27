@@ -337,28 +337,34 @@ class PanelActivity : AppCompatActivity() {
     private fun finishTcxZipExport(uri: Uri?) {
         pendingTcxZipExport = false
         if (uri == null) return
+        val appContext = applicationContext
         notifyUser("正在打包全部运动为 TCX 压缩包…")
         PanelSyncManager.queueFileOperation {
+            var wroteOutput = false
             val result = runCatching {
-                val tmp = File.createTempFile("workouts-tcx-", ".zip", cacheDir)
+                val tmp = File.createTempFile("panel-export-tcx-", ".zip", appContext.cacheDir)
                 try {
-                    val statsRaw = panelPython(applicationContext)
+                    val statsRaw = panelPython(appContext)
                         .callAttr("export_workouts_tcx_zip", database.path, tmp.absolutePath)
                         .toString()
                     val stats = JSONObject(statsRaw)
                     val count = stats.optInt("count", 0)
                     if (count <= 0) {
-                        runCatching { contentResolver.delete(uri, null, null) }
+                        runCatching { appContext.contentResolver.delete(uri, null, null) }
                         return@runCatching "没有可导出的运动记录，请先同步体能训练"
                     }
-                    val out = contentResolver.openOutputStream(uri, "wt")
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
                         ?: throw IOException("无法写入目标文件")
                     out.use { output -> tmp.inputStream().use { input -> input.copyTo(output) } }
+                    wroteOutput = true
                     val withTrack = stats.optInt("with_track", 0)
                     "已导出 $count 条运动 TCX（含轨迹 $withTrack 条）压缩包"
                 } finally {
                     tmp.delete()
                 }
+            }
+            if (result.isFailure && !wroteOutput) {
+                runCatching { appContext.contentResolver.delete(uri, null, null) }
             }
             notifyUser(result.getOrElse { error ->
                 android.util.Log.w("PanelExport", "TCX batch export failed", error)

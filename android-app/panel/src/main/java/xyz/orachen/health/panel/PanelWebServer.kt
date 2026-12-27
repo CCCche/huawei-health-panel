@@ -319,6 +319,7 @@ internal class PanelWebServer(
                 finishFromBack: function () { history.back(); },
                 exportEcg: function () { toast("请在手机上的 Health Panel 内导出文件"); },
                 exportData: function () { toast("请在手机上的 Health Panel 内导出文件"); },
+                exportWorkoutsTcx: function () { toast("请在手机上的 Health Panel 内导出文件"); },
                 mcpState: function () {
                   return JSON.stringify({ port: 0, lan: false, active: false, status: "请在手机 App 内管理 MCP 服务", url: null });
                 },

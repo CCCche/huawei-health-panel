@@ -2733,6 +2733,23 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   flex-wrap: wrap;
 }
 
+.wo-page-head {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.wo-head-actions {
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.wo-head-actions .text-link-btn {
+  white-space: nowrap;
+}
+
 .day-metrics-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
