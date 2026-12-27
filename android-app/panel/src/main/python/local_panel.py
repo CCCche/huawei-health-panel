@@ -16,6 +16,7 @@ from dashboard_api import (
     get_workout_detail_full, get_workouts_list,
 )
 from db import ECG_COLS, open_health_db, upsert_batch
+from workout_tcx_export import export_workouts_tcx_zip
 from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
 from watch_health import import_watch_health as _import_watch_health
 from watch_health import watch_health_sync_state

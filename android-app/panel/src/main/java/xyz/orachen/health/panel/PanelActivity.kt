@@ -67,6 +67,7 @@ class PanelActivity : AppCompatActivity() {
     private var themePreference = "system"
     private var pendingExport: String? = null
     private var pendingPanelExport: PanelExport? = null
+    private var pendingTcxZipExport = false
     private var pendingEcgExportFile: String? = null
     private var ecgPickerLaunched = false
     private var inProgress = false
@@ -292,6 +293,10 @@ class PanelActivity : AppCompatActivity() {
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri -> finishPanelExport(uri) }
 
+    private val tcxZipExporter = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri -> finishTcxZipExport(uri) }
+
     private val keyExporter = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri -> finishPanelExport(uri) }
@@ -326,6 +331,39 @@ class PanelActivity : AppCompatActivity() {
             val saved = runCatching { selection.write(applicationContext, uri) }
             notifyUser(if (saved.isSuccess) saved.getOrNull() ?: "已保存导出文件"
                 else (saved.exceptionOrNull() as? SyncError)?.message ?: "导出失败，请检查数据、Root 权限和存储空间")
+        }
+    }
+
+    private fun finishTcxZipExport(uri: Uri?) {
+        pendingTcxZipExport = false
+        if (uri == null) return
+        notifyUser("正在打包全部运动为 TCX 压缩包…")
+        PanelSyncManager.queueFileOperation {
+            val result = runCatching {
+                val tmp = File.createTempFile("workouts-tcx-", ".zip", cacheDir)
+                try {
+                    val statsRaw = panelPython(applicationContext)
+                        .callAttr("export_workouts_tcx_zip", database.path, tmp.absolutePath)
+                        .toString()
+                    val stats = JSONObject(statsRaw)
+                    val count = stats.optInt("count", 0)
+                    if (count <= 0) {
+                        runCatching { contentResolver.delete(uri, null, null) }
+                        return@runCatching "没有可导出的运动记录，请先同步体能训练"
+                    }
+                    val out = contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IOException("无法写入目标文件")
+                    out.use { output -> tmp.inputStream().use { input -> input.copyTo(output) } }
+                    val withTrack = stats.optInt("with_track", 0)
+                    "已导出 $count 条运动 TCX（含轨迹 $withTrack 条）压缩包"
+                } finally {
+                    tmp.delete()
+                }
+            }
+            notifyUser(result.getOrElse { error ->
+                android.util.Log.w("PanelExport", "TCX batch export failed", error)
+                "批量导出 TCX 失败，请稍后重试"
+            })
         }
     }
 
@@ -399,6 +437,7 @@ class PanelActivity : AppCompatActivity() {
         pendingEcgExportFile = savedInstanceState?.getString("pendingEcgExportFile")
         ecgPickerLaunched = pendingEcgExportFile != null
         pendingPanelExport = savedInstanceState?.getString("pendingPanelExport")?.let(PanelExport::valueOf)
+        pendingTcxZipExport = savedInstanceState?.getBoolean("pendingTcxZipExport", false) ?: false
         backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
                 if (::web.isInitialized) {
@@ -542,6 +581,7 @@ class PanelActivity : AppCompatActivity() {
         pendingExport?.let { outState.putString("pendingGpx", it) }
         if (ecgPickerLaunched) pendingEcgExportFile?.let { outState.putString("pendingEcgExportFile", it) }
         pendingPanelExport?.let { outState.putString("pendingPanelExport", it.name) }
+        outState.putBoolean("pendingTcxZipExport", pendingTcxZipExport)
         super.onSaveInstanceState(outState)
     }
 
@@ -1224,6 +1264,22 @@ class PanelActivity : AppCompatActivity() {
             if (isDestroyed || isFinishing) return@runOnUiThread
             if (kind == "COPY_KEY") copyDatabaseKey()
             else PanelExport.entries.firstOrNull { it.name == kind }?.let(::launchPanelExport)
+        }
+
+        @JavascriptInterface
+        fun exportWorkoutsTcx() = runOnUiThread {
+            if (isDestroyed || isFinishing || pendingTcxZipExport) return@runOnUiThread
+            pendingTcxZipExport = true
+            PanelSyncManager.suppressNextAutoSync()
+            runCatching {
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                    .format(java.util.Date())
+                tcxZipExporter.launch("hp_workouts_tcx_$stamp.zip")
+            }.onFailure { error ->
+                pendingTcxZipExport = false
+                android.util.Log.w("PanelExport", "Unable to open TCX export picker", error)
+                notifyUser("无法打开文件保存位置")
+            }
         }
 
         @JavascriptInterface
