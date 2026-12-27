@@ -57,8 +57,8 @@ SPORT_NAMES = {
     274: "登山",
     280: "越野跑",
     281: "划船机",
-    282: "跳绳",
-    283: "自由训练",
+    282: "自由训练",
+    283: "跳绳",
     10001: "HIIT",
 }
 GLANCE_FIELD_RANGES = {
@@ -483,6 +483,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
     osa_count = 0
     glance_by_start: dict[int, dict] = {}
     workout_heart_rate_count = 0
+    workout_cadence_count = 0
     workout_gps_point_count = 0
     workout_rows: list[dict] = []
     ready_workouts = []
@@ -1001,23 +1002,84 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                         st=round(pace * length / 100000, 2),
                         sw=weight,
                     ))
-        cadence_by_time: dict[int, int] = {}
-        raw_cadences = item.get("cadence_samples") or []
-        if isinstance(raw_cadences, list) and len(raw_cadences) <= MAX_WORKOUT_HR_SAMPLES:
-            for sample in raw_cadences:
+        cadence_samples: list[tuple[int, int]] = []
+        raw_cadence_samples = item.get("cadence_samples") or []
+        if (
+            isinstance(raw_cadence_samples, list)
+            and len(raw_cadence_samples) <= MAX_WORKOUT_HR_SAMPLES
+        ):
+            cad_by_time: dict[int, int] = {}
+            for sample in raw_cadence_samples:
                 if not isinstance(sample, dict):
                     continue
                 sample_ms = _valid_ms(sample.get("start_ms"), now_ms)
-                spm = _integer(sample.get("spm"), 250, 1)
-                if sample_ms is None or spm is None or sample_ms < start or sample_ms > end:
+                spm = _integer(sample.get("spm"), 400, 1)
+                if (
+                    sample_ms is None
+                    or spm is None
+                    or sample_ms < start
+                    or sample_ms > end
+                ):
                     continue
-                previous = cadence_by_time.get(sample_ms)
-                if previous is not None and previous != spm:
-                    continue
-                cadence_by_time[sample_ms] = spm
-        cadence_samples = sorted(cadence_by_time.items())
+                cad_by_time.setdefault(sample_ms, spm)
+            cadence_samples = sorted(cad_by_time.items())
+        cadence_series = [
+            [round((sample_ms - start) / 1000.0, 3), spm]
+            for sample_ms, spm in cadence_samples
+        ]
         cadence_values = [spm for _, spm in cadence_samples]
-        gps_by_time = {}
+        cadence_avg_in = _integer(item.get("cadence_avg_spm"), 400, 1)
+        cadence_best_in = _integer(item.get("cadence_best_spm"), 400, 1)
+        is_jump_rope = sport_id == 283
+        cadence_avg_val: float | None = float(cadence_avg_in) if cadence_avg_in is not None else None
+        if cadence_avg_val is None and is_jump_rope and steps and steps > 0 and float(duration) > 0:
+            est = round(steps * 60.0 / float(duration), 1)
+            if 1.0 <= est <= 400.0:
+                cadence_avg_val = est
+        if cadence_avg_val is None and cadence_values:
+            cadence_avg_val = round(sum(cadence_values) / len(cadence_values), 1)
+        cadence_best_val: float | None = (
+            float(max(cadence_values))
+            if cadence_values
+            else (float(cadence_best_in) if cadence_best_in is not None else None)
+        )
+        if (
+            is_jump_rope
+            and cadence_best_val is not None
+            and cadence_avg_val is not None
+            and cadence_best_val < cadence_avg_val
+        ):
+            cadence_best_val = None
+        max_skipping_times = _integer(item.get("max_skipping_times"), 200_000, 1)
+        stumbling_rope = _integer(item.get("stumbling_rope"), 100_000, 0)
+        training_load = _integer(item.get("training_load"), 10_000, 1)
+        recovery_time_min = _integer(item.get("recovery_time_min"), 20_000, 1)
+        aerobic_te = item.get("aerobic_te")
+        if isinstance(aerobic_te, bool) or not isinstance(aerobic_te, (int, float)) or not (0.1 <= float(aerobic_te) <= 10.0):
+            aerobic_te = None
+        else:
+            aerobic_te = round(float(aerobic_te), 1)
+        anaerobic_te = item.get("anaerobic_te")
+        if isinstance(anaerobic_te, bool) or not isinstance(anaerobic_te, (int, float)) or not (0.1 <= float(anaerobic_te) <= 10.0):
+            anaerobic_te = None
+        else:
+            anaerobic_te = round(float(anaerobic_te), 1)
+        vo2max_val = item.get("vo2max")
+        if isinstance(vo2max_val, bool) or not isinstance(vo2max_val, (int, float)) or not (10.0 <= float(vo2max_val) <= 100.0):
+            vo2max_val = None
+        else:
+            vo2max_val = round(float(vo2max_val), 1)
+        recovery_hr_series: list[list[int]] = []
+        raw_rec_hr = item.get("recovery_heart_rates") or []
+        if isinstance(raw_rec_hr, list) and len(raw_rec_hr) <= 120:
+            for pt in raw_rec_hr:
+                if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                    continue
+                rec_ms = _valid_ms(pt[0], now_ms + 300_000)
+                rec_bpm = _integer(pt[1], 250, 1)
+                if rec_ms is not None and rec_bpm is not None and end - 15_000 <= rec_ms <= end + 300_000:
+                    recovery_hr_series.append([rec_ms, rec_bpm])
+        gps_by_time: dict[int, tuple[float, float, float | None]] = {}
         raw_gps_points = item.get("gps_points") or []
         if (
             isinstance(raw_gps_points, list)
@@ -1078,6 +1140,38 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 mtime=0,
             )
             workout_gps_point_count += len(gps_points)
+        dyn: dict[str, object] = {}
+        if is_jump_rope:
+            if steps is not None and steps > 0:
+                dyn["skip_num"] = steps
+            if cadence_avg_val is not None:
+                dyn["skip_speed_avg"] = round(cadence_avg_val, 1)
+            if cadence_best_val is not None:
+                dyn["skip_speed_max"] = round(cadence_best_val, 1)
+            if max_skipping_times is not None:
+                dyn["max_skipping_times"] = max_skipping_times
+            if stumbling_rope is not None:
+                dyn["stumbling_rope"] = stumbling_rope
+        if cadence_series:
+            dyn["cadence_series"] = cadence_series
+            workout_cadence_count += 1
+        if training_load is not None:
+            dyn["training_load"] = training_load
+        if aerobic_te is not None:
+            dyn["aerobic_te"] = aerobic_te
+        if anaerobic_te is not None:
+            dyn["anaerobic_te"] = anaerobic_te
+        if recovery_time_min is not None:
+            dyn["recovery_time_min"] = recovery_time_min
+        if vo2max_val is not None:
+            dyn["vo2max"] = vo2max_val
+        if recovery_hr_series:
+            dyn["recovery_hr_series"] = recovery_hr_series
+        if not track_points_gz and len(heart_samples) >= 2:
+            dyn["hr_series"] = [
+                [round((sample_ms - start) / 1000.0, 1), bpm]
+                for sample_ms, bpm in heart_samples
+            ]
         workout_rows.append(
             {
                 "start_ms": start,
@@ -1099,10 +1193,8 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "pace_avg_s_per_km": round(sum(s["sp"] * s["sw"] for s in splits) /
                                            sum(s["sw"] for s in splits), 1) if splits else None,
                 "pace_best_s_per_km": min((s["sp"] for s in splits), default=None),
-                "cadence_avg_spm": round(sum(cadence_values) / len(cadence_values), 1)
-                if cadence_values
-                else None,
-                "cadence_best_spm": max(cadence_values, default=None),
+                "cadence_avg_spm": cadence_avg_val,
+                "cadence_best_spm": cadence_best_val,
                 "elevation_gain_m": _bounded_score(item.get("elevation_gain_m"), 0, 50000),
                 "elevation_loss_m": _bounded_score(item.get("elevation_loss_m"), 0, 50000),
                 "max_alti_m": high if high is not None else max(heights, default=None),
@@ -1111,13 +1203,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
                 "has_gps": 1 if track_points_gz else 0,
                 "gps_point_count": len(gps_points) if track_points_gz else 0,
                 "splits_json": json.dumps(splits, separators=(",", ":")) if splits else None,
-                "running_dynamics_json": json.dumps(
-                    {"cadence_series": [
-                        [round((sample_ms - start) / 1000.0, 3), spm]
-                        for sample_ms, spm in cadence_samples
-                    ]},
-                    separators=(",", ":"),
-                ) if cadence_samples else None,
+                "running_dynamics_json": json.dumps(dyn, ensure_ascii=False) if dyn else None,
                 "track_points_gz": track_points_gz,
                 "updated_at_ms": now_ms,
             }
@@ -1335,7 +1421,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "osa_backfilled": counts.get("osa_backfilled", 0),
         "sleep_details": sum(bool(s.get("watch_summary_json")) for s in sleep_sessions),
         "glance_reports": counts.get("glance_reports", 0),
-        "workout_cadence": sum(row.get("cadence_avg_spm") is not None for row in workout_rows),
+        "workout_cadence": workout_cadence_count,
     })
     stored.update({
         "glance_heart_rate": sum(
@@ -1384,9 +1470,7 @@ def import_watch_health(database_path: str, payload_json: str) -> str:
         "emotion_samples": emotion_count,
         "osa_samples": osa_count,
         "workouts": len(workout_rows),
-        "workout_cadence_samples": sum(
-            row.get("cadence_avg_spm") is not None for row in workout_rows
-        ),
+        "workout_cadence_samples": workout_cadence_count,
         "workout_heart_rate_samples": workout_heart_rate_count,
         "workout_gps_points": workout_gps_point_count,
         "ecg_records": len(ecg_rows),
@@ -1425,11 +1509,31 @@ def watch_health_sync_state(database_path, device_key, now_ms):
                 (now_ms - 90 * 86_400_000,),
             )]
         if "watch_workout_heart_ready" in tables:
-            state["saved_workout_heart"] = [list(row) for row in connection.execute(
-                """SELECT start_ms, end_ms FROM watch_workout_heart_ready
-                WHERE device_key = ? AND start_ms >= ? ORDER BY start_ms DESC LIMIT 500""",
-                (device_key, now_ms - 90 * 86_400_000),
-            )]
+            if "workouts" in tables:
+                state["saved_workout_heart"] = [list(row) for row in connection.execute(
+                    """SELECT r.start_ms, r.end_ms FROM watch_workout_heart_ready r
+                    LEFT JOIN workouts w ON w.start_ms = r.start_ms AND w.end_ms = r.end_ms
+                    WHERE r.device_key = ? AND r.start_ms >= ?
+                      AND NOT (
+                          w.sport_type_id = 283
+                          AND r.start_ms >= ?
+                          AND (
+                              w.running_dynamics_json IS NULL
+                              OR (
+                                  w.running_dynamics_json NOT LIKE '%"cadence_series"%'
+                                  AND w.running_dynamics_json NOT LIKE '%"hr_series"%'
+                              )
+                          )
+                      )
+                    ORDER BY r.start_ms DESC LIMIT 500""",
+                    (device_key, now_ms - 90 * 86_400_000, now_ms - 30 * 86_400_000),
+                )]
+            else:
+                state["saved_workout_heart"] = [list(row) for row in connection.execute(
+                    """SELECT start_ms, end_ms FROM watch_workout_heart_ready
+                    WHERE device_key = ? AND start_ms >= ? ORDER BY start_ms DESC LIMIT 500""",
+                    (device_key, now_ms - 90 * 86_400_000),
+                )]
         if "watch_workout_backlog" in tables:
             state["workout_backlog"] = [dict(row) for row in connection.execute(
                 """SELECT start_ms,end_ms,number,page_count,next_page,needs_gps,retry_at_ms,failures

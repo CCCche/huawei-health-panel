@@ -1379,7 +1379,7 @@ internal class WatchSession(
                                 "同步运动心率明细 ${index + 1}/${ids.size} " +
                                     "第 ${page + 1}/${workout.dataCount} 页",
                             )
-                            val samples = WatchWorkoutProtocol.dataPage(
+                            val detailPage = WatchWorkoutProtocol.detailPage(
                                 requestService(
                                     WatchWorkoutProtocol.SERVICE,
                                     WatchWorkoutProtocol.DATA,
@@ -1392,22 +1392,20 @@ internal class WatchSession(
                             )
                             if (
                                 detailSamples + maxOf(
-                                    heartRates.size + samples.count { it.bpm != null },
-                                    cadences.size + samples.count { it.cadenceSpm != null },
+                                    heartRates.size + detailPage.heartRates.size,
+                                    cadences.size + detailPage.cadences.size,
                                 ) > MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES
                             ) break
-                            for (sample in samples) {
-                                sample.bpm?.let { bpm ->
-                                    val previous = heartRates.putIfAbsent(sample.startMs, bpm)
-                                    if (previous != null && previous != bpm) {
-                                        throw WatchProtocolException("运动心率重复时间值冲突")
-                                    }
+                            for (sample in detailPage.heartRates) {
+                                val previous = heartRates.putIfAbsent(sample.startMs, sample.bpm)
+                                if (previous != null && previous != sample.bpm) {
+                                    throw WatchProtocolException("运动心率重复时间值冲突")
                                 }
-                                sample.cadenceSpm?.let { spm ->
-                                    val previous = cadences.putIfAbsent(sample.startMs, spm)
-                                    if (previous != null && previous != spm) {
-                                        throw WatchProtocolException("运动步频重复时间值冲突")
-                                    }
+                            }
+                            for (sample in detailPage.cadences) {
+                                val previous = cadences.putIfAbsent(sample.startMs, sample.spm)
+                                if (previous != null && previous != sample.spm) {
+                                    throw WatchProtocolException("运动步频重复时间值冲突")
                                 }
                             }
                             nextPage = page + 1
@@ -1420,12 +1418,15 @@ internal class WatchSession(
                         }
                     }
                     val accepted = heartRates.entries.map { WatchWorkoutHeartRate(it.key, it.value) }
-                    val acceptedCadence =
-                        cadences.entries.map { WatchWorkoutCadence(it.key, it.value) }
-                    detailSamples += maxOf(accepted.size, acceptedCadence.size)
+                    val acceptedCadences = cadences.entries.map { WatchWorkoutCadence(it.key, it.value) }
+                    val cadenceAvg = summary.cadenceAvgSpm ?: acceptedCadences
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { list -> kotlin.math.round(list.map { it.spm }.average()).toInt() }
+                    val cadenceBest = acceptedCadences.maxOfOrNull { it.spm } ?: summary.cadenceBestSpm
+                    detailSamples += maxOf(accepted.size, acceptedCadences.size)
                     if (accepted.isNotEmpty()) workoutsWithHeartRate++
-                    if (acceptedCadence.isNotEmpty()) {
-                        report("workout_cadence", "parsed", acceptedCadence.size)
+                    if (acceptedCadences.isNotEmpty()) {
+                        report("workout_cadence", "parsed", acceptedCadences.size)
                     } else {
                         report(
                             "workout_cadence",
@@ -1436,7 +1437,9 @@ internal class WatchSession(
                     summary.copy(
                         heartRates = accepted,
                         heartRatesComplete = nextPage == pages,
-                        cadenceSamples = acceptedCadence,
+                        cadenceAvgSpm = cadenceAvg,
+                        cadenceBestSpm = cadenceBest,
+                        cadences = acceptedCadences,
                         cadenceComplete = nextPage == pages,
                     )
                 } else {

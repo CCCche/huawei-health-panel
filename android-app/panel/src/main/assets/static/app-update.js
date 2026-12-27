@@ -6,8 +6,8 @@
   const $ = (id) => document.getElementById(id);
 
   let state = {
-    currentVersion: "1.7.5",
-    currentVersionCode: 95,
+    currentVersion: "1.7.6",
+    currentVersionCode: 96,
     autoCheck: true,
     ignoredTag: "",
     busy: false,

@@ -118,7 +118,7 @@ internal object WatchHealthImport {
             "sleep_details" to data.trueSleepNights.count { it.details.isNotEmpty() },
             "workouts" to data.workouts.size,
             "workout_pace" to data.workouts.count { it.splits.isNotEmpty() },
-            "workout_cadence" to data.workouts.count { it.cadenceSamples.isNotEmpty() },
+            "workout_cadence" to data.workouts.count { it.cadences.isNotEmpty() },
             "glance_reports" to data.glanceReports.size,
             "glance_heart_rate" to data.glanceReports.count { "averageHeartRate" in it.fields },
             "glance_hrv" to data.glanceReports.count { "heartRateVariability" in it.fields },

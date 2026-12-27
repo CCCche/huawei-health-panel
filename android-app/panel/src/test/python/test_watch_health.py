@@ -386,6 +386,25 @@ class WatchHealthImportTest(unittest.TestCase):
             ).fetchone()
             self.assertEqual((31, 30, 10, 8, 8000, 420.0), tuple(row))
 
+    def test_jump_rope_average_does_not_count_as_a_synced_cadence_series(self):
+        start = self.day_0505
+        result = json.loads(import_watch_health(self.database, json.dumps({
+            "source": "watch_independent_v1",
+            "captured_at_ms": self.captured,
+            "workouts": [{
+                "start_ms": start,
+                "end_ms": start + 90_000,
+                "sport_type_id": 283,
+                "duration_s": 90,
+                "steps": 210,
+            }],
+        })))
+        self.assertEqual(0, result["workout_cadence_samples"])
+        with closing(open_health_db(self.database, readonly=True)) as connection:
+            row = connection.execute("SELECT * FROM workouts").fetchone()
+            self.assertEqual(140, row["cadence_avg_spm"])
+            self.assertNotIn("cadence_series", json.loads(row["running_dynamics_json"]))
+
     def test_workout_pace_cadence_and_elevation_are_preserved(self):
         start, end = self.day_0505, self.day_0505 + 600_000
         payload = {

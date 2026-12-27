@@ -11308,7 +11308,9 @@
     }
 
     recBox.innerHTML = recWos.map((workout) => groupedWorkoutRow(workout,
-      workout.distance_m ? `${(workout.distance_m / 1000).toFixed(2)} km` : fmtDurationSec(workout.duration_s)
+      isJumpRopeWorkout(workout) && workout.steps > 0
+        ? `${fmtNum(workout.steps, 0)} 次`
+        : workout.distance_m ? `${(workout.distance_m / 1000).toFixed(2)} km` : fmtDurationSec(workout.duration_s)
     )).join("");
 
     recBox.querySelectorAll(".grouped-row").forEach((b) => {
@@ -16016,9 +16018,12 @@
         </div>
         ${
           wos.length
-            ? wos.map((workout) => groupedWorkoutRow(workout, workout.distance_m
-                ? `${(workout.distance_m / 1000).toFixed(2)} km`
-                : `${fmtNum(workout.calories_kcal, 0)} kcal`)).join("")
+            ? wos.map((workout) => groupedWorkoutRow(workout,
+                isJumpRopeWorkout(workout) && workout.steps > 0
+                  ? `${fmtNum(workout.steps, 0)} 次`
+                  : workout.distance_m
+                    ? `${(workout.distance_m / 1000).toFixed(2)} km`
+                    : `${fmtNum(workout.calories_kcal, 0)} kcal`)).join("")
             : '<div style="padding:14px 18px;" class="card-note">当日暂无独立记录的体能训练</div>'
         }
       </div>
@@ -16902,7 +16907,7 @@
     140: "strength", 210: "climb", 257: "walk", 258: "run", 259: "bike",
     260: "stationary-bike", 262: "swim", 264: "treadmill", 265: "elliptical",
     266: "swim", 273: "hike", 274: "hike", 280: "run", 281: "row",
-    282: "jump-rope", 283: "training", 10001: "training",
+    282: "training", 283: "jump-rope", 10001: "training",
   };
   const WORKOUT_ICON_NAMES = [
     [/划船|划艇/, "row"], [/椭圆/, "elliptical"], [/攀岩|攀爬/, "climb"],
@@ -16979,6 +16984,10 @@
 
   function isSwimmingWorkout(d) {
     return workoutIconType(d) === "swim";
+  }
+
+  function isJumpRopeWorkout(d) {
+    return workoutIconType(d) === "jump-rope";
   }
 
   function paceToSpeedKmh(sPerKm) {
@@ -17276,7 +17285,11 @@
     const list = data.workouts || [];
     const totDist = list.reduce((a, w) => a + (w.distance_m || 0), 0);
     const totDur = list.reduce((a, w) => a + (w.duration_s || 0), 0);
-    const totalsText = `${list.length} 次训练 · ${(totDist / 1000).toFixed(1)} 公里 · ${(totDur / 3600).toFixed(1)} 小时`;
+    const allJumpRope = list.length > 0 && list.every((w) => isJumpRopeWorkout(w));
+    const totSkips = allJumpRope ? list.reduce((a, w) => a + (w.steps || 0), 0) : 0;
+    const totalsText = allJumpRope && totSkips > 0
+      ? `${list.length} 次训练 · ${fmtNum(totSkips, 0)} 次 · ${totDur >= 3600 ? `${(totDur / 3600).toFixed(1)} 小时` : fmtDurationSec(totDur)}`
+      : `${list.length} 次训练 · ${(totDist / 1000).toFixed(1)} 公里 · ${(totDur / 3600).toFixed(1)} 小时`;
     $("workouts-totals").textContent = totalsText;
 
     const listEl = $("workout-list");
@@ -17294,9 +17307,11 @@
 
     listEl.innerHTML = list
       .map((w) => {
-        const heroMetric = w.distance_m && w.distance_m > 0
-          ? `${(w.distance_m / 1000).toFixed(2)} 公里`
-          : fmtDurationSec(w.duration_s);
+        const heroMetric = isJumpRopeWorkout(w) && w.steps > 0
+          ? `${fmtNum(w.steps, 0)} 次`
+          : w.distance_m && w.distance_m > 0
+            ? `${(w.distance_m / 1000).toFixed(2)} 公里`
+            : fmtDurationSec(w.duration_s);
         return `
           <button class="wo-list-item ${w.workout_id === selectedWorkoutId ? "active" : ""}" data-wid="${w.workout_id}" type="button">
             <div class="wo-list-left">
@@ -17549,11 +17564,11 @@
     const raw = opts.series.filter(s => Number.isFinite(opts.getY(s)) && s.elapsed_s >= 0 && s.elapsed_s <= duration);
     if (!wrapEl || raw.length < 2) return;
     const W = Math.max(300, Math.round(wrapEl.clientWidth || 340));
-    const H = opts.height || 162;
+    const H = opts.height || 166;
     const pLeft = 6;
     const pRight = W - (opts.rightPad || 38);
-    const pTop = 12;
-    const pBot = H - 22;
+    const pTop = 16;
+    const pBot = H - 25;
     const ys = raw.map((s) => Number(opts.getY(s)));
     const extraVals = [...ys];
     if (opts.refLine != null) extraVals.push(opts.refLine);
@@ -17582,11 +17597,14 @@
         bandSvg += `<rect x="${pLeft}" y="${bTop.toFixed(1)}" width="${(pRight - pLeft).toFixed(1)}" height="${(bBot - bTop).toFixed(1)}" rx="4" fill="${opts.band.color}" fill-opacity="0.14"/>`;
       }
     }
+    let refLabelSvg = "";
     if (opts.refLine != null && opts.refLine >= yLo && opts.refLine <= yHi) {
-      const ry = mapY(opts.refLine).toFixed(1);
+      const ryNum = mapY(opts.refLine);
+      const ry = ryNum.toFixed(1);
       bandSvg += `<line x1="${pLeft}" y1="${ry}" x2="${pRight}" y2="${ry}" stroke="${opts.refColor || opts.color}" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.72"/>`;
       if (opts.refLabel) {
-        bandSvg += `<text x="${pLeft + 4}" y="${(Number(ry) - 4).toFixed(1)}" font-size="9.5" font-weight="700" fill="${opts.refColor || opts.color}">${escapeHtml(opts.refLabel)}</text>`;
+        const lblY = (ryNum - pTop < 14 ? ryNum + 11 : ryNum - 4).toFixed(1);
+        refLabelSvg = `<text x="${pLeft + 4}" y="${lblY}" font-size="9.5" font-weight="700" fill="${opts.refColor || opts.color}" paint-order="stroke" stroke="${p.surfaceSolid}" stroke-width="3.5" stroke-linejoin="round">${escapeHtml(opts.refLabel)}</text>`;
       }
     }
 
@@ -17607,7 +17625,7 @@
     const cp = opts.cursorPrefix || `wo-c-${uid}`;
 
     const low=pts.reduce((a,b)=>a.rawY<=b.rawY?a:b),high=pts.reduce((a,b)=>a.rawY>=b.rawY?a:b);
-    const labels={"wo-pace":["配速","/km"],"wo-swim-pace":["配速","/百米"],"wo-speed":["速度"," km/h"],"wo-hr":["心率"," bpm"],"wo-cad":["步频"," spm"],"wo-elevation":["海拔"," m"],"wo-bal":["左侧触地","%"]};
+    const labels={"wo-pace":["配速","/km"],"wo-swim-pace":["配速","/百米"],"wo-speed":["速度"," km/h"],"wo-hr":["心率"," bpm"],"wo-cad":["步频"," spm"],"wo-skip-cad":["跳频"," 次/分"],"wo-elevation":["海拔"," m"],"wo-bal":["左侧触地","%"]};
     const [name,unit]=labels[cp] || (opts.color===p.purple?["垂直振幅"," cm"]:["触地时间"," ms"]);
     const format=v=>(cp==="wo-pace"||cp==="wo-swim-pace")?fmtPaceNoUnit(v)+unit:Number(v.toFixed(1))+unit;
     overlaySeries.set(name,{name,format,points:pts,groups,low,high,gap,duration,invertY:opts.invertY,color:opts.color});
@@ -17625,9 +17643,10 @@
         <path class="svg-line-draw" d="${areaPath}" fill="url(#${cp}-grad-${uid})"/>
         <path class="svg-line-draw" d="${linePath}" fill="none" stroke="${opts.color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         ${extremeDots(low,high,opts.color,pt=>pt.x,pt=>pt.y,opts.invertY)}
-        <text x="${pLeft}" y="${H - 5}" text-anchor="start" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(firstTick)}</text>
-        <text x="${((pLeft + pRight) / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(midTick)}</text>
-        <text x="${pRight}" y="${H - 5}" text-anchor="end" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(lastTick)}</text>
+        ${refLabelSvg}
+        <text x="${pLeft}" y="${H - 6}" text-anchor="start" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(firstTick)}</text>
+        <text x="${((pLeft + pRight) / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(midTick)}</text>
+        <text x="${pRight}" y="${H - 6}" text-anchor="end" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(lastTick)}</text>
         <line id="${cp}-cursor" x1="0" y1="${pTop}" x2="0" y2="${pBot}" stroke="${p.text2}" stroke-width="1.3" opacity="0"/>
         <circle id="${cp}-dot" cx="0" cy="0" r="4" fill="${opts.color}" stroke="${p.surfaceSolid}" stroke-width="1.5" opacity="0"/>
       </svg>
@@ -17689,6 +17708,108 @@
       formatScrub:(p,v)=>p.time+" · 海拔 "+Math.round(v)+" 米"},palette);
   }
 
+  function drawWorkoutRecoveryHrSvg(wrapEl, series, endHr, p) {
+    const raw = (series || []).filter((s) => Number.isFinite(Number(s.offset_s)) && Number.isFinite(Number(s.hr)) && Number(s.hr) > 0);
+    if (!wrapEl || raw.length < 2) return;
+    const W = Math.max(300, Math.round(wrapEl.clientWidth || 340));
+    const H = 158;
+    const pLeft = 6;
+    const pRight = W - 38;
+    const pTop = 16;
+    const pBot = H - 25;
+    const maxOff = Math.max(60, ...raw.map((s) => Number(s.offset_s)));
+    const ys = raw.map((s) => Number(s.hr));
+    const extraVals = endHr != null ? [...ys, endHr] : ys;
+    const [yLo, yHi, yTicks] = niceBounds(extraVals, 60, 180);
+    const mapX = (t) => pLeft + (Math.max(0, Math.min(maxOff, Number(t))) / Math.max(maxOff, 1)) * (pRight - pLeft);
+    const mapY = (v) => pTop + ((yHi - Number(v)) / Math.max(yHi - yLo, 1e-6)) * (pBot - pTop);
+
+    const gridSvg = yTicks
+      .filter((t) => t >= yLo - 1e-6 && t <= yHi + 1e-6)
+      .map((t) => {
+        const y = mapY(t).toFixed(1);
+        return `
+          <line x1="${pLeft}" y1="${y}" x2="${pRight}" y2="${y}" stroke="${p.grid}" stroke-width="1"/>
+          <text x="${W - 2}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" font-weight="600" fill="${p.text2}">${Math.round(t)}</text>
+        `;
+      })
+      .join("");
+
+    let refLineSvg = "";
+    let refLabelSvg = "";
+    if (endHr != null && endHr >= yLo && endHr <= yHi) {
+      const ryNum = mapY(endHr);
+      const ry = ryNum.toFixed(1);
+      refLineSvg = `<line x1="${pLeft}" y1="${ry}" x2="${pRight}" y2="${ry}" stroke="${p.text2}" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.65"/>`;
+      const lblY = (ryNum - pTop < 14 ? ryNum + 11 : ryNum - 4).toFixed(1);
+      refLabelSvg = `<text x="${pRight - 4}" y="${lblY}" text-anchor="end" font-size="9.5" font-weight="700" fill="${p.text2}" paint-order="stroke" stroke="${p.surfaceSolid}" stroke-width="3.5" stroke-linejoin="round">结束 ${Math.round(endHr)} bpm</text>`;
+    }
+
+    const pts = raw.map((s) => ({ x: mapX(s.offset_s), y: mapY(s.hr), rawY: Number(s.hr), s }));
+    const linePath = pts.map((pt, i) => `${i ? "L" : "M"}${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(" ");
+    const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)} ${pBot} L${pts[0].x.toFixed(1)} ${pBot} Z`;
+    const uid = ++svgUid;
+    const cp = `wo-rec-${uid}`;
+    const low = pts.reduce((a, b) => (a.rawY <= b.rawY ? a : b));
+    const high = pts.reduce((a, b) => (a.rawY >= b.rawY ? a : b));
+    const fmtOffTick = (sec) => (sec <= 0 ? "结束时" : sec >= 60 && sec % 60 === 0 ? `${sec / 60} 分钟` : fmtDurationSec(Math.round(sec)));
+
+    wrapEl.innerHTML = `
+      <svg class="apple-svg-chart" viewBox="0 0 ${W} ${H}">
+        <defs>
+          <linearGradient id="${cp}-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${p.red}" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="${p.red}" stop-opacity="0.02"/>
+          </linearGradient>
+        </defs>
+        ${gridSvg}
+        ${refLineSvg}
+        <path class="svg-line-draw" d="${areaPath}" fill="url(#${cp}-grad)"/>
+        <path class="svg-line-draw" d="${linePath}" fill="none" stroke="${p.red}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        ${extremeDots(low, high, p.red, (pt) => pt.x, (pt) => pt.y, false)}
+        ${refLabelSvg}
+        <text x="${pLeft}" y="${H - 6}" text-anchor="start" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(fmtOffTick(0))}</text>
+        <text x="${((pLeft + pRight) / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(fmtOffTick(Math.round(maxOff / 2)))}</text>
+        <text x="${pRight}" y="${H - 6}" text-anchor="end" font-size="10" font-weight="600" fill="${p.text2}">${escapeHtml(fmtOffTick(Math.round(maxOff)))}</text>
+        <line id="${cp}-cursor" x1="0" y1="${pTop}" x2="0" y2="${pBot}" stroke="${p.text2}" stroke-width="1.3" opacity="0"/>
+        <circle id="${cp}-dot" cx="0" cy="0" r="4" fill="${p.red}" stroke="${p.surfaceSolid}" stroke-width="1.5" opacity="0"/>
+      </svg>
+    `;
+
+    const svgEl = wrapEl.querySelector("svg");
+    const cursor = $(`${cp}-cursor`);
+    const dot = $(`${cp}-dot`);
+    const readoutEl = $("wo-rec-scrub-label");
+    const defaultLabel = readoutEl?.dataset.default || "";
+    let lastSample = null;
+    bindChartScrubGesture(svgEl, (clientX, pointerType) => {
+      const rect = svgEl.getBoundingClientRect();
+      const t = Math.max(0, Math.min(maxOff, (((clientX - rect.left) * W) / rect.width - pLeft) / (pRight - pLeft) * maxOff));
+      const nearest = pts.reduce((a, b) => (Math.abs(a.s.offset_s - t) <= Math.abs(b.s.offset_s - t) ? a : b));
+      if (pointerType !== "mouse" && lastSample && lastSample !== nearest) triggerHapticTick(8);
+      lastSample = nearest;
+      cursor.setAttribute("opacity", "1");
+      cursor.setAttribute("x1", nearest.x);
+      cursor.setAttribute("x2", nearest.x);
+      dot.setAttribute("opacity", "1");
+      dot.setAttribute("cx", nearest.x);
+      dot.setAttribute("cy", nearest.y);
+      if (readoutEl) {
+        const offSec = Math.round(nearest.s.offset_s);
+        const offTxt = offSec <= 0 ? "结束时" : `+${fmtDurationSec(offSec)}`;
+        const diff = endHr != null && offSec > 0
+          ? (endHr >= nearest.rawY ? ` (-${Math.round(endHr - nearest.rawY)})` : ` (+${Math.round(nearest.rawY - endHr)})`)
+          : "";
+        readoutEl.textContent = `${offTxt} · ${Math.round(nearest.rawY)} bpm${diff}`;
+      }
+    }, () => {
+      lastSample = null;
+      cursor.setAttribute("opacity", "0");
+      dot.setAttribute("opacity", "0");
+      if (readoutEl) readoutEl.textContent = defaultLabel;
+    });
+  }
+
   function renderWorkoutDetailCards(d, noAnim = false) {
     chartReaders = [];
     overlaySeries.clear();
@@ -17697,51 +17818,86 @@
     const p = getThemePalette();
     const isCycling = isCyclingWorkout(d);
     const isSwimming = isSwimmingWorkout(d);
-    const hidePosture = isCycling || isSwimming;
+    const isJumpRope = isJumpRopeWorkout(d);
+    const hidePosture = isCycling || isSwimming || isJumpRope;
+    const jr = d.jump_rope || {};
+    const jrSkipNum = isJumpRope ? (jr.skip_num ?? (d.steps > 0 ? d.steps : null)) : null;
+    const jrAvgSpeed = isJumpRope
+      ? (jr.avg_speed ?? (d.cadence_avg_spm > 0 ? d.cadence_avg_spm : (jrSkipNum > 0 && d.duration_s > 0 ? Math.round((jrSkipNum * 60) / d.duration_s) : null)))
+      : null;
+    const jrMaxSpeed = isJumpRope
+      ? (jr.max_speed ?? (d.cadence_best_spm > 0 && (!jrAvgSpeed || d.cadence_best_spm >= jrAvgSpeed) ? d.cadence_best_spm : null))
+      : null;
+    const jrMaxContinuous = isJumpRope && jr.max_skipping_times > 0 ? jr.max_skipping_times : null;
+    const jrStumble = isJumpRope && jr.stumbling_rope != null ? jr.stumbling_rope : null;
 
     // 1. Apple Fitness Header + Color-Coded 2-Column Details Card
     const stats = [
       { lbl: "锻炼时长", val: fmtDurationSec(d.duration_s), unit: "", color: "var(--fit-yellow)" },
     ];
-    if (d.distance_m && d.distance_m > 0) {
-      stats.push({ lbl: "总距离", val: (d.distance_m / 1000).toFixed(2), unit: "公里", color: METRIC_META.distance.colorVar });
-    }
-    if (isCycling) {
-      const avgKmh = paceToSpeedKmh(d.pace_avg_s_per_km)
-        ?? (d.distance_m > 0 && d.duration_s > 0 ? (d.distance_m / d.duration_s) * 3.6 : null);
-      if (avgKmh && avgKmh > 0) {
-        stats.push({ lbl: "平均速度", val: avgKmh.toFixed(1), unit: "km/h", color: "var(--fit-cyan)" });
+    if (isJumpRope) {
+      if (jrSkipNum && jrSkipNum > 0) {
+        stats.push({ lbl: "跳绳次数", val: fmtNum(jrSkipNum, 0), unit: "次", color: METRIC_META.distance.colorVar });
       }
-    } else if (d.pace_avg_s_per_km && d.pace_avg_s_per_km > 0) {
-      stats.push({
-        lbl: "平均配速",
-        val: isSwimming ? fmtSwimPaceNoUnit(d.pace_avg_s_per_km) : fmtPaceNoUnit(d.pace_avg_s_per_km),
-        unit: isSwimming ? "/百米" : "/公里",
-        color: "var(--fit-cyan)",
-      });
-    }
-    if (d.calories_kcal && d.calories_kcal > 0) {
-      stats.push({ lbl: "动态千卡", val: fmtNum(d.calories_kcal, 0), unit: "千卡", color: METRIC_META.active_energy.colorVar });
-    }
-    if (d.hr_avg && d.hr_avg > 0) {
-      stats.push({ lbl: "平均心率", val: fmtNum(d.hr_avg, 0), unit: "次/分", color: METRIC_META.heart_rate.colorVar });
-    }
-    if (d.elevation_gain_m && d.elevation_gain_m > 0) {
-      stats.push({ lbl: "累计爬升", val: fmtNum(d.elevation_gain_m, 1), unit: "米", color: "var(--apple-teal)" });
-    }
-    if (d.cadence_avg_spm && d.cadence_avg_spm > 0) {
-      stats.push({ lbl: "平均步频", val: fmtNum(d.cadence_avg_spm, 0), unit: "步/分", color: "var(--fit-green)" });
-    }
-    if (d.pace_best_s_per_km && d.pace_best_s_per_km > 0) {
+      if (jrAvgSpeed && jrAvgSpeed > 0) {
+        stats.push({ lbl: "平均跳频", val: fmtNum(jrAvgSpeed, 0), unit: "次/分", color: "var(--fit-cyan)" });
+      }
+      if (d.calories_kcal && d.calories_kcal > 0) {
+        stats.push({ lbl: "动态千卡", val: fmtNum(d.calories_kcal, 0), unit: "千卡", color: METRIC_META.active_energy.colorVar });
+      }
+      if (d.hr_avg && d.hr_avg > 0) {
+        stats.push({ lbl: "平均心率", val: fmtNum(d.hr_avg, 0), unit: "次/分", color: METRIC_META.heart_rate.colorVar });
+      }
+      if (jrMaxSpeed && jrMaxSpeed > 0) {
+        stats.push({ lbl: "最高跳频", val: fmtNum(jrMaxSpeed, 0), unit: "次/分", color: "var(--fit-green)" });
+      }
+      if (jrMaxContinuous) {
+        stats.push({ lbl: "最多连跳", val: fmtNum(jrMaxContinuous, 0), unit: "次", color: "var(--apple-teal)" });
+      }
+      if (jrStumble != null) {
+        stats.push({ lbl: "绊绳次数", val: fmtNum(jrStumble, 0), unit: "次", color: "var(--apple-orange)" });
+      }
+    } else {
+      if (d.distance_m && d.distance_m > 0) {
+        stats.push({ lbl: "总距离", val: (d.distance_m / 1000).toFixed(2), unit: "公里", color: METRIC_META.distance.colorVar });
+      }
       if (isCycling) {
-        stats.push({ lbl: "最佳速度", val: fmtSpeedKmhVal(d.pace_best_s_per_km), unit: "km/h", color: "var(--fit-cyan)" });
-      } else {
+        const avgKmh = paceToSpeedKmh(d.pace_avg_s_per_km)
+          ?? (d.distance_m > 0 && d.duration_s > 0 ? (d.distance_m / d.duration_s) * 3.6 : null);
+        if (avgKmh && avgKmh > 0) {
+          stats.push({ lbl: "平均速度", val: avgKmh.toFixed(1), unit: "km/h", color: "var(--fit-cyan)" });
+        }
+      } else if (d.pace_avg_s_per_km && d.pace_avg_s_per_km > 0) {
         stats.push({
-          lbl: "最佳配速",
-          val: isSwimming ? fmtSwimPaceNoUnit(d.pace_best_s_per_km) : fmtPaceNoUnit(d.pace_best_s_per_km),
+          lbl: "平均配速",
+          val: isSwimming ? fmtSwimPaceNoUnit(d.pace_avg_s_per_km) : fmtPaceNoUnit(d.pace_avg_s_per_km),
           unit: isSwimming ? "/百米" : "/公里",
           color: "var(--fit-cyan)",
         });
+      }
+      if (d.calories_kcal && d.calories_kcal > 0) {
+        stats.push({ lbl: "动态千卡", val: fmtNum(d.calories_kcal, 0), unit: "千卡", color: METRIC_META.active_energy.colorVar });
+      }
+      if (d.hr_avg && d.hr_avg > 0) {
+        stats.push({ lbl: "平均心率", val: fmtNum(d.hr_avg, 0), unit: "次/分", color: METRIC_META.heart_rate.colorVar });
+      }
+      if (d.elevation_gain_m && d.elevation_gain_m > 0) {
+        stats.push({ lbl: "累计爬升", val: fmtNum(d.elevation_gain_m, 1), unit: "米", color: "var(--apple-teal)" });
+      }
+      if (d.cadence_avg_spm && d.cadence_avg_spm > 0) {
+        stats.push({ lbl: "平均步频", val: fmtNum(d.cadence_avg_spm, 0), unit: "步/分", color: "var(--fit-green)" });
+      }
+      if (d.pace_best_s_per_km && d.pace_best_s_per_km > 0) {
+        if (isCycling) {
+          stats.push({ lbl: "最佳速度", val: fmtSpeedKmhVal(d.pace_best_s_per_km), unit: "km/h", color: "var(--fit-cyan)" });
+        } else {
+          stats.push({
+            lbl: "最佳配速",
+            val: isSwimming ? fmtSwimPaceNoUnit(d.pace_best_s_per_km) : fmtPaceNoUnit(d.pace_best_s_per_km),
+            unit: isSwimming ? "/百米" : "/公里",
+            color: "var(--fit-cyan)",
+          });
+        }
       }
     }
 
@@ -17759,7 +17915,9 @@
     }
     if (tm.vo2max) addBadge("最大摄氧量", fmtNum(tm.vo2max, 1));
 
-    const priority=["锻炼时长","总距离",isCycling?"平均速度":"平均配速","平均心率"];
+    const priority = isJumpRope
+      ? ["锻炼时长", "跳绳次数", "平均跳频", "平均心率"]
+      : ["锻炼时长", "总距离", isCycling ? "平均速度" : "平均配速", "平均心率"];
     stats.sort((a,b)=>(priority.includes(a.lbl)?priority.indexOf(a.lbl):10)-(priority.includes(b.lbl)?priority.indexOf(b.lbl):10));
     const lastRowThreshold = stats.length - (stats.length % 2 === 0 ? 2 : 1);
     $("wo-apple-header-card").innerHTML = `
@@ -17900,14 +18058,38 @@
       $("wo-gpx-btn-mobile").classList.add("hidden");
     }
 
-    // 3. Heart Rate Curve SVG + 5 HRR Zones
+    // 3. Heart Rate Curve SVG + 5 HRR Zones Ring (matching Sleep Ring aesthetic)
     const hrSeries = d.hr_series || [];
     const hrZones = d.hr_zones || [];
     const hrCard = $("wo-hr-card");
     if (hrSeries.length > 1 || hrZones.length > 0) {
       hrCard.classList.remove("hidden");
-      const defaultHrLbl = `均 ${fmtNum(d.hr_avg, 0)} · 最高 ${fmtNum(d.hr_max, 0)} 次/分`;
-      const maxZoneSec = Math.max(...hrZones.map((z) => z.duration_s), 1);
+      const defaultHrLbl = `均 ${fmtNum(d.hr_avg, 0)} · 最高 ${fmtNum(d.hr_max, 0)} bpm`;
+      const totZoneSec = hrZones.reduce((sum, z) => sum + Math.max(0, Number(z.duration_s || 0)), 0);
+      const activeZoneCount = hrZones.filter((z) => Number(z.duration_s || 0) > 0).length;
+      let zOffset = 0;
+      const zoneRingSegments = totZoneSec > 0
+        ? hrZones.map((z) => {
+            const dur = Math.max(0, Number(z.duration_s || 0));
+            const pct = (dur / totZoneSec) * 100;
+            if (pct <= 0) return "";
+            const gap = activeZoneCount <= 1 ? 0 : Math.min(3.3, pct * 0.8);
+            const seg = `<circle cx="64" cy="64" r="50" pathLength="100" stroke="${z.color}"
+              stroke-dasharray="${(pct - gap).toFixed(3)} 100" stroke-dashoffset="${(-zOffset - gap / 2).toFixed(3)}"/>`;
+            zOffset += pct;
+            return seg;
+          }).join("")
+        : "";
+      const ringCenterCaption = d.hr_avg > 0 ? "平均心率" : "区间时长";
+      const ringCenterVal = d.hr_avg > 0 ? `${fmtNum(d.hr_avg, 0)} bpm` : fmtDurationSec(totZoneSec);
+      const zoneLegendHtml = hrZones.map((z) => {
+        const dur = Math.max(0, Number(z.duration_s || 0));
+        const pct = totZoneSec > 0 ? Math.round((dur / totZoneSec) * 100) : 0;
+        return `<div class="${dur <= 0 ? "is-zero" : ""}" title="${escapeHtml(`${z.name} ${z.range_bpm} bpm`)}">
+          <dt><span class="sleep-ring-dot" style="background:${z.color}"></span>${escapeHtml(z.name)}</dt>
+          <dd><span class="sleep-ring-dur">${fmtDurationSec(dur)}</span><span class="sleep-ring-pct">${pct}%</span></dd>
+        </div>`;
+      }).join("");
 
       hrCard.innerHTML = `
         <div class="card-header" style="margin-bottom:8px;">
@@ -17921,23 +18103,18 @@
         ${
           hrZones.length
             ? `
-          <div class="hr-zones-list">
-            ${hrZones
-              .map(
-                (z) => `
-              <div class="hr-zone-row">
-                <div class="hr-zone-meta">
-                  <div class="hr-zone-name" style="color:${z.color}">区间 ${z.zone} · ${escapeHtml(z.name)}</div>
-                  <div class="hr-zone-bpm">${escapeHtml(z.range_bpm)} bpm</div>
-                </div>
-                <div class="hr-zone-track">
-                  <div class="hr-zone-fill" style="width:${z.duration_s > 0 ? Math.max(4, Math.round((z.duration_s / maxZoneSec) * 100)) : 0}%;background:${z.color};opacity:${z.duration_s > 0 ? 1 : 0}"></div>
-                </div>
-                <div class="hr-zone-dur">${fmtDurationSec(z.duration_s)}</div>
-              </div>
-            `
-              )
-              .join("")}
+          <div class="hr-zones-ring-wrap">
+            <div class="sleep-ring-section">
+              <svg class="bc-donut sleep-ring-svg" viewBox="0 0 128 128" role="img" aria-label="心率区间时长占比环形图">
+                <g transform="rotate(-90 64 64)" fill="none" stroke-width="9" stroke-linecap="round">
+                  <circle cx="64" cy="64" r="50" stroke="var(--border)"/>
+                  ${zoneRingSegments}
+                </g>
+                <text x="64" y="57" class="bc-donut-caption">${escapeHtml(ringCenterCaption)}</text>
+                <text x="64" y="76" class="bc-donut-total sleep-ring-total-sm">${escapeHtml(ringCenterVal)}</text>
+              </svg>
+              <dl class="bc-comp-legend sleep-ring-legend hr-zone-ring-legend">${zoneLegendHtml}</dl>
+            </div>
           </div>
         `
             : ""
@@ -18094,14 +18271,64 @@
       }
     }
 
-    const recovery=$("wo-recovery");
-    const measured=d.recovery || [];
-    recovery.classList.toggle("hidden",!measured.some(p=>p.target>0));
-    const end=measured.find(p=>p.target===0);
-    recovery.innerHTML='<h3 class="card-title">运动后心率恢复</h3>'+measured.map(pt=>{
-      const delta=end && pt.target>0 ? " · "+(end.hr>=pt.hr?"下降 ":"上升 ")+Math.abs(end.hr-pt.hr)+" 次/分":"";
-      return `<div class="kv-row"><span>${pt.offset>=0?"结束后":"结束前"} ${Math.abs(pt.offset)} 秒</span><strong>${pt.hr} bpm${delta}</strong></div>`;
-    }).join("");
+    const recovery = $("wo-recovery");
+    const measured = d.recovery || [];
+    const recSeries = d.recovery_series || [];
+    const showRecovery = measured.some((pt) => pt.target > 0) || recSeries.length > 1;
+    recovery.classList.toggle("hidden", !showRecovery);
+    if (showRecovery) {
+      const endPt = measured.find((pt) => pt.target === 0);
+      const endHr = endPt ? Number(endPt.hr) : (recSeries.length ? Number(recSeries[0].hr) : null);
+      const pt1m = measured.find((pt) => pt.target === 60);
+      const pt2m = measured.find((pt) => pt.target === 120);
+      const pillRef = pt1m || pt2m;
+      let pillHtml = "";
+      if (pillRef && endHr != null) {
+        const diff = Math.round(pillRef.hr - endHr);
+        const sign = diff > 0 ? "+" : "";
+        const lbl = pillRef.target === 60 ? "1分恢复" : "2分恢复";
+        pillHtml = `<span class="status-pill workout-readout-pill"><span>${lbl}</span>${sign}${diff} bpm</span>`;
+      } else if (recSeries.length) {
+        const minRec = Math.min(...recSeries.map((s) => Number(s.hr)));
+        pillHtml = `<span class="status-pill workout-readout-pill"><span>最低</span>${Math.round(minRec)} bpm</span>`;
+      }
+      const minRecHr = recSeries.length ? Math.min(...recSeries.map((s) => Number(s.hr))) : null;
+      const defaultRecLbl = endHr != null && minRecHr != null
+        ? `结束 ${Math.round(endHr)} · 最低 ${Math.round(minRecHr)} bpm`
+        : "运动后心率回落曲线";
+      const stripCols = measured.map((pt) => {
+        const lbl = pt.target === 0 ? "结束时" : `${pt.target / 60} 分钟`;
+        const diff = endHr != null ? Math.round(pt.hr - endHr) : 0;
+        const sub = pt.target === 0
+          ? "基准心率"
+          : diff < 0
+            ? `降 ${Math.abs(diff)} bpm`
+            : diff > 0
+              ? `升 ${diff} bpm`
+              : "持平";
+        return `
+          <div>
+            <div class="apple-stat-lbl">${escapeHtml(lbl)}</div>
+            <div class="apple-stat-val">${pt.hr}<span class="fit-stat-unit">bpm</span></div>
+            <div class="apple-stat-sub">${escapeHtml(sub)}</div>
+          </div>
+        `;
+      }).join("");
+      recovery.innerHTML = `
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-red)"></span>运动后心率恢复</h3>
+            <p id="wo-rec-scrub-label" class="card-note" data-default="${escapeHtml(defaultRecLbl)}">${escapeHtml(defaultRecLbl)}</p>
+          </div>
+          ${pillHtml}
+        </div>
+        ${recSeries.length > 1 ? '<div id="wo-rec-svg-wrap" class="svg-chart-wrap" style="margin-bottom:10px;"></div>' : ""}
+        ${measured.length ? `<div class="apple-stat-strip wo-recovery-strip ${measured.length === 2 ? "cols-2" : ""}">${stripCols}</div>` : ""}
+      `;
+      if (recSeries.length > 1) {
+        drawWorkoutRecoveryHrSvg($("wo-rec-svg-wrap"), recSeries, endHr, p);
+      }
+    }
     if(splits.length>5){
       const extra=[...splitsCard.querySelectorAll(".split-row")].slice(5);
       const drawer = document.createElement("div");
@@ -18124,23 +18351,27 @@
       toggle.onclick = () => set(!drawer.classList.contains("open"));
       splitsCard.append(toggle);
     }
-    // 4b. Running Cadence Curve Card (步频走势图)
+    // 4b. Running Cadence / Jump Rope Frequency Curve Card (步频/跳频走势图)
     const cadSeries = d.cadence_series || [];
     const cadCard = $("wo-cadence-card");
     if (cadCard) {
       if (cadSeries.length > 1) {
         cadCard.classList.remove("hidden");
         const cadVals = cadSeries.map((s) => Number(s.spm));
-        const avgCad = d.cadence_avg_spm || Math.round(cadVals.reduce((a, b) => a + b, 0) / cadVals.length);
-        const maxCad = d.cadence_best_spm || Math.max(...cadVals);
-        const defaultCadLbl = `平均 ${fmtNum(avgCad, 0)} · 最高 ${fmtNum(maxCad, 0)} 步/分`;
+        const seriesMaxCad = Math.max(...cadVals);
+        const avgCad = (isJumpRope ? jrAvgSpeed : d.cadence_avg_spm) || Math.round(cadVals.reduce((a, b) => a + b, 0) / cadVals.length);
+        const maxCad = isJumpRope ? Math.max(seriesMaxCad, jrMaxSpeed || 0) : (d.cadence_best_spm || seriesMaxCad);
+        const cadTitle = isJumpRope ? "跳频走势" : "步频走势";
+        const cadUnit = isJumpRope ? "次/分" : "步/分";
+        const cadPillUnit = isJumpRope ? "次/分" : "spm";
+        const defaultCadLbl = `均 ${fmtNum(avgCad, 0)} · 最高 ${fmtNum(maxCad, 0)} ${cadUnit}`;
         cadCard.innerHTML = `
           <div class="card-header" style="margin-bottom:8px;">
             <div>
-              <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-green)"></span>步频走势</h3>
+              <h3 class="card-title"><span class="dot-badge" style="background:var(--fit-green)"></span>${cadTitle}</h3>
               <p id="wo-cad-scrub-label" class="card-note" data-default="${escapeHtml(defaultCadLbl)}">${escapeHtml(defaultCadLbl)}</p>
             </div>
-            <span class="status-pill workout-readout-pill"><span>最高</span>${fmtNum(maxCad, 0)} spm</span>
+            <span class="status-pill workout-readout-pill"><span>最高</span>${fmtNum(maxCad, 0)} ${cadPillUnit}</span>
           </div>
           <div id="wo-cad-svg-wrap" class="svg-chart-wrap"></div>
         `;
@@ -18149,14 +18380,14 @@
           getX: (s) => s.elapsed_s,
           getY: (s) => s.spm,
           color: p.green,
-          fallbackMin: 130,
+          fallbackMin: isJumpRope ? 60 : 130,
           fallbackMax: 200,
-          refLine: 180,
+          refLine: avgCad,
           refColor: p.text2,
-          refLabel: "180 步/分",
-          cursorPrefix: "wo-cad",
+          refLabel: `均值 ${fmtNum(avgCad, 0)} ${cadUnit}`,
+          cursorPrefix: isJumpRope ? "wo-skip-cad" : "wo-cad",
           readoutElId: "wo-cad-scrub-label",
-          formatScrub: (s, val) => `${s.time} · ${Math.round(val)} 步/分`,
+          formatScrub: (s, val) => `${s.time} · ${Math.round(val)} ${cadUnit}`,
         }, p);
       } else {
         cadCard.classList.add("hidden");
@@ -18305,22 +18536,24 @@
       }
     }
 
-    // 5. Elevation Profile SVG + Running Dynamics Card
-    const hasEle = pts.some((pt) => pt.ele_m !== null && pt.ele_m !== undefined);
+    // 5. Elevation Profile SVG + Running Dynamics Card (hidden for jump rope to avoid duplicating header stats)
+    const hasEle = !isJumpRope && pts.some((pt) => pt.ele_m !== null && pt.ele_m !== undefined);
     const dynRows = [];
-    const avgGctNum = dyn.avg_gct_ms || dyn.mAvgGroundContactTime || d.avg_gct_ms;
-    const avgVoNum = dyn.avg_v_osc_cm ?? (dyn.mAvgVerticalOscillation ? Number(dyn.mAvgVerticalOscillation) / 10 : null);
-    if (avgGctNum) dynRows.push({ label: "平均触地时间", value: `${Math.round(avgGctNum)} 毫秒` });
-    if (avgVoNum) dynRows.push({ label: "平均垂直振幅", value: `${fmtNum(avgVoNum, 1)} 厘米` });
-    if (dyn.avg_gc_tb != null) {
-      const lPct = Number(dyn.avg_gc_tb);
-      dynRows.push({ label: "左右触地平衡", value: `左 ${lPct.toFixed(1)}% / 右 ${(100 - lPct).toFixed(1)}%` });
+    if (!isJumpRope) {
+      const avgGctNum = dyn.avg_gct_ms || dyn.mAvgGroundContactTime || d.avg_gct_ms;
+      const avgVoNum = dyn.avg_v_osc_cm ?? (dyn.mAvgVerticalOscillation ? Number(dyn.mAvgVerticalOscillation) / 10 : null);
+      if (avgGctNum) dynRows.push({ label: "平均触地时间", value: `${Math.round(avgGctNum)} 毫秒` });
+      if (avgVoNum) dynRows.push({ label: "平均垂直振幅", value: `${fmtNum(avgVoNum, 1)} 厘米` });
+      if (dyn.avg_gc_tb != null) {
+        const lPct = Number(dyn.avg_gc_tb);
+        dynRows.push({ label: "左右触地平衡", value: `左 ${lPct.toFixed(1)}% / 右 ${(100 - lPct).toFixed(1)}%` });
+      }
+      if (d.steps) dynRows.push({ label: "总步数", value: `${fmtNum(d.steps)} 步` });
+      if (d.cadence_best_spm) dynRows.push({ label: "最高步频", value: `${fmtNum(d.cadence_best_spm, 0)} 步/分` });
     }
-    if (d.steps) dynRows.push({ label: "总步数", value: `${fmtNum(d.steps)} 步` });
-    if (d.cadence_best_spm) dynRows.push({ label: "最高步频", value: `${fmtNum(d.cadence_best_spm, 0)} 步/分` });
 
     const eleCard = $("wo-ele-card");
-    if (hasEle || dynRows.length > 0) {
+    if (!isJumpRope && (hasEle || dynRows.length > 0)) {
       eleCard.classList.remove("hidden");
       const ep = d.elevation_profile || {};
       const eleSub = ep.min_ele_m != null ? `海拔 ${ep.min_ele_m} ~ ${ep.max_ele_m} m · 爬升 ${fmtNum(d.elevation_gain_m, 1)} m` : "运行动态细节";
