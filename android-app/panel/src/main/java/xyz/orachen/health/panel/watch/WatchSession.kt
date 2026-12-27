@@ -1042,6 +1042,7 @@ internal class WatchSession(
                     System.nanoTime() < detailDeadlineNanos
                 ) {
                     val heartRates = java.util.TreeMap<Long, Int>()
+                    val cadences = java.util.TreeMap<Long, Int>()
                     for (page in nextPage until pages) {
                         try {
                             if (
@@ -1056,7 +1057,7 @@ internal class WatchSession(
                                 "同步运动心率明细 ${index + 1}/${ids.size} " +
                                     "第 ${page + 1}/${workout.dataCount} 页",
                             )
-                            val samples = WatchWorkoutProtocol.heartRatePage(
+                            val detailPage = WatchWorkoutProtocol.detailPage(
                                 requestService(
                                     WatchWorkoutProtocol.SERVICE,
                                     WatchWorkoutProtocol.DATA,
@@ -1067,6 +1068,7 @@ internal class WatchSession(
                                 page,
                                 summary,
                             )
+                            val samples = detailPage.heartRates
                             if (detailSamples + heartRates.size + samples.size > MAX_TOTAL_WORKOUT_HEART_RATE_SAMPLES) break
                             for (sample in samples) {
                                 val previous = heartRates.putIfAbsent(
@@ -1076,6 +1078,9 @@ internal class WatchSession(
                                 if (previous != null && previous != sample.bpm) {
                                     throw WatchProtocolException("运动心率重复时间值冲突")
                                 }
+                            }
+                            for (sample in detailPage.cadences) {
+                                cadences.putIfAbsent(sample.startMs, sample.spm)
                             }
                             nextPage = page + 1
                         } catch (error: WatchProtocolException) {
@@ -1087,9 +1092,20 @@ internal class WatchSession(
                         }
                     }
                     val accepted = heartRates.entries.map { WatchWorkoutHeartRate(it.key, it.value) }
+                    val acceptedCadences = cadences.entries.map { WatchWorkoutCadence(it.key, it.value) }
+                    val cadenceAvg = summary.cadenceAvgSpm ?: acceptedCadences
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { list -> kotlin.math.round(list.map { it.spm }.average()).toInt() }
+                    val cadenceBest = acceptedCadences.maxOfOrNull { it.spm } ?: summary.cadenceBestSpm
                     detailSamples += accepted.size
                     if (accepted.isNotEmpty()) workoutsWithHeartRate++
-                    summary.copy(heartRates = accepted, heartRatesComplete = nextPage == pages)
+                    summary.copy(
+                        heartRates = accepted,
+                        heartRatesComplete = nextPage == pages,
+                        cadenceAvgSpm = cadenceAvg,
+                        cadenceBestSpm = cadenceBest,
+                        cadences = acceptedCadences,
+                    )
                 } else {
                     summary
                 }

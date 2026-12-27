@@ -59,8 +59,8 @@ SPORT_NAMES: dict[int, str] = {
     274: "登山",
     280: "越野跑",
     281: "划船机",
-    282: "跳绳",
-    283: "自由训练",
+    282: "自由训练",
+    283: "跳绳",
     10001: "HIIT",
 }
 
@@ -477,13 +477,17 @@ def _parse_workout_track(
     bytes | None,        # track_points_gz_b64 (str actually)
     int,                 # has_gps
     int,                 # gps_point_count
+    list[list[Any]],     # hr_series
+    list[list[Any]],     # recovery_hr_series
 ]:
     if not raw_text:
-        return None, [], 0, [], None, 0, 0
+        return None, [], 0, [], None, 0, 0, [], []
 
     splits: list[dict[str, str]] = []
     sr_pairs: list[tuple[int, int]] = []
+    scp_pairs: list[tuple[int, int]] = []
     hr_pairs: list[tuple[int, int]] = []
+    recovery_hr_pairs: list[tuple[int, int]] = []
     alti_pairs: list[tuple[int, float]] = []
     lbs_raw: list[tuple[int, float, float, float]] = []
     rp_count = 0
@@ -506,12 +510,28 @@ def _parse_workout_track(
                     sr_pairs.append((ts_ms, spm))
             except (KeyError, ValueError):
                 pass
+        elif tp == "scp":
+            try:
+                ts_ms = int(float(kv["k"]))
+                spm = int(float(kv["v"]))
+                if 0 < spm <= 400:
+                    scp_pairs.append((ts_ms, spm))
+            except (KeyError, ValueError):
+                pass
         elif tp == "h-r":
             try:
                 ts_ms = int(float(kv["k"]))
                 hr = int(float(kv["v"]))
-                if hr > 0:
+                if 0 < hr <= 250:
                     hr_pairs.append((ts_ms, hr))
+            except (KeyError, ValueError):
+                pass
+        elif tp == "r-r-h":
+            try:
+                ts_ms = int(float(kv["k"]))
+                hr = int(float(kv["v"]))
+                if 0 < hr <= 250:
+                    recovery_hr_pairs.append((ts_ms, hr))
             except (KeyError, ValueError):
                 pass
         elif tp == "alti":
@@ -548,12 +568,23 @@ def _parse_workout_track(
                 pass
 
     sr_pairs.sort(key=lambda x: x[0])
+    scp_pairs.sort(key=lambda x: x[0])
     hr_pairs.sort(key=lambda x: x[0])
+    recovery_hr_pairs.sort(key=lambda x: x[0])
     alti_pairs.sort(key=lambda x: x[0])
 
+    cad_src = sr_pairs if sr_pairs else scp_pairs
     cadence_series = [
         [round((ts - start_ms) / 1000.0, 1), spm]
-        for ts, spm in sr_pairs
+        for ts, spm in cad_src
+    ]
+    hr_series = [
+        [round((ts - start_ms) / 1000.0, 1), hr]
+        for ts, hr in hr_pairs
+    ]
+    recovery_hr_series = [
+        [ts, hr]
+        for ts, hr in recovery_hr_pairs
     ]
 
     track_gz_b64: str | None = None
@@ -591,7 +622,17 @@ def _parse_workout_track(
             gps_count = len(pts)
 
     splits_json = json.dumps(splits, ensure_ascii=False) if splits else None
-    return splits_json, cadence_series, rp_count, posture_series, track_gz_b64, has_gps, gps_count
+    return (
+        splits_json,
+        cadence_series,
+        rp_count,
+        posture_series,
+        track_gz_b64,
+        has_gps,
+        gps_count,
+        hr_series,
+        recovery_hr_series,
+    )
 
 
 def extract_workouts(
@@ -711,11 +752,60 @@ def extract_workouts(
             continue
 
         raw_text = _decode_sequence_text(r["data"])
-        splits_json, cadence_series, rp_count, posture_series, track_gz_b64, has_gps, gps_count = (
-            _parse_workout_track(raw_text, start_ms, include_gps)
-        )
+        (
+            splits_json,
+            cadence_series,
+            rp_count,
+            posture_series,
+            track_gz_b64,
+            has_gps,
+            gps_count,
+            hr_series,
+            recovery_hr_series,
+        ) = _parse_workout_track(raw_text, start_ms, include_gps)
 
         dyn: dict[str, Any] = {}
+        is_jump_rope = sport_id == 283
+        if is_jump_rope or any(k in ext for k in ("skipNum", "skipSpeed", "maxSkippingTimes", "stumblingRope")):
+            skip_num_val = _clean_float(ext.get("skipNum"), min_v=0.0, max_v=200000.0)
+            skip_num = int(round(skip_num_val)) if skip_num_val is not None and skip_num_val > 0 else None
+            if skip_num is None and steps is not None and steps > 0:
+                skip_num = steps
+            if skip_num is not None:
+                dyn["skip_num"] = skip_num
+                if steps is None or steps <= 0:
+                    steps = skip_num
+
+            skip_speed_val = _clean_float(ext.get("skipSpeed"), min_v=1.0, max_v=400.0)
+            if skip_speed_val is not None:
+                cadence_avg = skip_speed_val
+            elif cadence_avg is None and skip_num and duration_s > 0:
+                est_speed = round(skip_num * 60.0 / duration_s, 1)
+                if 1.0 <= est_speed <= 400.0:
+                    cadence_avg = est_speed
+            if cadence_avg is not None and cadence_avg > 0:
+                dyn["skip_speed_avg"] = round(cadence_avg, 1)
+
+            series_max_cad = max((pt[1] for pt in cadence_series if len(pt) >= 2 and pt[1] > 0), default=None)
+            if series_max_cad is not None:
+                cadence_best = float(series_max_cad)
+            elif cadence_best is not None and cadence_avg is not None and cadence_best < cadence_avg:
+                cadence_best = None
+            if cadence_best is not None and cadence_best > 0:
+                dyn["skip_speed_max"] = round(cadence_best, 1)
+
+            max_skip_val = _clean_float(ext.get("maxSkippingTimes"), min_v=1.0, max_v=200000.0)
+            if max_skip_val is not None:
+                dyn["max_skipping_times"] = int(round(max_skip_val))
+
+            stumble_val = _clean_float(ext.get("stumblingRope"), min_v=0.0, max_v=100000.0)
+            if stumble_val is not None:
+                dyn["stumbling_rope"] = int(round(stumble_val))
+
+            active_cal_raw = _clean_float(ext.get("activeCalorie"), min_v=0.0)
+            if active_cal_raw is not None and active_cal_raw > 0:
+                dyn["active_calories_kcal"] = round(active_cal_raw / 1000.0, 2)
+
         if avg_gct_ms is not None:
             dyn["mAvgGroundContactTime"] = int(avg_gct_ms)
         if md.get("paceMap"):
@@ -746,6 +836,10 @@ def extract_workouts(
             dyn["recovery_time_min"] = int(wear["recovery_time"])
         if cadence_series:
             dyn["cadence_series"] = cadence_series
+        if not has_gps and hr_series:
+            dyn["hr_series"] = hr_series
+        if recovery_hr_series:
+            dyn["recovery_hr_series"] = recovery_hr_series
         if rp_count > 0:
             dyn["rp_samples_count"] = rp_count
         if posture_series:

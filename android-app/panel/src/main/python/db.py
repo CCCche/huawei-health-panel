@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -370,6 +371,7 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
                 "altitude_min_m", "altitude_avg_m", "altitude_max_m", "altitude_last_m"):
         if col not in existing:
             con.execute(f"ALTER TABLE daily_summary ADD COLUMN {col} REAL;")
+    con.execute("UPDATE workouts SET sport_name = '跳绳' WHERE sport_type_id = 283 AND sport_name != '跳绳';")
     con.commit()
 
 
@@ -643,6 +645,21 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
 
         workout_rows = payload.get("workouts") or []
         if workout_rows:
+            start_ids = [row.get("start_ms") for row in workout_rows if row.get("start_ms") is not None]
+            existing_dyn: dict[int, dict[str, Any]] = {}
+            if start_ids:
+                placeholders = ",".join("?" for _ in start_ids)
+                for r in con.execute(
+                    f"SELECT start_ms, running_dynamics_json FROM workouts WHERE start_ms IN ({placeholders});",
+                    start_ids,
+                ):
+                    if r["running_dynamics_json"]:
+                        try:
+                            parsed = json.loads(r["running_dynamics_json"])
+                            if isinstance(parsed, dict):
+                                existing_dyn[int(r["start_ms"])] = parsed
+                        except Exception:
+                            pass
             sql = _build_upsert_sql(
                 "workouts",
                 WORKOUT_COLS,
@@ -662,6 +679,18 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 b64 = row_copy.pop("track_points_gz_b64", None)
                 if b64 and not row_copy.get("track_points_gz"):
                     row_copy["track_points_gz"] = base64.b64decode(b64)
+                st_ms = row_copy.get("start_ms")
+                if st_ms is not None and int(st_ms) in existing_dyn and row_copy.get("running_dynamics_json"):
+                    try:
+                        incoming_dyn = json.loads(row_copy["running_dynamics_json"])
+                        if isinstance(incoming_dyn, dict):
+                            merged_dyn = dict(existing_dyn[int(st_ms)])
+                            for k, v in incoming_dyn.items():
+                                if v is not None and (not isinstance(v, list) or len(v) > 0):
+                                    merged_dyn[k] = v
+                            row_copy["running_dynamics_json"] = json.dumps(merged_dyn, ensure_ascii=False)
+                    except Exception:
+                        pass
                 vals.append(tuple(row_copy.get(c, now_ms if c == "updated_at_ms" else None) for c in WORKOUT_COLS))
             con.executemany(sql, vals)
             counts["workouts"] = len(vals)

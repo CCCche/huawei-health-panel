@@ -2118,7 +2118,7 @@ def get_overview(db_path: str | Path, days: int = 30) -> dict[str, Any]:
                 """
                 SELECT start_ms AS workout_id, date, start_iso,
                        ROUND(duration_s, 1) AS duration_s,
-                       sport_type_id, sport_name, distance_m, calories_kcal, hr_avg, pace_avg_s_per_km, has_gps
+                       sport_type_id, sport_name, distance_m, calories_kcal, steps, hr_avg, pace_avg_s_per_km, has_gps
                 FROM workouts
                 ORDER BY start_ms DESC
                 LIMIT 5;
@@ -2447,14 +2447,18 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
         "splits": [],
         "running_dynamics": {},
         "training_metrics": {},
+        "jump_rope": None,
         "cadence_series": [],
         "posture_series": [],
         "elevation_profile": None,
         "gps_track": [],
         "hr_series": [],
         "hr_zones": [],
+        "recovery_series": [],
     }
     start_ms = int(row["start_ms"])
+    dyn_hr_samples: list[tuple[int, float]] = []
+    dyn_recovery_samples: list[tuple[int, float]] = []
     if row["splits_json"]:
         try:
             detail["splits"] = json.loads(row["splits_json"])
@@ -2466,6 +2470,8 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
             if isinstance(dyn, dict):
                 raw_cad = dyn.pop("cadence_series", None)
                 raw_post = dyn.pop("posture_series", None)
+                raw_hr_dyn = dyn.pop("hr_series", None)
+                raw_rec_dyn = dyn.pop("recovery_hr_series", None)
                 detail["running_dynamics"] = dyn
                 tr_meta = {}
                 for k in ("vo2max", "training_load", "aerobic_te", "anaerobic_te", "recovery_time_min", "running_index"):
@@ -2482,6 +2488,19 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
                                 "time": dt.datetime.fromtimestamp(t_ms / 1000.0, tz=TZ_PLUS8).strftime("%H:%M:%S"),
                                 "spm": int(pt[1]),
                             })
+                if isinstance(raw_hr_dyn, list):
+                    for pt in raw_hr_dyn:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2 and pt[1] is not None:
+                            hr_v = float(pt[1])
+                            if 1 <= hr_v <= 250:
+                                t_ms = start_ms + int(round(float(pt[0]) * 1000))
+                                dyn_hr_samples.append((t_ms, hr_v))
+                if isinstance(raw_rec_dyn, list):
+                    for pt in raw_rec_dyn:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2 and pt[1] is not None:
+                            hr_v = float(pt[1])
+                            if 1 <= hr_v <= 250:
+                                dyn_recovery_samples.append((int(pt[0]), hr_v))
                 if isinstance(raw_post, list):
                     for pt in raw_post:
                         if isinstance(pt, (list, tuple)) and len(pt) >= 4:
@@ -2499,6 +2518,40 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
                             })
         except Exception:
             pass
+
+    dyn_cur = detail["running_dynamics"]
+    is_jump_rope = (
+        int(row["sport_type_id"] or 0) == 283
+        or "跳绳" in str(row["sport_name"] or "")
+        or any(k in dyn_cur for k in ("skip_num", "max_skipping_times", "stumbling_rope"))
+    )
+    if is_jump_rope:
+        skip_num = dyn_cur.get("skip_num")
+        if skip_num is None and row["steps"] and int(row["steps"]) > 0:
+            skip_num = int(row["steps"])
+        avg_speed = dyn_cur.get("skip_speed_avg")
+        if avg_speed is None and row["cadence_avg_spm"] and float(row["cadence_avg_spm"]) > 0:
+            avg_speed = round(float(row["cadence_avg_spm"]), 1)
+        if avg_speed is None and skip_num and row["duration_s"] and float(row["duration_s"]) > 0:
+            est_spd = round(float(skip_num) * 60.0 / float(row["duration_s"]), 1)
+            if 1.0 <= est_spd <= 400.0:
+                avg_speed = est_spd
+        series_max_spm = max((pt["spm"] for pt in detail["cadence_series"] if pt.get("spm")), default=None)
+        max_speed = series_max_spm if series_max_spm is not None else dyn_cur.get("skip_speed_max")
+        if max_speed is None and row["cadence_best_spm"] and float(row["cadence_best_spm"]) > 0:
+            cand_max = round(float(row["cadence_best_spm"]), 1)
+            if avg_speed is None or cand_max >= float(avg_speed):
+                max_speed = cand_max
+        detail["cadence_avg_spm"] = avg_speed
+        detail["cadence_best_spm"] = max_speed
+        detail["jump_rope"] = {
+            "skip_num": int(skip_num) if skip_num is not None else None,
+            "avg_speed": round(float(avg_speed), 1) if avg_speed is not None else None,
+            "max_speed": round(float(max_speed), 1) if max_speed is not None else None,
+            "max_skipping_times": int(dyn_cur["max_skipping_times"]) if dyn_cur.get("max_skipping_times") is not None else None,
+            "stumbling_rope": int(dyn_cur["stumbling_rope"]) if dyn_cur.get("stumbling_rope") is not None else None,
+            "active_calories_kcal": round(float(dyn_cur["active_calories_kcal"]), 1) if dyn_cur.get("active_calories_kcal") is not None else None,
+        }
 
     raw_pts: list[Any] = []
     track_hrs: list[tuple[int, float]] = []
@@ -2584,7 +2637,14 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
         ]
 
     # Build workout-wide HR series & Apple Watch 5-zone Karvonen distribution
-    hr_samples = track_hrs if len(track_hrs) >= 5 else (vp_hr if vp_hr else track_hrs)
+    if len(track_hrs) >= 5:
+        hr_samples = track_hrs
+    elif len(dyn_hr_samples) >= 2:
+        hr_samples = dyn_hr_samples
+    elif vp_hr:
+        hr_samples = vp_hr
+    else:
+        hr_samples = track_hrs or dyn_hr_samples
     if hr_samples:
         rhr = float(rhr_row["rhr"]) if rhr_row and rhr_row["rhr"] else 62.0
         max_db = float(rhr_row["hrmax"]) if rhr_row and rhr_row["hrmax"] else 185.0
@@ -2636,6 +2696,7 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
         ]
 
     recovery_points = [(int(r["ts_ms"]), float(r["value"])) for r in recovery]
+    recovery_points.extend(dyn_recovery_samples)
     recovery_points.extend((t, v) for t, v in hr_samples if abs(t - end_ms) <= 15000)
     detail["recovery"] = []
     for seconds in (0, 60, 120):
@@ -2643,6 +2704,23 @@ def get_workout_detail_full(db_path: str | Path, workout_id: int, max_points: in
         hit = min(recovery_points, key=lambda item: abs(item[0] - target), default=None)
         if hit and abs(hit[0] - target) <= 15000:
             detail["recovery"].append({"target": seconds, "offset": round((hit[0]-end_ms)/1000), "hr": round(hit[1])})
+
+    raw_rec_series = dyn_recovery_samples if len(dyn_recovery_samples) >= 2 else recovery_points
+    rec_by_ts: dict[int, float] = {}
+    for t_ms, hr_v in raw_rec_series:
+        if end_ms - 15_000 <= t_ms <= end_ms + 180_000 and 1 <= hr_v <= 250:
+            rec_by_ts[int(t_ms)] = float(hr_v)
+    rec_sorted = sorted(rec_by_ts.items())
+    if len(rec_sorted) >= 2 and rec_sorted[-1][0] > end_ms:
+        detail["recovery_series"] = [
+            {
+                "t_ms": t_ms,
+                "offset_s": round(max(0.0, (t_ms - end_ms) / 1000.0), 1),
+                "time": dt.datetime.fromtimestamp(t_ms / 1000.0, tz=TZ_PLUS8).strftime("%H:%M:%S"),
+                "hr": round(hr_v),
+            }
+            for t_ms, hr_v in rec_sorted
+        ]
 
     detail["biomechanics"] = _compute_workout_biomechanics(
         dict(row), raw_pts, hr_samples, detail["cadence_series"], detail["posture_series"], detail["splits"]

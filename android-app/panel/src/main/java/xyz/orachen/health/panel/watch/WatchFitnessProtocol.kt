@@ -172,6 +172,29 @@ internal data class WatchFitnessData(
                         .put("distance_m", workout.distanceM)
                         .put("calories_kcal", workout.caloriesKcal)
                         .put("steps", workout.steps)
+                    workout.cadenceAvgSpm?.let { item.put("cadence_avg_spm", it) }
+                    workout.cadenceBestSpm?.let { item.put("cadence_best_spm", it) }
+                    workout.maxSkippingTimes?.let { item.put("max_skipping_times", it) }
+                    workout.stumblingRope?.let { item.put("stumbling_rope", it) }
+                    workout.trainingLoad?.let { item.put("training_load", it) }
+                    workout.aerobicTe?.let { item.put("aerobic_te", it) }
+                    workout.anaerobicTe?.let { item.put("anaerobic_te", it) }
+                    workout.recoveryTimeMin?.let { item.put("recovery_time_min", it) }
+                    workout.vo2max?.let { item.put("vo2max", it) }
+                    if (workout.recoveryHeartRates.isNotEmpty()) {
+                        item.put(
+                            "recovery_heart_rates",
+                            JSONArray().also { rec ->
+                                for (sample in workout.recoveryHeartRates) {
+                                    rec.put(
+                                        JSONArray()
+                                            .put(sample.startMs)
+                                            .put(sample.bpm),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (workout.heartRatesComplete) item.put("heart_rate_complete", true)
                     if (workout.heartRates.isNotEmpty()) {
                         item.put(
@@ -182,6 +205,20 @@ internal data class WatchFitnessData(
                                         JSONObject()
                                             .put("start_ms", sample.startMs)
                                             .put("bpm", sample.bpm),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    if (workout.cadences.isNotEmpty()) {
+                        item.put(
+                            "cadence_samples",
+                            JSONArray().also { cadences ->
+                                for (sample in workout.cadences) {
+                                    cadences.put(
+                                        JSONObject()
+                                            .put("start_ms", sample.startMs)
+                                            .put("spm", sample.spm),
                                     )
                                 }
                             },

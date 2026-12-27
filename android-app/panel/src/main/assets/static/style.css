@@ -2349,6 +2349,7 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
+  white-space: nowrap;
 }
 
 .fit-stat-val, .wo-tbadge-val {
@@ -2362,6 +2363,7 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   letter-spacing: -0.03em;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fit-stat-unit {
@@ -2400,6 +2402,57 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
+}
+
+.hr-zones-ring-wrap {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.hr-zone-ring-legend {
+  gap: 5px;
+}
+
+.hr-zone-ring-legend > div.is-zero {
+  opacity: 0.48;
+}
+
+.hr-zone-ring-legend .sleep-ring-pct {
+  min-width: 34px;
+}
+
+.wo-recovery-strip {
+  margin: 2px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  gap: 8px;
+}
+
+.wo-recovery-strip > div {
+  min-width: 0;
+}
+
+.wo-recovery-strip .apple-stat-lbl,
+.wo-recovery-strip .apple-stat-val,
+.wo-recovery-strip .apple-stat-sub {
+  white-space: nowrap;
+}
+
+.wo-recovery-strip .apple-stat-val {
+  font-size: 20px;
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.wo-recovery-strip .fit-stat-unit {
+  font-size: 11px;
+  margin-left: 3px;
+}
+
+.wo-recovery-strip .apple-stat-sub {
+  font-size: 11px;
+  margin-top: 2px;
 }
 
 .hr-zone-row {
@@ -2530,10 +2583,27 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
 }
 #wo-ele-card { --metric-label: var(--apple-teal); }
 #wo-biomech-card { --metric-label: var(--apple-indigo); }
+.workout-detail-panel .card-header > div {
+  min-width: 0;
+  flex: 1;
+}
 .workout-detail-panel :is(.card-title, #wo-post-title) {
   color: var(--metric-label);
+  white-space: nowrap;
 }
-.workout-readout-pill { gap: .35em; }
+.workout-detail-panel .card-header .card-note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workout-readout-pill {
+  gap: .35em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.fit-sub-time, .wo-tbadge {
+  white-space: nowrap;
+}
 .workout-detail-panel :is(.split-idx, .drift-delta-txt, .workout-readout-pill > span, #wo-bal-scrub-label, #wo-post-scrub-label) {
   color: var(--text-2);
 }
@@ -2558,8 +2628,9 @@ html[data-theme-mode="system"] #mobile-theme-btn .icon-phone { display: block; }
   flex-wrap: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  padding-bottom: 2px;
-  max-width: 100%;
+  padding: 6px 12px;
+  margin: -6px -12px;
+  max-width: calc(100% + 24px);
 }
 
 .h-scroll-pills::-webkit-scrollbar { display: none; }
@@ -4165,7 +4236,7 @@ button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 
 .chart-mode{display:flex;align-items:center;justify-content:space-between;padding:8px 4px;font-weight:700}
-.compact-training :is(.hr-zones-list,#wo-ele-card .kv-list){display:none}
+.compact-training :is(.hr-zones-list,.hr-zones-ring-wrap,#wo-ele-card .kv-list){display:none}
 .compact-training #wo-ele-card:not(:has(svg)){display:none}
 .compact-training :is(#wo-pace-card,#wo-hr-card,#wo-ele-card,#wo-cadence-card){padding-block:12px}
 .seg-time{display:block;color:var(--text-secondary,#737780);font-variant-numeric:tabular-nums;margin-top:4px}

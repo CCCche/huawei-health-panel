@@ -809,6 +809,6 @@ private val workoutDate = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private val sports = mapOf(
     140 to "力量训练", 210 to "攀岩", 257 to "户外步行", 258 to "户外跑步", 259 to "户外骑行",
     260 to "室内骑行", 262 to "泳池游泳", 264 to "室内跑步", 265 to "椭圆机", 266 to "开放水域游泳",
-    273 to "徒步", 274 to "登山", 280 to "越野跑", 281 to "划船机", 282 to "跳绳", 283 to "自由训练",
+    273 to "徒步", 274 to "登山", 280 to "越野跑", 281 to "划船机", 282 to "自由训练", 283 to "跳绳",
     10001 to "HIIT",
 )
