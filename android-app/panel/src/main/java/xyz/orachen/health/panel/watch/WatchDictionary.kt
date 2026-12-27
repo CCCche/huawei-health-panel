@@ -10,6 +10,14 @@ internal data class WatchDictionarySample(
     val value: Double,
 )
 
+internal data class WatchEmotionSample(
+    val startMs: Long,
+    val endMs: Long,
+    val status: Int?,
+    val valence: Double?,
+    val arousal: Double?,
+)
+
 internal data class WatchDictionaryData(
     val samples: List<WatchDictionarySample>,
 )
@@ -25,12 +33,19 @@ internal enum class WatchDictionaryMetric(
     WRIST_TEMPERATURE(29, 400012, 400012430, "skin_temperature", "腕温"),
     BODY_TEMPERATURE(29, 400011, 400011975, "body_temperature", "推测体温"),
     ALTITUDE(72, 200003, 200003586, "altitude", "全天海拔"),
+    RINGS(154, 300002, 0, "activity_rings", "健身圆环"),
     EMOTION(206, 500031, 500031195, "emotion_status", "情绪健康"),
     OSA(107, 500002, 500002847, "osa_level", "睡眠呼吸暂停"),
 }
 
 internal data class WatchDictionaryPage(
     val samples: List<WatchDictionarySample>,
+    val watermark: Long,
+    val entries: Int,
+)
+
+internal data class WatchDictionaryEmotionPage(
+    val samples: List<WatchEmotionSample>,
     val watermark: Long,
     val entries: Int,
 )
@@ -107,6 +122,30 @@ internal object WatchDictionaryWire {
         )
     }
 
+    /**
+     * Classifies a rejected P2P envelope without retaining endpoint names or payload bytes in
+     * diagnostics. WATCH Air reuses this service for several internal routes; knowing whether a
+     * frame was for another route or for this module separates "no data" from "filtered data".
+     */
+    fun rejectionReason(incoming: WatchFields): String {
+        if (!same(incoming.bytesOrEmpty(3), WATCH)) return "foreign_source"
+        val destination = incoming.bytesOrEmpty(4)
+        if (!same(destination, DATA_SOURCE) && !same(destination, PING_SOURCE)) {
+            return "foreign_destination"
+        }
+        val type = incoming.unsigned(1, -1)
+        if (type != ACK && type != DATA && type != PING) return "type_$type"
+        if (type == DATA &&
+            incoming.has(6) &&
+            !matchesFingerprint(incoming.bytesOrEmpty(6), LOCAL_FINGERPRINT)
+        ) {
+            return "fingerprint"
+        }
+        if (incoming.bytesOrEmpty(2).size != 2) return "sequence"
+        if (incoming.bytesOrEmpty(7).size > 60 * 1024) return "oversized"
+        return "unknown"
+    }
+
     private fun endpoint(type: Int, sequence: Int, source: ByteArray): WatchFields =
         WatchFields()
             .number(1, type)
@@ -128,7 +167,7 @@ internal object WatchDictionaryWire {
         return WatchCrypto.concat(byteArrayOf(1), range.encode())
     }
 
-    private fun compactInteger(value: Int): ByteArray {
+    internal fun compactInteger(value: Int): ByteArray {
         val full = ByteBuffer.allocate(4).putInt(value).array()
         var offset = 0
         while (offset < full.size - 1 && full[offset].toInt() == 0) offset++
@@ -233,12 +272,84 @@ internal object WatchDictionaryParser {
         return observed.entries.map { it.key to it.value }
     }
 
+    fun readEmotion(
+        payload: ByteArray,
+        lowerMs: Long,
+        upperMs: Long,
+    ): WatchDictionaryEmotionPage {
+        if (payload.size <= 1 || payload[0].toInt() != 1) {
+            throw WatchProtocolException("情绪字典格式不支持")
+        }
+        val roots = WatchWire.records(payload.copyOfRange(1, payload.size))
+        if (singleNumber(roots, 1) != 1 ||
+            singleNumber(roots, 2) != WatchDictionaryMetric.EMOTION.dictionary
+        ) {
+            throw WatchProtocolException("情绪字典编号或操作不匹配")
+        }
+        val unique = LinkedHashMap<Long, WatchEmotionSample>()
+        var entries = 0
+        var watermark = 0L
+        for (block in roots) {
+            if (block.tag != 0x83) continue
+            for (entry in WatchWire.records(block.value)) {
+                if (entry.tag != 0x84) continue
+                entries++
+                if (entries > MAX_POINTS) throw WatchProtocolException("情绪字典记录过多")
+                val fields = WatchWire.records(entry.value)
+                val whenMs = timestamp(fields, 5)
+                if (whenMs <= 0 || whenMs > upperMs) continue
+                val endMs = timestamp(fields, 6)
+                    .takeIf { it in whenMs..upperMs }
+                    ?: whenMs
+                val revisedMs = timestamp(fields, 0x0c)
+                    .takeIf { it in whenMs..upperMs }
+                    ?: whenMs
+                watermark = maxOf(watermark, whenMs, endMs, revisedMs)
+                if (whenMs < lowerMs) continue
+                val values = readValues(fields, WatchDictionaryMetric.EMOTION)
+                    .associate { it.first to it.second }
+                val status = values["emotion_status"]
+                    ?.takeIf { it == it.roundToLong().toDouble() }
+                    ?.roundToLong()
+                    ?.toInt()
+                val valence = values["emotion_valence"]
+                    ?.takeIf { it in 0.0..100.0 }
+                    ?.let { kotlin.math.round(it * 1000.0) / 1000.0 }
+                val arousal = values["emotion_arousal"]
+                    ?.takeIf { it in 0.0..100.0 }
+                    ?.let { kotlin.math.round(it * 1000.0) / 1000.0 }
+                if (status == null && valence == null && arousal == null) continue
+                unique[whenMs] = WatchEmotionSample(
+                    startMs = whenMs,
+                    endMs = endMs,
+                    status = status,
+                    valence = valence,
+                    arousal = arousal,
+                )
+            }
+        }
+        return WatchDictionaryEmotionPage(
+            samples = unique.values.toList(),
+            watermark = watermark,
+            entries = entries,
+        )
+    }
+
     internal fun kindForValueType(metric: WatchDictionaryMetric, valueType: Int): String? =
         when (metric) {
             WatchDictionaryMetric.EMOTION -> when (valueType) {
                 EMOTION_STATUS_TYPE -> "emotion_status"
                 EMOTION_VALENCE_TYPE -> "emotion_valence"
                 EMOTION_AROUSAL_TYPE -> "emotion_arousal"
+                else -> null
+            }
+            WatchDictionaryMetric.RINGS -> when (valueType) {
+                300002578, 300002182 -> "moderate_high_min"
+                300002094 -> "exercise_goal_min"
+                300002360 -> "active_goal_hours"
+                300002312, 300002748 -> "ring_active_hours"
+                300002263, 300002125 -> "calorie_goal_mcal"
+                300002058 -> "step_goal"
                 else -> null
             }
             else -> if (valueType == metric.valueType) metric.kind else null
@@ -267,6 +378,15 @@ internal object WatchDictionaryParser {
         "osa_level" -> {
             val rounded = value.roundToLong().toDouble()
             if (rounded !in 0.0..10.0) null else rounded
+        }
+        "exercise_goal_min" -> value.takeIf { it in 1.0..1440.0 && it % 1 == 0.0 }
+        "active_goal_hours" -> value.takeIf { it in 1.0..24.0 && it % 1 == 0.0 }
+        "ring_active_hours" -> value.takeIf { it in 0.0..24.0 && it % 1 == 0.0 }
+        "calorie_goal_mcal" -> value.takeIf { it in 1000.0..20_000_000.0 }
+        "step_goal" -> value.takeIf { it in 1.0..200_000.0 && it % 1 == 0.0 }
+        "moderate_high_min" -> {
+            val rounded = value.roundToLong().toDouble()
+            if (rounded !in 0.0..1440.0) null else rounded
         }
         else -> null
     }

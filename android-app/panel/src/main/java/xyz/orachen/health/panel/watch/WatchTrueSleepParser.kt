@@ -12,6 +12,7 @@ internal data class WatchTrueSleepNight(
     val avgOxygen: Int?,
     val avgHrv: Int?,
     val avgBreathRate: Int?,
+    val details: Map<String, Long> = emptyMap(),
 )
 
 internal object WatchTrueSleepParser {
@@ -29,6 +30,7 @@ internal object WatchTrueSleepParser {
     )
 
     private class Summary {
+        val details = linkedMapOf<String, Long>()
         var fallAsleep = -1L
         var bed = -1L
         var wakeup = -1L
@@ -135,6 +137,22 @@ internal object WatchTrueSleepParser {
                 avgOxygen = night.summary.avgOxygen.takeIf { it in 1..100 },
                 avgHrv = night.summary.avgHrv.takeIf { it in 1..200 },
                 avgBreathRate = night.summary.avgBreath.takeIf { it in 6..50 },
+                details = with(night.summary) {
+                    buildMap {
+                        putAll(details)
+                        if (supportsBedTime && bed > 0) put("bed_ms", bed * 1000)
+                        if (fallAsleep > 0) put("fall_asleep_ms", fallAsleep * 1000)
+                        if (wakeup > 0) put("wakeup_ms", wakeup * 1000)
+                        if (minHeart > 0) put("min_hr", minHeart.toLong())
+                        if (maxHeart > 0) put("max_hr", maxHeart.toLong())
+                        if (minOxygen > 0) put("min_spo2", minOxygen.toLong())
+                        if (maxOxygen > 0) put("max_spo2", maxOxygen.toLong())
+                        if (minBreath > 0) put("min_breath", minBreath.toLong())
+                        if (maxBreath > 0) put("max_breath", maxBreath.toLong())
+                        if (minHrv > 0) put("min_hrv", minHrv.toLong())
+                        if (maxHrv > 0) put("max_hrv", maxHrv.toLong())
+                    }
+                },
             )
         }
     }
@@ -210,7 +228,18 @@ internal object WatchTrueSleepParser {
     private fun updateSummary(summary: Summary, id: Int, type: Int, value: ByteArray) {
         val integer = longValue(type, value, -1L)
         val decimal = doubleValue(type, value, -1.0)
+        fun detail(key: String, limit: Long) {
+            if (integer in 0..limit) summary.details[key] = integer
+        }
         when (id) {
+            700013973 -> if (integer in 1..Int.MAX_VALUE.toLong()) summary.details["rising_ms"] = integer * 1000
+            700013232 -> detail("efficiency", 100)
+            700013254 -> detail("data_quality", 100)
+            700013679 -> detail("deep_part_score", 100)
+            700013721 -> detail("snore_freq", 1000)
+            700013713 -> detail("latency_min", 1440)
+            700013635 -> detail("wake_count", 1000)
+            700013759 -> detail("rdi", 100)
             700013686 -> summary.fallAsleep = valid(integer, 0, Int.MAX_VALUE.toLong(), summary.fallAsleep)
             700013298 -> summary.bed = valid(integer, 0, Int.MAX_VALUE.toLong(), summary.bed)
             700013156 -> summary.wakeup = valid(integer, 0, Int.MAX_VALUE.toLong(), summary.wakeup)

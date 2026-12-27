@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.RequiresPermission
 import java.util.UUID
 import java.io.IOException
@@ -265,6 +266,7 @@ internal class WatchConnectionCheck(private val context: Context) {
         scheduleTimeout(15_000) { finish("经典蓝牙 RFCOMM 连接超时。") }
         Thread({
             var connected = false
+            val connectionStartedMonotonicMs = SystemClock.elapsedRealtime()
             try {
                 classicSocket.connect()
                 connected = true
@@ -281,6 +283,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                     device.address,
                     classicSocket.inputStream,
                     classicSocket.outputStream,
+                    manualRefresh = true,
                     progress = { stage ->
                         android.util.Log.d("WatchSync", stage)
                         main.post {
@@ -322,6 +325,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                     },
                     allowNewBinding = true,
                     createNewBinding = createNewBinding,
+                    connectionStartedMonotonicMs = connectionStartedMonotonicMs,
                 )
                 WatchDevicePreferences.remember(app, device.address, device.name)
                 if (outcome.healthCompleted) {

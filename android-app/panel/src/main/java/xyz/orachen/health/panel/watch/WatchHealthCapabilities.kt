@@ -21,7 +21,7 @@ internal object WatchHealthCapabilities {
         byteArrayOf(
             0x01, 0x03, 0x05, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x10,
             0x13, 0x16, 0x15, 0x17, 0x18, 0x1b, 0x1c, 0x1d, 0x1e, 0x21, 0x22, 0x23,
-            0x24, 0x25, 0x28, 0x29, 0x06, 0x1f, (0x2a).toByte(),
+            0x24, 0x25, 0x28, 0x29, 0x06, 0x1f, (0x2a).toByte(), 0x20,
         ),
     )
     private val workout = Profile(
@@ -119,6 +119,8 @@ internal object WatchHealthCapabilities {
             if (totals()) parts += "当日活动汇总"
             if (trueSleep()) parts += "真睡眠"
             if (automaticHeartAndOxygen()) parts += "自动心率/血氧"
+            if (supports(7, 0x23)) parts += "静息心率"
+            if (supports(7, 0x1f) && supports(7, 0x20)) parts += "中高强度活动"
             if (workouts()) parts += "运动记录"
             if (automaticStress()) parts += "自动压力"
             if (sleepBreathing()) parts += "睡眠呼吸"

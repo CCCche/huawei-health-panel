@@ -9,6 +9,16 @@ import org.junit.Test
 
 class DiagnosticLogStoreTest {
     @Test
+    fun exportsOnlyKnownBoundedHealthRowCounts() {
+        val record = DiagnosticLogCodec.sanitize(1000, "INFO", "sync", "health_import", mapOf(
+            "emotion_status_rows" to 0, "exercise_intensity_rows" to 4,
+            "heart_rate" to 70, "unknown_rows" to 3, "spo2_rows" to -1, "stress_rows" to 1798295555616L,
+        ))
+        assertEquals(mapOf("emotion_status_rows" to 0L, "exercise_intensity_rows" to 4L),
+            DiagnosticLogCodec.decode(DiagnosticLogCodec.encode(record))!!.details)
+    }
+
+    @Test
     fun allowlistDropsFreeTextAndKeepsOnlySafeStatusFields() {
         val record = DiagnosticLogCodec.sanitize(
             timestampMs = 1_000L,
@@ -36,6 +46,47 @@ class DiagnosticLogStoreTest {
         assertFalse(encoded.contains("com.example"))
         assertFalse(encoded.contains("AA:BB"))
         assertEquals(record, DiagnosticLogCodec.decode(encoded))
+    }
+
+    @Test
+    fun exportsSessionTrafficDurationAndBoundedWatchBattery() {
+        val record = DiagnosticLogCodec.sanitize(
+            2_000L,
+            "INFO",
+            "sync",
+            "watch_session",
+            mapOf(
+                "success" to true,
+                "duration_ms" to 12_345L,
+                "bytes_sent" to 8_192L,
+                "bytes_received" to 64_512L,
+                "battery_percent" to 73,
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "battery_percent" to 73L,
+                "bytes_received" to 64_512L,
+                "bytes_sent" to 8_192L,
+                "duration_ms" to 12_345L,
+                "success" to true,
+            ),
+            record.details,
+        )
+
+        val invalid = DiagnosticLogCodec.sanitize(
+            2_000L,
+            "INFO",
+            "sync",
+            "watch_session",
+            mapOf(
+                "duration_ms" to -1,
+                "bytes_sent" to -2,
+                "bytes_received" to 3,
+                "battery_percent" to 101,
+            ),
+        )
+        assertEquals(mapOf("bytes_received" to 3L), invalid.details)
     }
 
     @Test

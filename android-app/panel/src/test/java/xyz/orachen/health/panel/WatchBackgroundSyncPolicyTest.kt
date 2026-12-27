@@ -115,18 +115,62 @@ class WatchBackgroundSyncPolicyTest {
     }
 
     @Test
-    fun openingTheAppRespectsTheSameHealthCadenceAsBackgroundSync() {
+    fun persistedSuccessSurvivesProcessRecreationWithoutCausingAnEarlyPull() {
+        val nowWall = 1_800_000_000_000L
+        val nowElapsed = 2_000_000L
+        val recent = WatchBackgroundSyncPolicy.persistedElapsedMs(
+            lastSuccessWallMs = nowWall - 4 * 60_000L,
+            nowWallMs = nowWall,
+            nowElapsedMs = nowElapsed,
+        )
+        assertFalse(
+            WatchBackgroundSyncPolicy.healthPullDue(
+                recent,
+                nowElapsed,
+            ),
+        )
+        val overdue = WatchBackgroundSyncPolicy.persistedElapsedMs(
+            lastSuccessWallMs = nowWall - 11 * 60_000L,
+            nowWallMs = nowWall,
+            nowElapsedMs = nowElapsed,
+        )
+        assertTrue(
+            WatchBackgroundSyncPolicy.healthPullDue(
+                overdue,
+                nowElapsed,
+            ),
+        )
+        assertEquals(
+            1L,
+            WatchBackgroundSyncPolicy.persistedElapsedMs(
+                lastSuccessWallMs = nowWall - 30 * 60_000L,
+                nowWallMs = nowWall,
+                nowElapsedMs = 10 * 60_000L,
+            ),
+        )
+        assertEquals(
+            0L,
+            WatchBackgroundSyncPolicy.persistedElapsedMs(
+                lastSuccessWallMs = 0L,
+                nowWallMs = nowWall,
+                nowElapsedMs = nowElapsed,
+            ),
+        )
+    }
+
+    @Test
+    fun openingTheAppUsesAForegroundDebounceWithoutChangingBackgroundCadence() {
         assertTrue(WatchBackgroundSyncPolicy.shouldRefreshOnForeground(0L, 1_000_000L))
         assertFalse(
             WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
                 1_000_000L,
-                1_599_999L,
+                1_119_999L,
             ),
         )
         assertTrue(
             WatchBackgroundSyncPolicy.shouldRefreshOnForeground(
                 1_000_000L,
-                1_600_000L,
+                1_120_000L,
             ),
         )
         assertEquals(
