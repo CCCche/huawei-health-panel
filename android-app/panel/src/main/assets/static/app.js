@@ -6949,6 +6949,13 @@
 
   $("pro-insights-back-btn")?.addEventListener("click", () => requestHealthBack(closeProInsightsView));
   $("wo-pro-insights-btn")?.addEventListener("click", (e) => openProInsightsView("aerobic", "workouts", e.currentTarget));
+  $("wo-export-tcx-all")?.addEventListener("click", () => {
+    if (typeof window.__panelNative?.exportWorkoutsTcx === "function") {
+      window.__panelNative.exportWorkoutsTcx();
+    } else {
+      showToast("当前版本不支持批量导出 TCX");
+    }
+  });
   $("browse-pro-insights-btn")?.addEventListener("click", (e) => openProInsightsView("load", "browse", e.currentTarget));
 
   // -----------------------------------------------------------------------
