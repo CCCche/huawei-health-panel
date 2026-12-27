@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.3-orange.svg" alt="Version v1.7.3" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.7-orange.svg" alt="Version v1.7.7" /></a>
   </p>
 </div>
 
@@ -156,6 +156,11 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.7`（`versionCode = 97`）
+
+- 合入 [PR #9](https://github.com/CCCche/huawei-health-panel/pull/9)，完善蓝牙直连的健康数据同步、后台唤醒恢复、ColorOS 系统天气同步与卡片时间范围联动。
+- 新增蓝牙直连来电提醒，支持多系统电话与微信语音/视频来电同步、接通与挂断自动停震以及手表端拒接来电。
 
 ### `v1.7.3`（`versionCode = 93`）
 

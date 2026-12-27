@@ -2683,6 +2683,7 @@
     weather_sync: false,
     device_space: false,
     notification_bridge: false,
+    call_bridge: false,
     alarm_bridge: false,
     timer_bridge: false,
     calendar_bridge: false,
@@ -3362,7 +3363,13 @@
           unconfirmed: "设备未确认天气服务，下次同步时再试",
         })[result] || "等待下次健康同步，也可以回到首页下拉同步";
     }
-    document.querySelectorAll("[data-watch-feature]").forEach((button) => {
+    $("watch-call-permissions-btn")?.addEventListener("click", () => {
+    window.__panelNative?.requestWatchCallPermissions?.();
+  });
+  window.__onWatchCallPermissionResult = () => {
+    renderWatchFeaturePreferences();
+  };
+  document.querySelectorAll("[data-watch-feature]").forEach((button) => {
       const enabled = Boolean(watchFeaturePreferences[button.dataset.watchFeature]);
       button.setAttribute("aria-checked", String(enabled));
     });
@@ -3399,6 +3406,27 @@
           ? "通知镜像已开启，可在系统通知使用权中管理本应用的访问权限"
           : "还需要在系统通知使用权中允许 Health Panel")
         : "把本应用允许发送的应用通知发送到设备";
+    }
+    const callStatus = $("watch-call-bridge-status");
+    const callPermBtn = $("watch-call-permissions-btn");
+    if (callStatus) {
+      const perms = background?.call_permissions || {};
+      const missing = [];
+      if (!perms.read_phone_state) missing.push("电话状态");
+      if (!perms.read_call_log) missing.push("通话记录");
+      if (!perms.read_contacts) missing.push("通讯录");
+      if (!perms.answer_phone_calls) missing.push("挂断电话");
+      if (!perms.notification_access) missing.push("通知使用权");
+      if (!watchFeaturePreferences.call_bridge) {
+        callStatus.textContent = "同步系统来电、微信语音/视频来电到手表，并支持手表挂断与接通停震";
+      } else if (missing.length === 0) {
+        callStatus.textContent = "已就绪：系统来电、微信通话提醒与手表拒接均已开启";
+      } else {
+        callStatus.textContent = `已开启，待补授权限：${missing.join("、")}`;
+      }
+      if (callPermBtn) {
+        callPermBtn.classList.toggle("hidden", !(watchFeaturePreferences.call_bridge && missing.length > 0));
+      }
     }
     renderWatchNotificationAppsSummary();
     renderWatchNotificationReminderModeSummary();
@@ -5499,6 +5527,12 @@
   $("watch-feature-settings-dialog")?.addEventListener("click", (event) => {
     if (event.target === $("watch-feature-settings-dialog")) closeWatchFeatureSettings();
   });
+  $("watch-call-permissions-btn")?.addEventListener("click", () => {
+    window.__panelNative?.requestWatchCallPermissions?.();
+  });
+  window.__onWatchCallPermissionResult = () => {
+    renderWatchFeaturePreferences();
+  };
   document.querySelectorAll("[data-watch-feature]").forEach((button) => {
     button.addEventListener("click", () => {
       const key = button.dataset.watchFeature;

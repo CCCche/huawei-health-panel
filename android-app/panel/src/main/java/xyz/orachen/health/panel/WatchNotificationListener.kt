@@ -55,6 +55,7 @@ class WatchNotificationListener : NotificationListenerService() {
             return
         }
         if (WatchReminderInbox.onPosted(applicationContext, sbn)) return
+        if (WatchCallInbox.onPosted(applicationContext, sbn)) return
         if (!WatchFeaturePreferences.read(applicationContext).optBoolean("notification_bridge", false)) {
             record("post-ignored:disabled")
             return
@@ -73,13 +74,16 @@ class WatchNotificationListener : NotificationListenerService() {
             record("post-ignored:app-selection")
             return
         }
+        val ignoreFlags = if (packageName == WatchCallPackages.WECHAT_PACKAGE) {
+            Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE
+        } else {
+            Notification.FLAG_GROUP_SUMMARY or
+                Notification.FLAG_LOCAL_ONLY or
+                Notification.FLAG_FOREGROUND_SERVICE
+        }
         if (notification.visibility == Notification.VISIBILITY_SECRET ||
             sbn.isOngoing ||
-            notification.flags and (
-                Notification.FLAG_GROUP_SUMMARY or
-                    Notification.FLAG_LOCAL_ONLY or
-                    Notification.FLAG_FOREGROUND_SERVICE
-                ) != 0
+            notification.flags and ignoreFlags != 0
         ) {
             record("post-ignored:visibility-or-flags")
             return
@@ -156,12 +160,17 @@ class WatchNotificationListener : NotificationListenerService() {
             nowElapsedMs = nowElapsed,
         )
         val quiet = baseQuiet || burstPlan.mute
+        val category = if (packageName == WatchCallPackages.WECHAT_PACKAGE) {
+            Notification.CATEGORY_MESSAGE
+        } else {
+            notification.category.orEmpty()
+        }
         val accepted = WatchNotificationQueue.bridge.enqueue(
             WatchNoticeItem(
                 key = sbn.key,
                 packageName = packageName,
                 channel = notification.channelId.orEmpty(),
-                category = notification.category.orEmpty(),
+                category = category,
                 id = sbn.id,
                 postedMs = sbn.postTime,
                 title = title,
@@ -189,6 +198,7 @@ class WatchNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null || !Process.myUserHandle().equals(sbn.user)) return
         if (WatchReminderInbox.onRemoved(applicationContext, sbn)) return
+        if (WatchCallInbox.onRemoved(applicationContext, sbn)) return
         if (!WatchFeaturePreferences.read(applicationContext).optBoolean("notification_bridge", false)) {
             return
         }

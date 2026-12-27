@@ -95,6 +95,15 @@ class PanelActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {}
 
+    private val watchCallPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        WatchAutoSyncService.callSettingsChanged(applicationContext)
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript("window.__onWatchCallPermissionResult?.()", null)
+        }
+    }
+
     private val watchNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -767,6 +776,15 @@ class PanelActivity : AppCompatActivity() {
                 PackageManager.PERMISSION_GRANTED
 
         @JavascriptInterface
+        fun watchCallPermissionState(): String =
+            WatchCallMonitor.permissionStateJson(applicationContext)
+
+        @JavascriptInterface
+        fun requestWatchCallPermissions() = runOnUiThread {
+            if (!isDestroyed && !isFinishing) requestWatchCallPermissionsIfNeeded(openListenerIfReady = true)
+        }
+
+        @JavascriptInterface
         fun requestWatchNotificationPermission() = runOnUiThread {
             if (isDestroyed || isFinishing) return@runOnUiThread
             if (watchNotificationPermissionGranted()) {
@@ -1078,6 +1096,7 @@ class PanelActivity : AppCompatActivity() {
             val watchKeys = setOf(
                 "background_sync",
                 "notification_bridge",
+                "call_bridge",
                 "alarm_bridge",
                 "timer_bridge",
                 "calendar_bridge",
@@ -1116,6 +1135,17 @@ class PanelActivity : AppCompatActivity() {
                 if (!enabled) WatchWifiSyncQueue.clear()
                 WatchAutoSyncService.wifiSettingsChanged(applicationContext)
             }
+            if (saved && key == "call_bridge") {
+                if (!enabled) WatchCallQueue.bridge.clear()
+                WatchAutoSyncService.callSettingsChanged(applicationContext)
+                if (enabled) {
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            requestWatchCallPermissionsIfNeeded(openListenerIfReady = true)
+                        }
+                    }
+                }
+            }
             if (saved && key == "background_sync") {
                 WatchAutoSyncService.healthScheduleChanged(applicationContext)
             }
@@ -1135,6 +1165,7 @@ class PanelActivity : AppCompatActivity() {
             if (saved && key in (
                     watchKeys - setOf(
                         "background_sync",
+                        "call_bridge",
                         "coloros_live",
                         "game_flashback",
                         "wifi_sync",
@@ -1171,6 +1202,10 @@ class PanelActivity : AppCompatActivity() {
                 .put(
                     "notification_access",
                     WatchNotificationListener.isAccessGranted(applicationContext),
+                )
+                .put(
+                    "call_permissions",
+                    JSONObject(WatchCallMonitor.permissionStateJson(applicationContext)),
                 )
                 .toString()
 
@@ -1695,6 +1730,27 @@ class PanelActivity : AppCompatActivity() {
         }
         if (missing.isNotEmpty()) {
             watchFeaturePermissions.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun requestWatchCallPermissionsIfNeeded(openListenerIfReady: Boolean) {
+        val wanted = listOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+        )
+        val missing = wanted.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            watchCallPermissions.launch(missing.toTypedArray())
+            return
+        }
+        if (openListenerIfReady && !WatchNotificationListener.isAccessGranted(applicationContext)) {
+            runCatching {
+                startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            }
         }
     }
 

@@ -22,6 +22,8 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.RemoteViews
+import xyz.orachen.health.panel.watch.WatchCallAction
+import xyz.orachen.health.panel.watch.WatchCallProtocol
 import xyz.orachen.health.panel.watch.WatchMusicProtocol
 import xyz.orachen.health.panel.watch.WatchProtocolConstants
 import xyz.orachen.health.panel.watch.WatchSleepProtocol
@@ -108,6 +110,7 @@ internal object WatchBackgroundSyncPolicy {
     const val FOREGROUND_REFRESH_MIN_GAP_MS = 2L * 60_000L
     const val MAX_FAILURE_DELAY_MS = 15L * 60_000L
     const val INTERACTIVE_RETRY_GAP_MS = 15_000L
+    const val CALL_RETRY_GAP_MS = 1_000L
 
     fun failureDelayMs(consecutiveFailures: Int): Long =
         (60_000L shl (consecutiveFailures.coerceIn(1, 5) - 1))
@@ -200,6 +203,8 @@ class WatchAutoSyncService : Service() {
             "xyz.orachen.health.panel.SLEEP_SETTINGS_CHANGED"
         const val ACTION_MUSIC_SETTINGS_CHANGED =
             "xyz.orachen.health.panel.WATCH_MUSIC_SETTINGS_CHANGED"
+        const val ACTION_CALL_SETTINGS_CHANGED =
+            "xyz.orachen.health.panel.WATCH_CALL_SETTINGS_CHANGED"
         const val DEFERRED_RETRY_INTERVAL_MS = 15_000L
         const val SLEEP_LISTEN_ROTATE_MS = 15L * 60_000L
         const val DEVICE_SPACE_REFRESH_MIN_INTERVAL_MS = 15_000L
@@ -250,6 +255,7 @@ class WatchAutoSyncService : Service() {
             val preferences = WatchFeaturePreferences.read(app)
             if (!preferences.optBoolean("background_sync", false) &&
                 !preferences.optBoolean("notification_bridge", false) &&
+                !preferences.optBoolean("call_bridge", false) &&
                 !preferences.optBoolean("alarm_bridge", false) &&
                 !preferences.optBoolean("timer_bridge", false) &&
                 !preferences.optBoolean("calendar_bridge", false) &&
@@ -427,6 +433,19 @@ class WatchAutoSyncService : Service() {
                 }
             }
         }
+
+        fun callSettingsChanged(context: Context) {
+            val app = context.applicationContext
+            if (WatchFeaturePreferences.read(app).optBoolean("call_bridge", false)) start(app)
+            if (running) {
+                runCatching {
+                    app.startService(
+                        Intent(app, WatchAutoSyncService::class.java)
+                            .setAction(ACTION_CALL_SETTINGS_CHANGED),
+                    )
+                }
+            }
+        }
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -435,6 +454,7 @@ class WatchAutoSyncService : Service() {
     private var watchdogTask: ScheduledFuture<*>? = null
     private val batteryAlertMonitor by lazy { WatchBatteryAlertMonitor(applicationContext) }
     private val wifiNetworkMonitor by lazy { WatchWifiCurrentNetworkMonitor(applicationContext) }
+    private val callMonitor by lazy { WatchCallMonitor(applicationContext) }
 
     @Volatile
     private var stopped = false
@@ -473,6 +493,7 @@ class WatchAutoSyncService : Service() {
         sleepInterruptor = { interruptRealtimeListener() }
         batteryAlertMonitor.start()
         wifiNetworkMonitor.start()
+        callMonitor.start()
         WatchMediaLiveMonitor.refresh(applicationContext)
         WatchMusicControlBridge.refresh(applicationContext)
     }
@@ -489,6 +510,7 @@ class WatchAutoSyncService : Service() {
             ACTION_WIFI_SETTINGS_CHANGED -> "wifi_settings_changed"
             ACTION_SLEEP_SETTINGS_CHANGED -> "sleep_settings_changed"
             ACTION_MUSIC_SETTINGS_CHANGED -> "music_settings_changed"
+            ACTION_CALL_SETTINGS_CHANGED -> "call_settings_changed"
             else -> "sticky_restart"
         }
         WatchDiagnosticLog.info(
@@ -545,6 +567,10 @@ class WatchAutoSyncService : Service() {
                 interruptRealtimeListener()
                 wake.release()
             }
+            ACTION_CALL_SETTINGS_CHANGED -> {
+                callMonitor.reload()
+                wake.release()
+            }
             ACTION_SYNC_NOW -> wake.release()
             ACTION_HEALTH_SCHEDULE_CHANGED -> wake.release()
             ACTION_PERIODIC_WAKEUP -> wake.release()
@@ -596,10 +622,17 @@ class WatchAutoSyncService : Service() {
                     var interactiveWake = false
                     while (!stopped) {
                         val now = SystemClock.elapsedRealtime()
-                        val hasUrgentWork = interactiveWake && (WatchReminderQueue.hasWork() ||
-                            WatchNotificationQueue.bridge.hasWork())
+                        val hasCallWork = WatchCallQueue.bridge.hasWork()
+                        val hasUrgentWork = hasCallWork ||
+                            (interactiveWake && (WatchReminderQueue.hasWork() ||
+                                WatchNotificationQueue.bridge.hasWork()))
                         if (now >= routineRetryAt) break
-                        val retryAt = failedAt + WatchBackgroundSyncPolicy.INTERACTIVE_RETRY_GAP_MS
+                        val retryGap = if (hasCallWork) {
+                            WatchBackgroundSyncPolicy.CALL_RETRY_GAP_MS
+                        } else {
+                            WatchBackgroundSyncPolicy.INTERACTIVE_RETRY_GAP_MS
+                        }
+                        val retryAt = failedAt + retryGap
                         if (hasUrgentWork && now >= retryAt) {
                             interactiveOnly = true
                             break
@@ -637,6 +670,7 @@ class WatchAutoSyncService : Service() {
                     break
                 }
             } else if (
+                WatchCallQueue.bridge.hasWork() ||
                 WatchNotificationQueue.bridge.hasWork() ||
                 WatchReminderQueue.hasWork() ||
                 WatchLiveWindowQueue.hasWork() ||
@@ -644,8 +678,13 @@ class WatchAutoSyncService : Service() {
                 WatchBatteryAlertEngine.hasPendingWatchAlerts()
             ) {
                 try {
-                    scheduleWakeup(DEFERRED_RETRY_INTERVAL_MS)
-                    wake.tryAcquire(DEFERRED_RETRY_INTERVAL_MS, TimeUnit.MILLISECONDS)
+                    val waitMs = if (WatchCallQueue.bridge.hasWork()) {
+                        WatchBackgroundSyncPolicy.CALL_RETRY_GAP_MS
+                    } else {
+                        DEFERRED_RETRY_INTERVAL_MS
+                    }
+                    scheduleWakeup(waitMs)
+                    wake.tryAcquire(waitMs, TimeUnit.MILLISECONDS)
                     wake.drainPermits()
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
@@ -669,6 +708,7 @@ class WatchAutoSyncService : Service() {
                     "coloros_live",
                     "game_flashback",
                     "notification_bridge",
+                    "call_bridge",
                     "alarm_bridge",
                     "timer_bridge",
                     "calendar_bridge",
@@ -745,6 +785,7 @@ class WatchAutoSyncService : Service() {
             SystemClock.elapsedRealtime(),
         )
         val notifications = preferences.optBoolean("notification_bridge", false)
+        val callBridge = preferences.optBoolean("call_bridge", false)
         val reminderBridge = preferences.optBoolean("alarm_bridge", false) ||
             preferences.optBoolean("timer_bridge", false) ||
             preferences.optBoolean("calendar_bridge", false)
@@ -760,7 +801,7 @@ class WatchAutoSyncService : Service() {
         val periodicBatterySampling = batterySettings.watchesNeedSampling
         val hasLiveWork = WatchLiveWindowQueue.hasWork()
         val hasWifiWork = WatchWifiSyncQueue.hasWork()
-        if (!background && !notifications && !reminderBridge && !liveEnabled &&
+        if (!background && !notifications && !callBridge && !reminderBridge && !liveEnabled &&
             !gameFlashback && !musicEnabled &&
             !wifiEnabled && !sleepEnabled && !deviceSpace &&
             !batteryAlerts && !hasLiveWork && !hasWifiWork
@@ -770,16 +811,17 @@ class WatchAutoSyncService : Service() {
             stopSelf()
             return false
         }
+        val hasCallWork = callBridge && WatchCallQueue.bridge.hasWork()
         val hasNotificationWork = notifications && WatchNotificationQueue.bridge.hasWork()
         val hasReminderWork = reminderBridge && WatchReminderQueue.hasWork()
-        val pullHealthThisSession = pullHealth && !hasReminderWork
+        val pullHealthThisSession = pullHealth && !hasReminderWork && !hasCallWork
         val hasBatteryWork = batteryAlerts && WatchBatteryAlertEngine.hasPendingWatchAlerts()
-        val interactionRequested = hasNotificationWork || hasReminderWork || hasBatteryWork ||
+        val interactionRequested = hasCallWork || hasNotificationWork || hasReminderWork || hasBatteryWork ||
             ((liveEnabled || gameFlashback) && hasLiveWork) || (wifiEnabled && hasWifiWork)
         fun failAttempt(message: String, error: Exception?) {
             failSync(message, error, healthAttempted = pullHealthThisSession, interactionRequested = interactionRequested)
         }
-        if (!pullHealth && !hasNotificationWork && !hasReminderWork &&
+        if (!pullHealth && !hasCallWork && !hasNotificationWork && !hasReminderWork &&
             !((liveEnabled || gameFlashback) && hasLiveWork) &&
             !(wifiEnabled && hasWifiWork) && !sleepEnabled && !musicEnabled &&
             !batteryOnlyRefresh && !hasBatteryWork && !(periodicBatterySampling && !background)
@@ -830,8 +872,35 @@ class WatchAutoSyncService : Service() {
             return false
         }
         var handledInteractiveWork = false
+        var callDispatch = WatchCallDispatch()
         var reminderDispatch = WatchReminderDispatch()
         var reminderFailed = false
+        fun handleCalls(
+            session: xyz.orachen.health.panel.watch.WatchSession,
+            waitForRinging: Boolean,
+        ): List<String> {
+            handledInteractiveWork = true
+            val messages = ArrayList<String>()
+            fun record(result: WatchCallDispatch) {
+                if (result.status != WatchCallDispatchStatus.NO_WORK) callDispatch = result
+                if (result.message.isNotBlank()) messages += result.message
+            }
+            try {
+                record(WatchCallQueue.bridge.deliver(session))
+                if (waitForRinging && WatchCallQueue.bridge.hasActiveRinging()) {
+                    WatchCallQueue.bridge.waitWhileRinging(
+                        transport = session,
+                        onRejectRequested = { WatchCallMonitor.rejectActiveCall(app) },
+                        onDispatch = ::record,
+                        onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                    )?.let(messages::add)
+                }
+            } catch (error: WatchProtocolException) {
+                WatchDiagnosticLog.warn(app, "call", "call_failed", mapOf("code" to "protocol"))
+                messages += "设备未完成来电交互"
+            }
+            return messages
+        }
         fun handleReminders(session: xyz.orachen.health.panel.watch.WatchSession): List<String> {
             handledInteractiveWork = true
             val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: saved.name
@@ -856,7 +925,8 @@ class WatchAutoSyncService : Service() {
             return messages
         }
         fun hasPendingInteractiveWork(): Boolean =
-            (notifications && WatchNotificationQueue.bridge.hasWork()) ||
+            (callBridge && WatchCallQueue.bridge.hasSendWork()) ||
+                (notifications && WatchNotificationQueue.bridge.hasWork()) ||
                 // An alert that remains open after a short wait is active, not failed work.
                 (reminderBridge && WatchReminderQueue.hasSendWork()) ||
                 (batteryAlerts && WatchBatteryAlertEngine.hasPendingWatchAlerts()) ||
@@ -890,6 +960,7 @@ class WatchAutoSyncService : Service() {
             armWatchdog(opened, 60_000L)
             updateStatus(
                 when {
+                    hasCallWork -> "已连接，正在同步来电提醒"
                     hasReminderWork -> "已连接，正在发送设备提醒"
                     hasBatteryWork -> "已连接，正在发送电量提醒"
                     hasWifiWork -> "已连接，正在发送保存的 Wi-Fi 网络"
@@ -910,14 +981,22 @@ class WatchAutoSyncService : Service() {
                 },
                 pullHealth = pullHealthThisSession,
                 onHealthBoundary = { session ->
+                    if (callBridge && WatchCallQueue.bridge.hasSendWork()) {
+                        handleCalls(session, waitForRinging = false)
+                    }
                     if (reminderBridge && WatchReminderQueue.hasSendWork()) handleReminders(session)
                 },
-                interact = if (notifications || reminderBridge || batteryAlerts ||
+                interact = if (callBridge || notifications || reminderBridge || batteryAlerts ||
                     liveEnabled || gameFlashback || wifiEnabled
                 ) {
                     { session: xyz.orachen.health.panel.watch.WatchSession ->
                         val messages = ArrayList<String>()
                         var notificationChannelReady = false
+                        if (callBridge && WatchCallQueue.bridge.hasWork()) {
+                            messages += handleCalls(session, waitForRinging = true)
+                            notificationChannelReady =
+                                callDispatch.status != WatchCallDispatchStatus.SKIPPED_UNSUPPORTED
+                        }
                         if (reminderBridge && WatchReminderQueue.hasWork()) {
                             messages += handleReminders(session)
                         }
@@ -996,6 +1075,7 @@ class WatchAutoSyncService : Service() {
                 !pendingInteractiveWork &&
                 (!handledInteractiveWork || outcome.notificationCompleted) &&
                 (!pullHealthThisSession || outcome.healthCompleted) &&
+                (!hasCallWork || outcome.notificationCompleted) &&
                 (!hasNotificationWork || outcome.notificationCompleted) &&
                 (!hasReminderWork || outcome.notificationCompleted) &&
                 (!hasBatteryWork || outcome.notificationCompleted) &&
@@ -1048,6 +1128,10 @@ class WatchAutoSyncService : Service() {
                 ),
             )
             val label = when {
+                callDispatch.status == WatchCallDispatchStatus.RINGING_SENT ->
+                    "来电提醒已同步到 ${saved.name} · $time"
+                callDispatch.status == WatchCallDispatchStatus.STOPPED ->
+                    "手表来电提醒已停止 · $time"
                 reminderDispatch.status == WatchReminderDispatchStatus.SKIPPED_UNSUPPORTED ->
                     reminderDispatch.message
                 reminderDispatch.status == WatchReminderDispatchStatus.WRITTEN ->
@@ -1196,6 +1280,19 @@ class WatchAutoSyncService : Service() {
                     WatchSleepLinkPreferences.read(app).anyEnabled
                 if (!musicActive && !sleepActive) break
                 val (service, command, payload) = session.readIncomingPayload()
+                if (service == WatchCallProtocol.CALL_SERVICE &&
+                    command == WatchCallProtocol.CALL_ACTION
+                ) {
+                    val action = WatchCallProtocol.parseCallAction(payload)
+                    if (action == WatchCallAction.REJECT &&
+                        WatchFeaturePreferences.read(app).optBoolean("call_bridge", false)
+                    ) {
+                        if (WatchCallMonitor.rejectActiveCall(app)) {
+                            updateStatus("手表已拒接手机来电")
+                        }
+                    }
+                    continue
+                }
                 if (service == WatchMusicProtocol.SERVICE) {
                     if (musicActive) {
                         when (command) {
@@ -1376,6 +1473,7 @@ class WatchAutoSyncService : Service() {
         cancelWatchdog()
         batteryAlertMonitor.stop()
         wifiNetworkMonitor.stop()
+        callMonitor.stop()
         WatchMediaLiveMonitor.detach()
         listenRotationTask?.cancel(false)
         listenRotationTask = null

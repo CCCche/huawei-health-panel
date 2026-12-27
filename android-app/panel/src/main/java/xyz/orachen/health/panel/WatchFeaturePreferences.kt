@@ -13,6 +13,7 @@ internal object WatchFeaturePreferences {
         "wifi_sync" to false,
         "weather_sync" to false,
         "notification_bridge" to false,
+        "call_bridge" to false,
         "alarm_bridge" to false,
         "timer_bridge" to false,
         "calendar_bridge" to false,

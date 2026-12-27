@@ -28,6 +28,8 @@ internal class WatchCapabilities(raw: ByteArray) {
             219 to "实况窗扩展能力",
             94 to "静默通知（旧）",
             120 to "静默通知",
+            74 to "来电接通同步",
+            130 to "微信来电",
             136 to "睡眠状态",
             143 to "真睡眠字典",
             199 to "睡眠卧床时间",
@@ -94,7 +96,7 @@ internal class WatchSession(
     private val accountId: String? = null,
     private val appVersion: Int = 0,
     private val report: (String, String, Int) -> Unit = { _, _, _ -> },
-) : WatchExchange, WatchReminderTransport {
+) : WatchExchange, WatchReminderTransport, WatchCallTransport {
     private val input = DataInputStream(input)
     private var fragmentSize = 244
     private var deviceType = 0
@@ -107,6 +109,9 @@ internal class WatchSession(
     private var pendingPhoneInfo: WatchFields? = null
     private var phoneInfoSent = false
     private var connectedStatusSent = false
+    private var notificationChannelReady: Boolean? = null
+    private var notificationConstraintsSupported = false
+    private var callConstraints: WatchCallConstraints? = null
     private val pendingAsyncPages = ArrayDeque<WatchDictionaryReply>()
     // A fallback request in the same session must not match an earlier page's ACK.
     private var dictionarySequence = (requestId % 32_000L).toInt()
@@ -1067,6 +1072,89 @@ internal class WatchSession(
     fun supportsSilentNotifications(): Boolean =
         extendedCapabilities?.let { it.supports(94) || it.supports(120) } == true
 
+    override fun supportsSplitCallAnswer(): Boolean =
+        extendedCapabilities?.supports(WatchCallProtocol.CAPABILITY_SPLIT_CALL_ANSWER) == true
+
+    override fun supportsHfpConnectCount(): Boolean =
+        extendedCapabilities?.supports(WatchCallProtocol.CAPABILITY_HFP_CONNECT_COUNT) == true
+
+    override fun supportsWechatCallPush(): Boolean =
+        extendedCapabilities?.supports(WatchCallProtocol.CAPABILITY_WECHAT_CALL_PUSH) == true
+
+    override fun supportsIncomingNumber(): Boolean =
+        callConstraints?.supportsIncomingNumber == true
+
+    override fun incomingNumberMaxBytes(): Int =
+        callConstraints?.incomingNumberMaxBytes ?: 30
+
+    override fun writeCallPacket(service: Int, command: Int, fields: WatchFields) =
+        write(service, command, fields)
+
+    override fun enableCallChannel(): Boolean {
+        if (!enableNotifications()) return false
+        if (callConstraints == null && notificationConstraintsSupported) {
+            runCatching {
+                val raw = exchangeBytes(
+                    WatchCallProtocol.NOTIFICATION_SERVICE,
+                    WatchCallProtocol.NOTIFICATION_CONSTRAINTS,
+                    WatchCallProtocol.NOTIFICATION_CONSTRAINTS,
+                    encrypted(WatchFields().put(1)),
+                    "读取设备来电显示约束",
+                    firstByteTimeoutMs = 450,
+                )
+                val clearRaw = runCatching { clearBytes(WatchFields.parse(raw)) }.getOrDefault(raw)
+                callConstraints = WatchCallProtocol.parseConstraints(clearRaw)
+            }
+        }
+        return true
+    }
+
+    override fun receiveCallAction(firstByteTimeoutMs: Int): WatchCallAction? {
+        val deadline = System.nanoTime() + firstByteTimeoutMs * 1_000_000L
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) return null
+            val reply = try {
+                WatchWire.read(input, ((remaining + 999_999) / 1_000_000).toInt())
+            } catch (_: SocketTimeoutException) {
+                return null
+            }
+            if (reply.size < 2) continue
+            val service = reply[0].toInt() and 0xff
+            val command = reply[1].toInt() and 0xff
+            val payload = reply.copyOfRange(2, reply.size)
+            if (service == 1 && command == 0x10) {
+                runCatching {
+                    val plain = clearBytes(WatchFields.parse(payload))
+                    val tags = WatchWire.records(plain).map { it.tag }
+                    if (127 !in tags && tags.isNotEmpty()) {
+                        write(1, 0x10, buildPhoneInfoReply(tags))
+                    }
+                }
+                continue
+            }
+            if (service == WatchCallProtocol.NOTIFICATION_SERVICE &&
+                command == WatchCallProtocol.NOTIFICATION_CONSTRAINTS
+            ) {
+                runCatching {
+                    val clearRaw = runCatching { clearBytes(WatchFields.parse(payload)) }.getOrDefault(payload)
+                    callConstraints = WatchCallProtocol.parseConstraints(clearRaw)
+                }
+                continue
+            }
+            if (service != WatchCallProtocol.CALL_SERVICE ||
+                command != WatchCallProtocol.CALL_ACTION
+            ) {
+                continue
+            }
+            val clearPayload = runCatching {
+                val fields = WatchFields.parse(payload)
+                if (fields.unsigned(124, 0) == 1) clearBytes(fields) else payload
+            }.getOrDefault(payload)
+            WatchCallProtocol.parseCallAction(clearPayload)?.let { return it }
+        }
+    }
+
     /**
      * Device-style Wi-Fi credentials use service 1 / command 47 and a raw TLV command body.
      * Some watches implement only the legacy form; callers can still attempt the command when
@@ -1220,6 +1308,7 @@ internal class WatchSession(
 
     fun enableNotifications(): Boolean {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
+        notificationChannelReady?.let { return it }
         // Compatible devices advertise service 2 only after the generic device-command
         // capability query has completed. Querying service 2 directly returns result 127.
         val deviceReply = requestService(
@@ -1245,7 +1334,10 @@ internal class WatchSession(
             // table. Like the validated reference client, still try the notification lane.
             progress("设备未返回通知能力标志，将直接尝试通知通道")
         } else {
-            if (!flags[0]) return false
+            if (!flags[0]) {
+                notificationChannelReady = false
+                return false
+            }
             if (flags[1]) {
                 write(
                     2,
@@ -1260,10 +1352,12 @@ internal class WatchSession(
                 write(2, 5, WatchFields().put(1))
             }
             if (flags[3]) {
+                notificationConstraintsSupported = true
                 write(2, 2, WatchFields().put(1))
             }
             progress("设备通知通道已启用")
         }
+        notificationChannelReady = true
         return true
     }
 
@@ -2938,6 +3032,18 @@ internal class WatchSession(
                             report("phone_info", "sent", 1)
                         }
                     }
+                }
+                return@repeat
+            }
+            if (authenticated &&
+                replyService == WatchCallProtocol.NOTIFICATION_SERVICE &&
+                replyCommand == WatchCallProtocol.NOTIFICATION_CONSTRAINTS &&
+                !(service == WatchCallProtocol.NOTIFICATION_SERVICE &&
+                    command == WatchCallProtocol.NOTIFICATION_CONSTRAINTS)
+            ) {
+                runCatching {
+                    val clearRaw = runCatching { clearBytes(WatchFields.parse(payload)) }.getOrDefault(payload)
+                    callConstraints = WatchCallProtocol.parseConstraints(clearRaw)
                 }
                 return@repeat
             }
