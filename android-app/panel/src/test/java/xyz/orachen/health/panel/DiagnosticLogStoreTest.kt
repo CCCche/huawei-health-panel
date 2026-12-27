@@ -49,6 +49,47 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
+    fun exportsSessionTrafficDurationAndBoundedWatchBattery() {
+        val record = DiagnosticLogCodec.sanitize(
+            2_000L,
+            "INFO",
+            "sync",
+            "watch_session",
+            mapOf(
+                "success" to true,
+                "duration_ms" to 12_345L,
+                "bytes_sent" to 8_192L,
+                "bytes_received" to 64_512L,
+                "battery_percent" to 73,
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "battery_percent" to 73L,
+                "bytes_received" to 64_512L,
+                "bytes_sent" to 8_192L,
+                "duration_ms" to 12_345L,
+                "success" to true,
+            ),
+            record.details,
+        )
+
+        val invalid = DiagnosticLogCodec.sanitize(
+            2_000L,
+            "INFO",
+            "sync",
+            "watch_session",
+            mapOf(
+                "duration_ms" to -1,
+                "bytes_sent" to -2,
+                "bytes_received" to 3,
+                "battery_percent" to 101,
+            ),
+        )
+        assertEquals(mapOf("bytes_received" to 3L), invalid.details)
+    }
+
+    @Test
     fun storedLogsExpireAfterSevenDays() {
         val directory = Files.createTempDirectory("hp-diag-retention").toFile()
         try {

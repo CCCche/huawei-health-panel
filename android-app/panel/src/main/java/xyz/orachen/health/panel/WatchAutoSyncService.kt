@@ -878,6 +878,7 @@ class WatchAutoSyncService : Service() {
                     acquire(90_000L)
                 }
         }.getOrNull()
+        val connectionStartedMonotonicMs = SystemClock.elapsedRealtime()
         return try {
             updateStatus("正在后台连接 ${saved.name}")
             opened = device.createRfcommSocketToServiceRecord(
@@ -979,6 +980,7 @@ class WatchAutoSyncService : Service() {
                     null
                 },
                 allowNewBinding = false,
+                connectionStartedMonotonicMs = connectionStartedMonotonicMs,
             )
             if (stopped) return false
             if (periodicBatterySampling) {

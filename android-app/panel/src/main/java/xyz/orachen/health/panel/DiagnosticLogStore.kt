@@ -69,9 +69,13 @@ internal object DiagnosticLogCodec {
         "skin_temperature_baseline",
     )
     private val rowKeys = healthCounters.mapTo(mutableSetOf()) { "${it}_rows" }
+    private val nonNegativeKeys = setOf(
+        "duration_ms",
+        "bytes_sent",
+        "bytes_received",
+    )
     private val numberKeys = setOf(
         "count",
-        "duration_ms",
         "protocol_version",
         "device_type",
         "android_api",
@@ -92,7 +96,8 @@ internal object DiagnosticLogCodec {
         "phase",
         "feature",
     )
-    private val allowedDetailKeys = booleanKeys + numberKeys + codeKeys + rowKeys
+    private val allowedDetailKeys =
+        booleanKeys + numberKeys + nonNegativeKeys + codeKeys + rowKeys + "battery_percent"
 
     fun sanitize(
         timestampMs: Long,
@@ -170,6 +175,10 @@ internal object DiagnosticLogCodec {
     private fun sanitizeValue(key: String, value: Any?): Any? = when {
         key in booleanKeys && value is Boolean -> value
         key in rowKeys && value is Number -> value.toLong().takeIf { it in 0L..1_000_000L }
+        key == "battery_percent" && value is Number ->
+            value.toLong().takeIf { it in 0L..100L }
+        key in nonNegativeKeys && value is Number ->
+            value.toLong().takeIf { it in 0L..9_000_000_000_000_000L }
         key in numberKeys && value is Number -> value.toLong()
             .takeIf { it in -9_000_000_000_000_000L..9_000_000_000_000_000L }
         key in codeKeys && value is String -> sanitizeIdentifier(value)
