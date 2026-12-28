@@ -38,7 +38,7 @@ internal object LsposedScopeReloader {
     private var busy = false
 
     @Volatile
-    private var message = "勾选或取消作用域后，可在这里让已运行的系统应用重新加载"
+    private var message = ""
 
     @Volatile
     private var version = 0L
@@ -59,7 +59,7 @@ internal object LsposedScopeReloader {
         if (busy) return false
         busy = true
         phase = "working"
-        message = "正在查找运行中的作用域进程…"
+        message = "正在查找需要重载的系统应用…"
         version += 1
         diagnosticContext = context.applicationContext
         WatchDiagnosticLog.info(context, "lsposed", "scope_reload_started")

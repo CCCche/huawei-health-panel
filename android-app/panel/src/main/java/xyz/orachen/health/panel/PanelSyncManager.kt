@@ -2,6 +2,7 @@ package xyz.orachen.health.panel
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import com.chaquo.python.PyException
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
@@ -181,6 +182,13 @@ internal object PanelSyncManager {
         if (!initialized) {
             initialized = true
             cleanupTempFiles(appContext)
+            if (HuaweiHealthControl.restorePending(appContext)) {
+                queueFileOperation {
+                    if (!HuaweiHealthControl.restoreAfterInterruption(appContext)) {
+                        WatchDiagnosticLog.warn(appContext, "control", "history_restore_failed")
+                    }
+                }
+            }
             appContext.cacheDir.listFiles()?.filter { it.name.startsWith("panel-export-") }?.forEach(File::delete)
             currentState(appContext)
         }
@@ -238,10 +246,62 @@ internal object PanelSyncManager {
     }
 
     @Synchronized
+    fun startHistory(context: Context, automatic: Boolean = false, document: Uri? = null): Boolean {
+        val app = context.applicationContext
+        val cur = currentState(app)
+        if (!cur.independent || cur.busy) return false
+        updateState(cur.copy(
+            busy = true, syncTrigger = "history", syncResult = null, error = false,
+            shortLabel = "补全中", message = "正在准备补全历史数据…",
+        ))
+        queueFileOperation {
+            val onProgress: (String) -> Unit = { message ->
+                synchronized(this) {
+                    if (state.busy && state.syncTrigger == "history") {
+                        updateState(state.copy(message = message, shortLabel = "补全中"))
+                    }
+                }
+            }
+            val result = runCatching {
+                WatchHistoryBackfill.run(app, automatic, document, onProgress)
+            }
+            val changed = result.getOrDefault(0)
+            val restoreFailed = HuaweiHealthControl.restorePending(app)
+            val error = result.exceptionOrNull()
+            val sourceError = error as? WatchHistorySourceException
+            val message = when {
+                restoreFailed -> "未能恢复停用状态，请手动停用华为运动健康"
+                result.isFailure -> sourceError?.message ?: (error as? ImportError)?.message
+                    ?: (error as? SyncError)?.message
+                    ?: "补全失败，请确认数据来源完整可读"
+                changed == 0 -> "没有缺失的历史记录"
+                else -> "已补全 $changed 条健康记录"
+            }
+            if (result.isFailure || restoreFailed) {
+                WatchDiagnosticLog.warn(app, "sync", "history_backfill", mapOf(
+                    "operation" to if (automatic) "auto" else if (document != null) "file" else "manual",
+                    "result" to if (restoreFailed) "restore_failed" else "failed",
+                    "code" to (sourceError?.code ?: if (result.isFailure) "import_failed" else "restore_failed"),
+                ))
+            }
+            synchronized(this) {
+                val failed = result.isFailure || restoreFailed
+                updateState(currentState(app).copy(
+                    busy = false, error = failed, shortLabel = null, message = message,
+                    revision = state.revision + if (changed > 0) 1 else 0,
+                    eventSeq = state.eventSeq + 1, syncTrigger = "history",
+                    syncResult = if (failed) "error" else if (changed > 0) "updated" else "unchanged",
+                ))
+            }
+        }
+        return true
+    }
+
+    @Synchronized
     fun cancelSync(context: Context): SyncState {
         val appContext = context.applicationContext
         val current = currentState(appContext)
-        if (!current.busy) return current
+        if (!current.busy || current.syncTrigger == "history") return current
         val cancelledGeneration = activeGeneration
         activeGeneration = ++generationCounter
         runCatching {
@@ -272,6 +332,7 @@ internal object PanelSyncManager {
         syncExecutor.execute {
             val database = File(appContext.noBackupFilesDir, "panel.sqlite")
             runCatching { panelPython(appContext).callAttr("clear_database", database.path) }
+            WatchHistoryBackfill.reset(appContext)
             KeyCache(appContext).clear()
             appContext.noBackupFilesDir.listFiles()?.filter {
                 it.name.startsWith("research-key-") && it.name.endsWith(".bin")

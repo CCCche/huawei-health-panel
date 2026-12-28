@@ -3057,6 +3057,10 @@ button.heart-abnormal-head:disabled .heart-abnormal-arrow { opacity: .28; }
 
 .toast {
   position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  text-align: center;
   left: 50%;
   bottom: calc(92px + var(--safe-bottom));
   transform: translateX(-50%);
@@ -5563,8 +5567,21 @@ html { overscroll-behavior-y: contain; }
   }
 }
 
-/* While any modal dialog is open, keep the floating sync indicator (「研究数据」) out of the
-   modal layer so it does not sit oddly against the blurred backdrop. Sync continues in the background. */
+/* Lock the viewport, not the scrollable content inside the active dialog. */
+html.panel-modal-open {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+
+dialog[open]::backdrop {
+  touch-action: none;
+}
+
+dialog[open] :is(.glass-modal-surface, .onboarding-scroll, .pin-editor-surface) {
+  overscroll-behavior: contain;
+}
+
+/* Keep background sync progress out of the modal layer. */
 body:has(dialog[open]) #ptr-indicator {
   opacity: 0 !important;
   visibility: hidden;

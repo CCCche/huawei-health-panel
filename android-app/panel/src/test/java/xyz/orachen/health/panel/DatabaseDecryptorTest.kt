@@ -1,6 +1,7 @@
 package xyz.orachen.health.panel
 
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
@@ -50,6 +51,37 @@ class DatabaseDecryptorTest {
         val (input, _) = fixture()
         assertThrows(ImportError::class.java) {
             DatabaseDecryptor.decrypt(input.copyOf(input.size - 1).inputStream(), ByteArrayOutputStream(), key)
+        }
+    }
+
+    @Test fun historyDecryptWrapperWritesPlainSqliteAndReportsBadKeys() {
+        val (input, expected) = fixture()
+        val directory = Files.createTempDirectory("hp-history-decrypt")
+        try {
+            val encrypted = directory.resolve("snapshot.sqlite").toFile().apply { writeBytes(input) }
+            val plain = directory.resolve("plain.sqlite").toFile()
+            val updates = mutableListOf<String>()
+            WatchHistoryBackfill.decryptSnapshot(
+                snapshotFile = encrypted,
+                plainFile = plain,
+                keyHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                totalBytes = input.size.toLong(),
+                onProgress = updates::add,
+            )
+            assertArrayEquals(expected, plain.readBytes())
+            assertTrue(updates.last().endsWith("100%"))
+
+            val wrong = assertThrows(WatchHistorySourceException::class.java) {
+                WatchHistoryBackfill.decryptSnapshot(
+                    encrypted, plain, "00".repeat(32), input.size.toLong(), updates::add,
+                )
+            }
+            assertEquals("decrypt_failed", wrong.code)
+            assertEquals("invalid_key", assertThrows(WatchHistorySourceException::class.java) {
+                WatchHistoryBackfill.decryptSnapshot(encrypted, plain, "bad", input.size.toLong(), updates::add)
+            }.code)
+        } finally {
+            directory.toFile().deleteRecursively()
         }
     }
 

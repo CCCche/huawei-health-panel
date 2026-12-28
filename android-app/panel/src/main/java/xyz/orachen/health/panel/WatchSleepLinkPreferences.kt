@@ -7,6 +7,7 @@ import org.json.JSONObject
 internal data class WatchSleepLinkSettings(
     val fallAsleepEnableDnd: Boolean = false,
     val wakeUpExitDnd: Boolean = false,
+    val wakeUpNotifyDuration: Boolean = false,
     val fallAsleepPauseMedia: Boolean = false,
     val fallAsleepStopVideo: Boolean = false,
     val customVideoPackages: Set<String> = emptySet(),
@@ -14,6 +15,7 @@ internal data class WatchSleepLinkSettings(
     val anyEnabled: Boolean
         get() = fallAsleepEnableDnd ||
             wakeUpExitDnd ||
+            wakeUpNotifyDuration ||
             fallAsleepPauseMedia ||
             fallAsleepStopVideo
 
@@ -23,6 +25,7 @@ internal data class WatchSleepLinkSettings(
     fun toJson(): JSONObject = JSONObject()
         .put("fall_asleep_enable_dnd", fallAsleepEnableDnd)
         .put("wake_up_exit_dnd", wakeUpExitDnd)
+        .put("wake_up_notify_duration", wakeUpNotifyDuration)
         .put("fall_asleep_pause_media", fallAsleepPauseMedia)
         .put("fall_asleep_stop_video", fallAsleepStopVideo)
         .put(
@@ -44,6 +47,7 @@ internal object WatchSleepLinkPreferences {
     private const val LAST_EVENT_MS = "last_event_ms"
     private const val DND_OWNED = "dnd_owned"
     private const val LAST_MEDIA_PAUSE_MS = "last_media_pause_ms"
+    private const val SLEEP_STARTED_AT_MS = "sleep_started_at_ms"
 
     fun read(context: Context): WatchSleepLinkSettings {
         val p = preferences(context)
@@ -51,6 +55,7 @@ internal object WatchSleepLinkPreferences {
         return WatchSleepLinkSettings(
             fallAsleepEnableDnd = p.getBoolean("fall_asleep_enable_dnd", false),
             wakeUpExitDnd = p.getBoolean("wake_up_exit_dnd", false),
+            wakeUpNotifyDuration = p.getBoolean("wake_up_notify_duration", false),
             fallAsleepPauseMedia = p.getBoolean("fall_asleep_pause_media", false),
             fallAsleepStopVideo = p.getBoolean("fall_asleep_stop_video", false),
             customVideoPackages = packages,
@@ -71,6 +76,7 @@ internal object WatchSleepLinkPreferences {
         val settings = WatchSleepLinkSettings(
             fallAsleepEnableDnd = root.optBoolean("fall_asleep_enable_dnd", false),
             wakeUpExitDnd = root.optBoolean("wake_up_exit_dnd", false),
+            wakeUpNotifyDuration = root.optBoolean("wake_up_notify_duration", false),
             fallAsleepPauseMedia = root.optBoolean("fall_asleep_pause_media", false),
             fallAsleepStopVideo = root.optBoolean("fall_asleep_stop_video", false),
             customVideoPackages = packages,
@@ -78,6 +84,7 @@ internal object WatchSleepLinkPreferences {
         return preferences(context).edit()
             .putBoolean("fall_asleep_enable_dnd", settings.fallAsleepEnableDnd)
             .putBoolean("wake_up_exit_dnd", settings.wakeUpExitDnd)
+            .putBoolean("wake_up_notify_duration", settings.wakeUpNotifyDuration)
             .putBoolean("fall_asleep_pause_media", settings.fallAsleepPauseMedia)
             .putBoolean("fall_asleep_stop_video", settings.fallAsleepStopVideo)
             .putStringSet("custom_video_packages", settings.customVideoPackages)
@@ -95,6 +102,26 @@ internal object WatchSleepLinkPreferences {
 
     fun recordMediaPause(context: Context, timestampMs: Long) {
         preferences(context).edit().putLong(LAST_MEDIA_PAUSE_MS, timestampMs).apply()
+    }
+
+    fun recordSleepStarted(context: Context, timestampMs: Long) {
+        val preferences = preferences(context)
+        val existing = preferences.getLong(SLEEP_STARTED_AT_MS, 0L)
+        val stale = existing <= 0L ||
+            timestampMs < existing ||
+            timestampMs - existing > 24L * 60L * 60L * 1_000L
+        if (stale) {
+            preferences.edit().putLong(SLEEP_STARTED_AT_MS, timestampMs).apply()
+        }
+    }
+
+    fun consumeSleepStartedAtMs(context: Context): Long {
+        val preferences = preferences(context)
+        val startedAtMs = preferences.getLong(SLEEP_STARTED_AT_MS, 0L)
+        if (startedAtMs > 0L) {
+            preferences.edit().remove(SLEEP_STARTED_AT_MS).apply()
+        }
+        return startedAtMs
     }
 
     fun recordEvent(context: Context, label: String, timestampMs: Long = System.currentTimeMillis()) {

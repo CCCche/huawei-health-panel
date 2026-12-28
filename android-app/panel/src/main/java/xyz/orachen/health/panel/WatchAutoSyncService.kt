@@ -15,13 +15,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.widget.RemoteViews
 import xyz.orachen.health.panel.watch.WatchCallAction
 import xyz.orachen.health.panel.watch.WatchCallProtocol
 import xyz.orachen.health.panel.watch.WatchMusicProtocol
@@ -37,18 +34,13 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 internal object WatchAutoSyncNotificationPolicy {
-    const val COLLAPSED_TITLE = "Health Panel"
-    const val COLLAPSED_TEXT = "保活服务运行中"
-    const val COLLAPSED_FAILURE_TEXT = "同步失败"
-    const val CONTENT_HORIZONTAL_INSET_DP = 108f
-
     fun title(deviceName: String?): String {
         val clean = deviceName
             ?.replace(Regex("\\s+"), " ")
             ?.trim()
             ?.take(48)
             .orEmpty()
-        return clean.ifEmpty { "Health Panel · 穿戴设备后台服务" }
+        return clean.ifEmpty { "Health Panel" }
     }
 
     fun content(
@@ -66,9 +58,6 @@ internal object WatchAutoSyncNotificationPolicy {
             ?: "尚未同步"
         return "上次同步 $lastSync"
     }
-
-    fun collapsedText(syncFailed: Boolean): String =
-        if (syncFailed) COLLAPSED_FAILURE_TEXT else COLLAPSED_TEXT
 
     private fun conciseFailureReason(value: String?): String {
         val lines = value
@@ -93,16 +82,6 @@ internal object WatchAutoSyncNotificationPolicy {
         return (lines.firstOrNull { line -> markers.any(line::contains) } ?: lines.first())
             .take(180)
     }
-
-    fun availableContentWidthPx(screenWidthPx: Int, density: Float): Float =
-        (screenWidthPx - CONTENT_HORIZONTAL_INSET_DP * density).coerceAtLeast(0f)
-
-    fun fitsInline(
-        deviceWidthPx: Float,
-        detailWidthPx: Float,
-        gapPx: Float,
-        availableWidthPx: Float,
-    ): Boolean = deviceWidthPx + detailWidthPx + gapPx <= availableWidthPx
 }
 
 internal object WatchBackgroundSyncPolicy {
@@ -241,7 +220,7 @@ class WatchAutoSyncService : Service() {
             private set
 
         @Volatile
-        var statusText: String = "后台同步尚未启动"
+        var statusText: String = "后台同步暂停"
             private set
 
         @Volatile
@@ -272,7 +251,7 @@ class WatchAutoSyncService : Service() {
                 return
             }
             if (WatchDevicePreferences.device(app) == null) {
-                statusText = "等待完成一次手动设备同步"
+                statusText = ""
                 WatchDiagnosticLog.warn(
                     app,
                     "sync",
@@ -522,7 +501,7 @@ class WatchAutoSyncService : Service() {
         if (intent?.action == ACTION_STOP) {
             cancelWakeup()
             WatchFeaturePreferences.set(applicationContext, "background_sync", false)
-            statusText = "后台同步已停止"
+            statusText = "后台同步暂停"
             stopSelf()
             return START_NOT_STICKY
         }
@@ -721,7 +700,7 @@ class WatchAutoSyncService : Service() {
                     WatchSleepLinkPreferences.read(applicationContext).anyEnabled
                 if (!keepWaiting) {
                     cancelWakeup()
-                    updateStatus("后台同步已停止")
+                    updateStatus("后台同步暂停")
                     stopSelf()
                     break
                 }
@@ -847,7 +826,7 @@ class WatchAutoSyncService : Service() {
         )
         val saved = WatchDevicePreferences.device(app)
         if (saved == null) {
-            updateStatus("等待完成一次手动设备同步")
+            updateStatus("")
             return false
         }
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
@@ -1413,22 +1392,14 @@ class WatchAutoSyncService : Service() {
             lastSyncLabel,
             if (syncFailed) WatchDevicePreferences.lastSyncMessage(this) else null,
         )
-        val collapsedText = WatchAutoSyncNotificationPolicy.collapsedText(syncFailed)
-        val expandedTitle = WatchAutoSyncNotificationPolicy.title(device?.name)
-        val collapsedView = RemoteViews(
-            packageName,
-            R.layout.notification_watch_collapsed,
-        ).apply {
-            setTextViewText(R.id.watch_notification_status, collapsedText)
-        }
-        val expandedView = buildExpandedNotificationView(expandedTitle, content)
+        val title = WatchAutoSyncNotificationPolicy.title(device?.name)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_health)
-            .setContentTitle(WatchAutoSyncNotificationPolicy.COLLAPSED_TITLE)
-            .setContentText(collapsedText)
-            .setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(collapsedView)
-            .setCustomBigContentView(expandedView)
+            // Keep the resident notification intentionally single-level. ColorOS folds
+            // low-importance ongoing notifications and hides the expand affordance, so
+            // device and sync details must already be visible without expanding.
+            .setContentTitle(title)
+            .setContentText(content)
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -1436,34 +1407,6 @@ class WatchAutoSyncService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
-    }
-
-    private fun buildExpandedNotificationView(title: String, detail: String): RemoteViews {
-        val metrics = resources.displayMetrics
-        val measurementPaint = Paint().apply {
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-            textSize = resources.getDimension(R.dimen.watch_notification_text_size)
-        }
-        val gapPx = resources.getDimension(R.dimen.watch_notification_inline_gap)
-        val availableWidthPx = WatchAutoSyncNotificationPolicy.availableContentWidthPx(
-            metrics.widthPixels,
-            metrics.density,
-        )
-        val useInlineLayout = WatchAutoSyncNotificationPolicy.fitsInline(
-            deviceWidthPx = measurementPaint.measureText(title),
-            detailWidthPx = measurementPaint.measureText(detail),
-            gapPx = gapPx,
-            availableWidthPx = availableWidthPx,
-        )
-        val layoutId = if (useInlineLayout) {
-            R.layout.notification_watch_expanded_inline
-        } else {
-            R.layout.notification_watch_expanded
-        }
-        return RemoteViews(packageName, layoutId).apply {
-            setTextViewText(R.id.watch_notification_device, title)
-            setTextViewText(R.id.watch_notification_detail, detail)
-        }
     }
 
     override fun onDestroy() {
@@ -1484,7 +1427,7 @@ class WatchAutoSyncService : Service() {
         worker.shutdownNow()
         watchdog.shutdownNow()
         running = false
-        statusText = "后台同步已停止"
+        statusText = "后台同步暂停"
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

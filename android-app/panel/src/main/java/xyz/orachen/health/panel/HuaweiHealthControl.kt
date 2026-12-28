@@ -4,7 +4,11 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 internal object HuaweiHealthControlCommand {
@@ -27,6 +31,24 @@ internal object HuaweiHealthControlCommand {
             "new state: disabled" in normalized ||
                 normalized.lineSequence().any { it.trim() == "disabled-user" }
         }
+    }
+}
+
+internal fun <T> withHistoryPackageState(
+    temporarilyEnable: Boolean,
+    initiallyEnabled: Boolean,
+    rememberDisabled: () -> Boolean,
+    enable: () -> Boolean,
+    restore: () -> Unit,
+    read: () -> T,
+): T {
+    if (!temporarilyEnable || initiallyEnabled) return read()
+    if (!rememberDisabled()) throw ImportError("无法保存应用状态，已取消临时启用")
+    try {
+        if (!enable()) throw ImportError("无法临时启用华为运动健康，请检查 Root 授权")
+        return read()
+    } finally {
+        restore()
     }
 }
 
@@ -56,6 +78,62 @@ internal data class HuaweiHealthControlState(
  * clears its account and health data, so the user can restore it for initial QR pairing.
  */
 internal object HuaweiHealthControl {
+    private const val RESTORE_DISABLED = "restore_disabled_after_history"
+    internal const val HISTORY_OPEN_REASON =
+        "需要打开华为运动健康以读取并解密历史健康数据，完成后会自动返回 Health Panel"
+
+    private fun restoration(context: Context) =
+        context.getSharedPreferences("huawei_history", Context.MODE_PRIVATE)
+
+    fun restorePending(context: Context): Boolean =
+        restoration(context).getBoolean(RESTORE_DISABLED, false)
+
+    private fun setForHistory(context: Context, enable: Boolean): Boolean {
+        runRoot(HuaweiHealthControlCommand.packageManagerCommand(enable))
+        val state = awaitPackageState(context, enable)
+        return state != null && state.installed && state.enabled == enable
+    }
+
+    // Persist the obligation before enabling. A killed process cannot run finally.
+    fun restoreAfterInterruption(context: Context): Boolean {
+        if (!restorePending(context)) return true
+        val state = readPackageState(context)
+        if (state.enabled && !setForHistory(context, false)) return false
+        return restoration(context).edit().remove(RESTORE_DISABLED).commit()
+    }
+
+    /**
+     * Extracting the history key from Huawei Health's running process requires the app
+     * to be enabled, including for automatic first-sync backfill. Restore only the state
+     * this operation changed, even when key recovery or decryption fails.
+     */
+    fun <T> duringHistory(context: Context, block: () -> T): T {
+        val initial = synchronized(lock) {
+            if (current?.busy == true) throw ImportError("华为运动健康正在切换状态，请稍后重试")
+            val state = readPackageState(context)
+            if (!state.installed) throw ImportError("未安装华为运动健康，可选择历史快照补全")
+            current = HuaweiHealthControlState(
+                "working", true, true, state.enabled, "history", "正在补全历史数据…", ++version,
+            )
+            state
+        }
+        try {
+            return withHistoryPackageState(
+                temporarilyEnable = true,
+                initiallyEnabled = initial.enabled,
+                rememberDisabled = { restoration(context).edit().putBoolean(RESTORE_DISABLED, true).commit() },
+                enable = { setForHistory(context, true) },
+                restore = { restoreAfterInterruption(context) },
+                read = block,
+            )
+        } finally {
+            synchronized(lock) {
+                current = null
+                version++
+            }
+        }
+    }
+
     private data class PackageState(
         val installed: Boolean,
         val enabled: Boolean,
@@ -69,6 +147,32 @@ internal object HuaweiHealthControl {
     private val lock = Any()
     private var current: HuaweiHealthControlState? = null
     private var version = 0L
+
+    /** Launches Huawei Health so its database key is loaded into the app process. */
+    fun launchForHistory(context: Context): Boolean {
+        val app = context.applicationContext
+        // The worker thread must not race the launch that immediately covers this app.
+        val toastShown = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(app, HISTORY_OPEN_REASON, Toast.LENGTH_LONG).show()
+            toastShown.countDown()
+        }
+        runCatching { toastShown.await(400, TimeUnit.MILLISECONDS) }
+        val command = "am start -a android.intent.action.MAIN " +
+            "-c android.intent.category.LAUNCHER -p ${HuaweiHealthControlCommand.PACKAGE_NAME}"
+        if (runRoot(command).exitCode == 0) return true
+        return PanelSyncManager.launchHuaweiHealth(app)
+    }
+
+    /** Returns the user to the panel after the temporary Huawei Health launch. */
+    fun returnToPanel(context: Context): Boolean {
+        val component = context.packageName + "/.PanelActivity"
+        if (!Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$").matches(component)) return false
+        val command = "am start -a android.intent.action.MAIN " +
+            "-c android.intent.category.LAUNCHER --activity-single-top " +
+            "-n ${HelperProtocol.shellQuote(component)}"
+        return runRoot(command).exitCode == 0
+    }
 
     fun stateJson(context: Context): String = synchronized(lock) {
         val existing = current
@@ -111,6 +215,7 @@ internal object HuaweiHealthControl {
         val app = context.applicationContext
         val operation = synchronized(lock) {
             if (current?.busy == true) return false
+            if (restorePending(app) && enable) return false
             val packageState = readPackageState(app)
             if (!packageState.installed || packageState.enabled == enable) return false
             version++
@@ -166,6 +271,7 @@ internal object HuaweiHealthControl {
                 ),
             )
             if (success && !enable) {
+                restoration(app).edit().remove(RESTORE_DISABLED).apply()
                 runCatching { WatchAutoSyncService.syncNow(app) }
             }
         }, "HuaweiHealthControl").apply {
@@ -181,11 +287,11 @@ internal object HuaweiHealthControl {
             if (Build.VERSION.SDK_INT >= 33) {
                 manager.getApplicationInfo(
                     HuaweiHealthControlCommand.PACKAGE_NAME,
-                    PackageManager.ApplicationInfoFlags.of(0),
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_DISABLED_COMPONENTS.toLong()),
                 )
             } else {
                 @Suppress("DEPRECATION")
-                manager.getApplicationInfo(HuaweiHealthControlCommand.PACKAGE_NAME, 0)
+                manager.getApplicationInfo(HuaweiHealthControlCommand.PACKAGE_NAME, PackageManager.MATCH_DISABLED_COMPONENTS)
             }
         }.getOrNull()
         if (info == null) return PackageState(installed = false, enabled = false)

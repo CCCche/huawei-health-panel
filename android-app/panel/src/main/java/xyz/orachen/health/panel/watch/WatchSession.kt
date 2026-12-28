@@ -2,6 +2,7 @@ package xyz.orachen.health.panel.watch
 
 import java.io.DataInputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
@@ -455,10 +456,12 @@ internal class WatchSession(
                 history,
                 WatchHealthStream.ACTIVITY,
                 WatchFitnessProtocol.STEP_COUNT,
-                14,
+                WatchActivityBackfill.PAGE_LIMIT,
                 "读取步数、心率与血氧页数",
             )
-            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(window.count, 14)
+            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(window.count, WatchActivityBackfill.PAGE_LIMIT)
+            val capped = window.count > WatchActivityBackfill.PAGE_LIMIT
+            report("activity_live", if (capped) "pages_capped" else "page_count", window.count)
             for ((offset, page) in pageIndexes.withIndex()) {
                 progress("同步步数、心率与血氧 ${offset + 1}/${pageIndexes.size}")
                 samples += WatchFitnessProtocol.stepPage(
@@ -471,15 +474,24 @@ internal class WatchSession(
                 )
             }
             history.confirm(WatchHealthStream.FITNESS_FIELDS)
-            history.confirmPageWindow(
-                WatchHealthStream.ACTIVITY, window.end, window.count > 14,
-                samples.minOfOrNull { it.startMs },
-            )
-            history.activityBackfillRange()?.let { range ->
+            val oldest = samples.minOfOrNull { it.startMs }
+            if (window.count == 0 || oldest != null) {
+                history.confirmPageWindow(WatchHealthStream.ACTIVITY, window.end, capped, oldest)
+            }
+            report("activity_live", "heart_rate_samples", samples.count { it.heartRate != null })
+            history.activityBackfillRange(oldest.takeIf { capped })?.let { range ->
                 try {
-                    val older = readActivityBackfill(range, history)
-                    samples.addAll(0, older)
-                } catch (error: WatchProtocolException) {
+                    val older = readActivityBackfill(range)
+                    if (older != null) {
+                        samples.addAll(0, older.rows)
+                        history.confirmActivityBackfill(older.range.first)
+                        report("activity_backfill", "complete_window_minutes", (older.range.last - older.range.first) / 60)
+                        report("activity_backfill", "heart_rate_samples", older.rows.count { it.heartRate != null })
+                    }
+                } catch (error: WatchSessionRestartRequiredException) {
+                    throw error
+                } catch (_: IOException) {
+                    report("activity_backfill", "read_failed", 0)
                     progress("历史活动补读未完成，下次重试")
                 }
             }
@@ -2846,32 +2858,31 @@ internal class WatchSession(
 
     private data class FitnessPageWindow(val count: Int, val end: Int)
 
-    private fun readActivityBackfill(range: IntRange, history: WatchHealthHistory): List<WatchFitnessSample> {
-        var end = range.last
-        // Never acknowledge a truncated window. Narrow the time range before
-        // fetching pages so a busy day can be resumed over several syncs.
-        while (end > range.first) {
-            val count = pageCount(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT,
-                range.first, end, "查询历史活动页数")
-            if (count > 14) {
-                if (end - range.first <= 900) return emptyList()
-                end = range.first + (end - range.first) / 2
-                continue
-            }
-            val rows = mutableListOf<WatchFitnessSample>()
-            for (page in 0 until count) {
+    private fun readActivityBackfill(range: IntRange): WatchActivityBackfill.Window? {
+        val deadline = System.nanoTime() + 4_000_000_000L
+        return WatchActivityBackfill.read(
+            requested = range,
+            canRead = { System.nanoTime() < deadline },
+            countPages = { window ->
+                val filter = WatchFields().integer(3, window.first).integer(4, window.last)
+                val reply = requestService(
+                    WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT,
+                    WatchFields().put(0x81, filter.encode()), "查询历史活动页数",
+                    firstByteTimeoutMs = 2_000,
+                )
+                // A success ACK without the count TLV cannot prove that the interval is empty.
+                if (!reply.has(0x81) || (reply.has(127) && reply.resultCode() != 100000)) null
+                else WatchFields.parse(reply.requireBytes(0x81)).unsigned(2, -1).takeIf { it >= 0 }
+            },
+            readPage = { page, count ->
                 progress("补读历史步数、心率与血氧 ${page + 1}/$count")
-                val batch = WatchFitnessProtocol.stepPage(readFitnessPage(
+                WatchFitnessProtocol.stepPage(requestService(
                     WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_DATA,
-                    pageRequest(page), "补读历史活动",
+                    pageRequest(page), "补读历史活动", firstByteTimeoutMs = 2_000,
                 ))
-                if (batch.isEmpty()) return emptyList()
-                rows += batch
-            }
-            history.confirm(WatchHealthStream.ACTIVITY_BACKFILL, end * 1000L)
-            return rows
-        }
-        return emptyList()
+            },
+            report = { result, value -> report("activity_backfill", result, value) },
+        )
     }
 
     private fun fitnessPageWindow(

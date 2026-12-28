@@ -65,8 +65,8 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icon.png?v=1">
   <link rel="stylesheet" href="/static/dashboard-glass.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=165">
-  <link rel="stylesheet" href="/static/ai-insight.css?v=17">
+  <link rel="stylesheet" href="/static/style.css?v=167">
+  <link rel="stylesheet" href="/static/ai-insight.css?v=18">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
 </head>
 <body>
@@ -576,7 +576,6 @@
                 <button class="seg-btn active" data-source-mode="legacy" type="button">本地</button>
               </div>
             </div>
-            <button id="local-pair-hwh-btn" class="ios-btn-secondary hidden" type="button">打开华为运动健康扫码配对</button>
           </div>
 
           <div class="card hidden" id="local-auto-sync-card">
@@ -687,7 +686,7 @@
       </dialog>
       <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
 
-      <!-- 手表一键连接与同步 -->
+      <!-- 穿戴设备一键连接与同步 -->
       <dialog id="watch-connect-sync-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-connect-sync-title">
         <div class="glass-modal-surface">
           <div class="glass-modal-header">
@@ -703,16 +702,69 @@
                 <span class="watch-sync-indicator" aria-hidden="true"></span>
                 <div class="watch-sync-status-text">
                   <div class="watch-sync-headline" id="watch-connect-sync-headline">正在准备连接…</div>
-                  <div class="watch-sync-detail" id="watch-connect-sync-detail">正在检查已配对的华为穿戴设备</div>
+                  <div class="watch-sync-detail" id="watch-connect-sync-detail">正在查找已配对的华为穿戴设备</div>
                 </div>
+                <span class="watch-sync-percent" id="watch-connect-sync-percent">0%</span>
+              </div>
+              <div class="watch-sync-progress-track" id="watch-connect-sync-progress" role="progressbar" aria-label="连接和同步进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="watch-sync-progress-bar" id="watch-connect-sync-progress-bar"></span>
               </div>
             </div>
             <div class="ai-settings-card watch-sync-devices hidden" id="watch-connect-sync-devices" role="listbox" aria-label="已配对设备"></div>
-            <div class="ai-settings-note">连接成功后会自动读取设备健康记录并保存到本应用。操作期间请保持设备靠近手机；首次扫码配对仍需在华为运动健康中完成。</div>
-            <div class="ai-settings-note hidden" id="watch-connect-sync-rebind-note">仅当设备在认证阶段拒绝本应用当前绑定时才显示。重新绑定只会清除本应用在本机保存的旧绑定，并在设备上请求确认，不会重置设备、账号或其他应用；如果系统蓝牙配对已删除，请先重新扫码配对。</div>
+            <div class="ai-settings-note">连接后会同步并保存健康记录。请让穿戴设备靠近手机；首次配对请先在华为运动健康中完成。</div>
+            <div class="ai-settings-note hidden" id="watch-connect-sync-rebind-note">当前绑定被拒绝时再使用。重新绑定会清除 Health Panel 保存的旧绑定，并让穿戴设备确认新的请求，不会重置穿戴设备、账号或其他应用。如系统蓝牙配对已删除，请先重新扫码。</div>
             <div class="watch-sync-actions" id="watch-connect-sync-actions" hidden>
               <button type="button" class="ai-btn ai-btn-secondary" id="watch-connect-sync-retry" hidden>重试</button>
               <button type="button" class="ai-btn ai-btn-primary" id="watch-connect-sync-rebind" hidden>重新绑定并同步</button>
+            </div>
+          </div>
+        </div>
+      </dialog>
+      <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
+
+      <!-- 华为穿戴设备互联首次授权说明 -->
+      <dialog id="watch-interop-permission-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-interop-permission-title">
+        <div class="glass-modal-surface">
+          <div class="glass-modal-header">
+            <div>
+              <h2 id="watch-interop-permission-title" class="glass-modal-title">允许华为穿戴设备互联</h2>
+              <p class="glass-modal-sub">首次使用权限说明</p>
+            </div>
+            <button type="button" class="glass-modal-close-btn" id="watch-interop-permission-later">暂不</button>
+          </div>
+          <div class="ai-modal-scroll">
+            <div class="ai-settings-card">
+              <div class="ai-settings-row">
+                <div>
+                  <div class="row-title">手机通知</div>
+                  <div class="row-sub">显示后台同步状态，并发送醒来、闹钟、计时器、日程和电量提醒</div>
+                </div>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row">
+                <div>
+                  <div class="row-title">附近设备</div>
+                  <div class="row-sub">查找并连接已配对的穿戴设备，同步健康数据</div>
+                </div>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row">
+                <div>
+                  <div class="row-title">电话与联系人</div>
+                  <div class="row-sub">读取来电状态、通话记录和联系人，并支持接听或挂断来电</div>
+                </div>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row">
+                <div>
+                  <div class="row-title">通知使用权</div>
+                  <div class="row-sub">读取其他应用的通知、来电和媒体信息，用于通知镜像、来电提醒和媒体控制</div>
+                </div>
+              </div>
+            </div>
+            <div class="ai-settings-note">点击“继续授权”后，系统会一次申请以上权限并依次显示授权窗口，随后打开“通知使用权”系统页面。权限仅用于对应的互联功能，之后仍可在系统设置中修改。</div>
+            <div class="watch-sync-actions">
+              <button type="button" class="ai-btn ai-btn-primary" id="watch-interop-permission-continue">继续授权</button>
             </div>
           </div>
         </div>
@@ -734,11 +786,11 @@
               <div class="ai-settings-row">
                 <div>
                   <div class="row-title" id="watch-notification-permission-row-title">手机通知权限</div>
-                  <div class="row-sub" id="watch-notification-permission-row-desc">用于显示后台同步状态，以及设备闹钟、计时器、日程和电量提醒的手机侧通知</div>
+                  <div class="row-sub" id="watch-notification-permission-row-desc">用于显示后台同步状态、醒来提醒，以及闹钟、计时器、日程和电量提醒</div>
                 </div>
               </div>
             </div>
-            <div class="ai-settings-note" id="watch-notification-permission-note">这里只允许本应用发送通知，不会读取你的通知内容。把其他应用的通知镜像到设备，还需要另外开启「通知使用权」并选择来源应用。</div>
+            <div class="ai-settings-note" id="watch-notification-permission-note">这里仅授予 Health Panel 发送通知的权限，不会读取其他应用的通知。如需把其他应用的通知同步到穿戴设备，还要开启「通知使用权」并选择来源应用。</div>
             <div class="watch-sync-actions">
               <button type="button" class="ai-btn ai-btn-primary" id="watch-notification-permission-continue">继续授权</button>
             </div>
@@ -747,35 +799,45 @@
       </dialog>
       <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
 
-      <!-- ColorOS 后台保活补充设置 -->
-      <dialog id="watch-keepalive-guide-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-keepalive-guide-title">
+      <!-- 后台同步保活操作 -->
+      <dialog id="watch-keepalive-confirm-dialog" class="glass-modal-dialog ai-modal-dialog" aria-labelledby="watch-keepalive-confirm-title">
         <div class="glass-modal-surface">
           <div class="glass-modal-header">
             <div>
-              <h2 id="watch-keepalive-guide-title" class="glass-modal-title">完成 HP 后台保活</h2>
-              <p class="glass-modal-sub">ColorOS 后台设置</p>
+              <h2 id="watch-keepalive-confirm-title" class="glass-modal-title">完成后台同步保活</h2>
+              <p class="glass-modal-sub">分别完成以下三项设置</p>
             </div>
-            <button type="button" class="glass-modal-close-btn" id="watch-keepalive-guide-close">稍后</button>
+            <button type="button" class="glass-modal-close-btn" id="watch-keepalive-confirm-cancel">完成</button>
           </div>
           <div class="ai-modal-scroll">
             <div class="ai-settings-card">
               <div class="ai-settings-row">
                 <div>
-                  <div class="row-title">1. 允许完全后台行为</div>
-                  <div class="row-sub">在 HP 应用详情的「耗电管理」中允许完全后台运行</div>
+                  <div class="row-title">1. 允许忽略电池优化</div>
+                  <div class="row-sub">在系统提示中允许 Health Panel 在后台运行</div>
+                </div>
+                <div class="watch-keepalive-step-actions">
+                  <span class="watch-keepalive-checked hidden" id="watch-keepalive-battery-checked">检查完毕</span>
+                  <button type="button" class="ios-btn-secondary" id="watch-keepalive-step-battery">去设置</button>
                 </div>
               </div>
+              <div class="watch-battery-divider"></div>
               <div class="ai-settings-row">
                 <div>
-                  <div class="row-title">2. 锁定最近任务</div>
+                  <div class="row-title">2. 允许完全后台运行</div>
+                  <div class="row-sub">在 HP 应用详情的「耗电管理」中选择完全允许后台行为</div>
+                </div>
+                <div class="watch-keepalive-step-actions">
+                  <button type="button" class="ios-btn-secondary" id="watch-keepalive-step-application">去设置</button>
+                </div>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row">
+                <div>
+                  <div class="row-title">3. 锁定最近任务</div>
                   <div class="row-sub">打开最近任务，长按或下拉 HP 卡片，再点卡片上的锁图标</div>
                 </div>
               </div>
-            </div>
-            <div class="ai-settings-note">这两项由 ColorOS 控制，HP 无法代替你直接打开。首次获得电池优化豁免后已自动打开 HP 应用详情；从「耗电管理」完成设置并锁定最近任务后返回这里。</div>
-            <div class="watch-sync-actions">
-              <button type="button" class="ai-btn ai-btn-secondary" id="watch-keepalive-guide-settings">重新打开应用设置</button>
-              <button type="button" class="ai-btn ai-btn-primary" id="watch-keepalive-guide-done">已完成</button>
             </div>
           </div>
         </div>
@@ -790,93 +852,88 @@
             <button type="button" class="glass-modal-close-btn" id="watch-feature-settings-close">完成</button>
           </div>
           <div class="ai-modal-scroll" id="watch-feature-settings-content">
-            <div class="ai-settings-section-title">设备与健康数据</div>
+            <div class="ai-settings-section-title">设备与健康</div>
             <div class="ai-settings-card">
-              <div class="ai-settings-row watch-device-image-row" data-platform-capability="device_space">
+              <div class="ai-settings-row has-help watch-device-image-row" data-platform-capability="device_space">
                 <div class="watch-device-image-copy">
                   <div class="row-title">设备空间图片</div>
-                  <div class="row-sub" id="watch-device-image-state">连接设备后自动匹配并缓存该型号的产品图；获取不到时使用通用示意图，也可手动选择图片</div>
+                  <div class="row-sub" id="watch-device-image-state">自动匹配该型号的产品图；暂无匹配时显示通用图，也可手动更换</div>
                   <div class="watch-device-image-actions">
                     <button type="button" class="ios-btn-secondary" id="watch-device-image-pick">选择图片</button>
                     <button type="button" class="ios-btn-secondary" id="watch-device-image-reset" disabled>恢复默认</button>
                   </div>
                 </div>
                 <img class="watch-device-image-preview" id="watch-device-image-preview" alt="设备空间中显示的设备图片" src="/watch_device_icon.webp">
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="device_space_image" aria-label="查看设备空间图片说明"><span aria-hidden="true">?</span></button>
               </div>
               <div class="watch-battery-divider"></div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row has-help">
                 <div>
-                  <div class="row-title">连接华为穿戴设备并同步</div>
-                  <div class="row-sub" id="watch-feature-sync-status">使用现有系统配对，把健康记录保存到本应用</div>
+                  <div class="row-title">连接并同步</div>
+                  <div class="row-sub" id="watch-feature-sync-status">连接已配对的华为穿戴设备，并保存健康记录</div>
                 </div>
                 <button id="local-check-watch-btn" class="ios-btn-secondary hidden" type="button">连接并同步</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="connect" aria-label="查看连接并同步说明"><span aria-hidden="true">?</span></button>
               </div>
+              <div id="watch-history" class="ai-settings-row has-help watch-history-row hidden">
+                <div class="watch-history-title-row">
+                  <div class="row-title">补全历史数据</div>
+                  <div class="local-sync-actions watch-history-actions">
+                    <button id="watch-history-sync" class="ios-btn-secondary" type="button" aria-label="从华为运动健康补全历史数据">从华为运动健康补全</button>
+                  </div>
+                </div>
+                <div id="watch-history-status" class="row-sub" role="status"></div>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="history" aria-label="查看补全历史数据说明"><span aria-hidden="true">?</span></button>
+              </div>
+              <div class="watch-battery-divider"></div>
               <div class="ai-settings-row">
                 <div>
                   <div class="row-title">后台自动同步</div>
-                  <div class="row-sub">约每 10 分钟检查新增健康数据。通知和提醒按需发送。</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="true" aria-label="后台自动同步" data-watch-feature="background_sync"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="background_sync" aria-label="查看后台自动同步说明"><span aria-hidden="true">?</span></button>
+              </div>
+              <div class="ai-settings-row has-help">
+                <div>
+                  <div class="row-title">后台同步保活</div>
+                  <div class="row-sub" id="watch-keep-alive-status">加入系统电池优化白名单，减少后台同步被系统中断</div>
+                </div>
+                <button type="button" class="ios-btn-secondary" id="watch-keep-alive-request">申请保活</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="keepalive" aria-label="查看后台同步保活说明"><span aria-hidden="true">?</span></button>
               </div>
               <div class="watch-battery-divider"></div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row has-help">
                 <div>
                   <div class="row-title">华为运动健康</div>
                   <div class="row-sub" id="huawei-health-control-status">正在检查当前状态…</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="huawei-health-control-toggle" aria-label="切换华为运动健康启用状态" disabled>检查中</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="huawei_health" aria-label="查看华为运动健康说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
-            <div class="ai-settings-note">只切换当前用户的启用状态，不会卸载或清除账号、配对与健康数据；停用后会释放蓝牙连接，可随时恢复。</div>
-            <div class="ai-settings-card watch-keep-alive-card">
-              <div class="ai-settings-row">
-                <div>
-                  <div class="row-title">后台同步保活</div>
-                  <div class="row-sub" id="watch-keep-alive-status">申请后加入系统电池优化白名单，并保持后台同步服务运行</div>
-                </div>
-                <button type="button" class="ios-btn-secondary" id="watch-keep-alive-request">申请保活</button>
-              </div>
-            </div>
-            <div class="ai-settings-note">申请保活后会建立一条低调的常驻通知，用于维持穿戴设备后台同步服务。折叠时显示应用名称和“保活服务运行中”，点右侧箭头展开后显示设备名称、上次同步时间和通用服务状态，再点向上箭头可折叠；不显示电量或健康数据，关闭后台同步或相关功能后会自动移除。</div>
-            <div class="ai-settings-note">ColorOS 用户申请后还会打开 HP 应用详情：请在「耗电管理」中允许完全后台行为，并在最近任务中锁定 HP。</div>
-            <div class="ai-settings-card watch-scope-reload-card">
-              <div class="ai-settings-row" data-platform-capability="scope_reload">
-                <div>
-                  <div class="row-title">重载 LSPosed 作用域</div>
-                  <div class="row-sub" id="lsposed-scope-reload-status">勾选或取消作用域后，可在这里让已运行的系统应用重新加载</div>
-                </div>
-                <button type="button" class="ios-btn-secondary" id="lsposed-scope-reload">一键重载</button>
-              </div>
-            </div>
-            <div class="ai-settings-note">通常直接点「连接并同步」即可。只有本应用明确提示当前绑定被拒绝时，才使用「重新绑定并同步」；它不会重置设备或账号。</div>
-            <div class="watch-compatibility-summary">
-              <div class="ai-settings-note" id="watch-device-compatibility">连接后会读取设备实际支持的功能，不支持的联动会自动跳过。</div>
-              <button id="watch-compatibility-open" class="ios-btn-secondary hidden" type="button">兼容详情</button>
-            </div>
-
             <div class="ai-settings-section-title">ColorOS 实况与流体云</div>
-            <div class="ai-settings-note platform-section-note hidden" id="watch-coloros-unavailable-note"></div>
             <div class="ai-settings-card">
-              <div class="ai-settings-row" data-platform-capability="live_window">
+              <div class="ai-settings-row has-help" data-platform-capability="live_window" data-device-capability="live_window">
                 <div>
                   <div class="row-title">实况窗与流体云卡片</div>
-                  <div class="row-sub">同步穿戴设备实况事件，并在 ColorOS 上显示对应卡片</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="实况窗与流体云卡片" data-watch-feature="coloros_live"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="live_window" aria-label="查看实况窗与流体云卡片说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row" data-platform-capability="device_space">
+              <div class="ai-settings-row has-help" data-platform-capability="device_space">
                 <div>
                   <div class="row-title">ColorOS 设备空间卡片</div>
-                  <div class="row-sub">显示真实设备图片、名称、连接和电量；进入时刷新电量，15 秒内重复进入复用刚读到的结果</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="ColorOS 设备空间卡片" data-watch-feature="device_space"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="device_space" aria-label="查看 ColorOS 设备空间卡片说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row" data-platform-capability="live_window">
+              <div class="ai-settings-row has-help" data-platform-capability="live_window" data-device-capability="live_window">
                 <div>
                   <div class="row-title">游戏闪回提醒</div>
-                  <div class="row-sub" id="watch-game-flashback-status">倒计时提前 5 秒提醒 · 已关闭</div>
+                  <div class="row-sub" id="watch-game-flashback-status">已关闭</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-game-flashback-open">设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="game_flashback" aria-label="查看游戏闪回提醒说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
 
@@ -884,119 +941,147 @@
             <div class="ai-settings-card">
               <div class="ai-settings-row">
                 <div>
-                  <div class="row-title">手表控制手机音乐</div>
-                  <div class="row-sub">在手表音乐页控制手机播放/暂停、上一首/下一首，并同步曲名与音量；需开启通知使用权，开启后会保持蓝牙实时监听连接</div>
+                  <div class="row-title">穿戴设备控制手机音乐</div>
                 </div>
-                <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="手表控制手机音乐" data-watch-feature="music_control"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="穿戴设备控制手机音乐" data-watch-feature="music_control"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="music_control" aria-label="查看穿戴设备控制手机音乐说明"><span aria-hidden="true">?</span></button>
               </div>
               <div class="ai-settings-row">
                 <div>
-                  <div class="row-title">通知镜像</div>
-                  <div class="row-sub" id="watch-notification-status">把本应用允许发送的应用通知发送到设备</div>
+                  <div class="row-title">通知同步到穿戴设备</div>
+                  <div class="row-sub" id="watch-notification-status">已关闭</div>
                 </div>
-                <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="通知镜像" data-watch-feature="notification_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="通知同步到穿戴设备" data-watch-feature="notification_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="notification_bridge" aria-label="查看通知同步说明"><span aria-hidden="true">?</span></button>
               </div>
               <div class="ai-settings-row">
                 <div>
-                  <div class="row-title">来电提醒（系统与微信）</div>
-                  <div class="row-sub" id="watch-call-bridge-status">同步系统来电、微信语音/视频来电到手表，并支持手表挂断与接通停震</div>
+                  <div class="row-title">来电提醒</div>
+                  <div class="row-sub" id="watch-call-bridge-status">已关闭</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
                   <button type="button" class="ios-btn-secondary hidden" id="watch-call-permissions-btn">授权</button>
-                  <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="来电提醒（系统与微信）" data-watch-feature="call_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                  <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="来电提醒" data-watch-feature="call_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
                 </div>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="call_bridge" aria-label="查看来电提醒说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row notification-mirror-disabled">
                 <div>
                   <div class="row-title">提醒模式</div>
                   <div class="row-sub" id="watch-notification-reminder-mode-status">多设备提醒 · 手机和设备同时提醒</div>
                 </div>
-                <button type="button" class="ios-btn-secondary" id="watch-notification-reminder-mode-open">设置</button>
+                <button type="button" class="ios-btn-secondary" id="watch-notification-reminder-mode-open" disabled>设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="reminder_mode" aria-label="查看提醒模式说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row notification-mirror-disabled">
                 <div>
                   <div class="row-title">通知来源应用</div>
                   <div class="row-sub" id="watch-notification-apps-status">允许全部应用的通知发送到设备</div>
                 </div>
-                <button type="button" class="ios-btn-secondary" id="watch-notification-apps-open">选择</button>
+                <button type="button" class="ios-btn-secondary" id="watch-notification-apps-open" disabled>选择</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="notification_apps" aria-label="查看通知来源应用说明"><span aria-hidden="true">?</span></button>
               </div>
               <div class="ai-settings-row">
                 <div>
                   <div class="row-title">静默与防轰炸</div>
-                  <div class="row-sub" id="watch-notification-management-status">静默规则、连发冷却和断连暂存均关闭</div>
+                  <div class="row-sub" id="watch-notification-management-status">全部关闭</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-notification-management-open">设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="notification_management" aria-label="查看静默与防轰炸说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row" data-platform-capability="clock">
+              <div class="ai-settings-row has-help" data-platform-capability="clock">
                 <div>
                   <div class="row-title">闹钟反控</div>
-                  <div class="row-sub">设备响铃后在手机停止闹钟或延后提醒</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="闹钟反控" data-watch-feature="alarm_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="clock" aria-label="查看闹钟反控说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row" data-platform-capability="clock">
+              <div class="ai-settings-row has-help" data-platform-capability="clock">
                 <div>
-                  <div class="row-title">计时器与倒计时</div>
-                  <div class="row-sub">把设备计时状态同步到手机时钟</div>
+                  <div class="row-title">计时器同步</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="计时器与倒计时" data-watch-feature="timer_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="clock" aria-label="查看计时器同步说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row" data-platform-capability="calendar">
+              <div class="ai-settings-row has-help" data-platform-capability="calendar">
                 <div>
                   <div class="row-title">日历提醒</div>
-                  <div class="row-sub">把手机日程提醒发送到设备并接回操作</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="日历提醒" data-watch-feature="calendar_bridge"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="calendar" aria-label="查看日历提醒说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row has-help" data-device-capability="sleep_link">
                 <div>
                   <div class="row-title">入睡联动</div>
-                  <div class="row-sub" id="watch-sleep-link-status">设备实时入睡与醒来状态 · 全部关闭</div>
+                  <div class="row-sub" id="watch-sleep-link-status">全部关闭</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-sleep-link-open">设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="sleep_link" aria-label="查看入睡联动说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
             <div class="ai-settings-section-title">电量与充电</div>
             <div class="ai-settings-card">
-              <div class="ai-settings-row">
+              <div class="ai-settings-row has-help">
                 <div>
                   <div class="row-title">电量提醒</div>
                   <div class="row-sub" id="watch-battery-alerts-status">全部关闭</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-battery-alerts-open">设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="battery_alerts" aria-label="查看电量提醒说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
             <div class="ai-settings-section-title">网络与跨设备</div>
             <div class="ai-settings-card">
-              <div class="ai-settings-row" data-platform-capability="weather">
+              <div class="ai-settings-row has-help" data-platform-capability="weather" data-device-capability="weather">
                 <div>
                   <div class="row-title">系统天气</div>
-                  <div class="row-sub" id="watch-weather-status">需要 ROOT，随健康同步发送手机天气中的当前城市和预报</div>
+                  <div class="row-sub" id="watch-weather-status">已关闭</div>
                 </div>
                 <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="系统天气" data-watch-feature="weather_sync"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="weather" aria-label="查看系统天气说明"><span aria-hidden="true">?</span></button>
               </div>
-              <div class="ai-settings-row">
+              <div class="ai-settings-row has-help" data-device-capability="wifi_sync">
                 <div>
                   <div class="row-title">Wi-Fi 同步</div>
-                  <div class="row-sub" id="watch-wifi-status">连接新 Wi-Fi 时自动同步 · 已关闭</div>
+                  <div class="row-sub" id="watch-wifi-status">已关闭</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-wifi-open">设置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="wifi_sync" aria-label="查看 Wi-Fi 同步说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
-            <div class="ai-settings-note">以下功能依赖可选 LSPosed 作用域：时钟（闹钟、计时器）、日历（日程提醒）、智慧服务（实况窗、游戏闪回）和设备空间。请启用 Health Panel 并勾选对应应用；未授权的应用不会被修改。</div>
-            <div class="ai-settings-section-title">排查与反馈</div>
+            <div class="ai-settings-section-title">兼容与排查</div>
             <div class="ai-settings-card watch-diagnostic-card">
-              <div class="ai-settings-row">
+              <div class="ai-settings-row watch-compatibility-row">
+                <div>
+                  <div class="row-title" id="watch-device-compatibility">穿戴设备能力支持</div>
+                </div>
+                <button id="watch-compatibility-open" class="ios-btn-secondary hidden" type="button">查看详情</button>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row has-help" data-platform-capability="scope_reload">
+                <div>
+                  <div class="row-title">重载 LSPosed 作用域</div>
+                  <div class="row-sub" id="lsposed-scope-reload-status">让已运行的系统应用加载刚修改的作用域配置</div>
+                </div>
+                <button type="button" class="ios-btn-secondary" id="lsposed-scope-reload">重载配置</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="lsposed" aria-label="查看 LSPosed 与系统联动说明"><span aria-hidden="true">?</span></button>
+              </div>
+              <div class="watch-battery-divider"></div>
+              <div class="ai-settings-row has-help">
                 <div>
                   <div class="row-title">诊断日志</div>
                   <div class="row-sub" id="watch-diagnostic-status">已脱敏 · 暂无记录；保留 7 天，最多 2 MB</div>
                 </div>
                 <button type="button" class="ios-btn-secondary" id="watch-diagnostic-export">导出日志</button>
+                <button type="button" class="watch-feature-help-btn" data-watch-help-open="diagnostics" aria-label="查看诊断日志说明"><span aria-hidden="true">?</span></button>
               </div>
             </div>
-            <div class="ai-settings-note">用于排查连接、同步和提醒问题。日志只保存状态代码，不包含通知内容、应用列表、账号、蓝牙地址、IP、路径、配对密钥或健康数值。</div>
           </div>
         </div>
+      <div id="watch-feature-help-popover" class="watch-feature-help-popover" popover="auto" role="dialog" aria-labelledby="watch-feature-help-title">
+        <div id="watch-feature-help-title" class="watch-feature-help-title"></div>
+        <div id="watch-feature-help-content" class="watch-feature-help-content"></div>
+      </div>
       </dialog>
       <div class="glass-modal-backdrop ai-modal-backdrop" aria-hidden="true"></div>
 
@@ -1179,6 +1264,13 @@
               </div>
               <div class="ai-settings-row">
                 <div>
+                  <div class="row-title">醒来时通知睡眠时长</div>
+                  <div class="row-sub">按本次入睡和醒来事件估算时长；需允许 Health Panel 发送通知</div>
+                </div>
+                <button type="button" class="ios-switch-btn" role="switch" aria-checked="false" aria-label="醒来时通知睡眠时长" data-watch-sleep-switch="wake_up_notify_duration"><span class="ios-switch" aria-hidden="true"><span class="ios-switch-knob"></span></span></button>
+              </div>
+              <div class="ai-settings-row">
+                <div>
                   <div class="row-title">入睡时暂停媒体播放</div>
                   <div class="row-sub">通话中不处理；醒来时不会自动恢复播放</div>
                 </div>
@@ -1284,7 +1376,7 @@
             <button type="button" class="glass-modal-close-btn" id="watch-notification-apps-close">完成</button>
           </div>
           <div class="ai-modal-scroll" id="watch-notification-apps-content">
-            <div class="ai-settings-section-title">打开开关的应用通知会显示到设备</div>
+            <div class="ai-settings-section-title">选择要同步到穿戴设备的应用</div>
             <div class="watch-notification-tools">
               <input type="search" id="watch-notification-app-search" class="watch-notification-search" placeholder="搜索应用名称或包名" autocomplete="off" aria-label="搜索通知来源应用">
               <button type="button" id="watch-notification-apps-select-all" class="ios-btn-secondary">全选</button>
@@ -1292,7 +1384,7 @@
             </div>
             <div class="watch-notification-count" id="watch-notification-apps-count"></div>
             <div class="ai-settings-card watch-notification-app-list" id="watch-notification-app-list"></div>
-            <div class="ai-settings-note">通知镜像开启后，只有开关打开的应用会把普通通知、静默状态和撤回发送到设备。“全选”会允许当前及之后新增的可列出应用，“清空”会关闭全部来源；系统界面、电话、闹钟和本应用自身通知始终不会镜像。</div>
+            <div class="ai-settings-note">仅当「通知同步到穿戴设备」开启时生效。打开开关的应用会同步通知、静默状态和撤回；“全选”会包含之后新增且可列出的应用，“清空”会停止全部来源。系统界面、电话、闹钟和 Health Panel 自身通知不会同步。</div>
           </div>
         </div>
       </dialog>
@@ -1305,24 +1397,24 @@
             <button type="button" class="glass-modal-close-btn" id="watch-notification-reminder-mode-close">完成</button>
           </div>
           <div class="ai-modal-scroll">
-            <div class="ai-settings-section-title">普通通知到达时，手机和设备如何提醒</div>
+            <div class="ai-settings-section-title">手机通知如何转发到穿戴设备</div>
             <div class="ai-settings-card watch-reminder-mode-list" role="radiogroup" aria-label="提醒模式">
               <button type="button" class="glass-select-option" role="radio" aria-checked="true" data-watch-reminder-mode="simultaneous">
                 <span>
                   <span class="glass-select-opt-main">多设备提醒</span>
-                  <span class="glass-select-opt-meta">手机和设备同时提醒</span>
+                  <span class="glass-select-opt-meta">手机通知同时转发到穿戴设备</span>
                 </span>
                 <span class="glass-select-check" aria-hidden="true">✓</span>
               </button>
               <button type="button" class="glass-select-option" role="radio" aria-checked="false" data-watch-reminder-mode="single_device">
                 <span>
                   <span class="glass-select-opt-main">单设备提醒</span>
-                  <span class="glass-select-opt-meta">亮屏使用手机时，设备不提醒</span>
+                  <span class="glass-select-opt-meta">手机亮屏且已解锁时，不转发普通通知</span>
                 </span>
                 <span class="glass-select-check" aria-hidden="true" hidden>✓</span>
               </button>
             </div>
-            <div class="ai-settings-note">单设备提醒只跳过手机亮屏且已解锁时新到达的普通通知；熄屏或锁屏后仍会发送到设备。切换模式不会撤回已发送的通知，也不影响闹钟、计时器、日历强提醒、健康同步和流体云。</div>
+            <div class="ai-settings-note">单设备提醒仅控制 Health Panel 转发的普通通知：手机亮屏且已解锁时不转发，熄屏或锁屏时仍会转发。它不会关闭穿戴设备应用自行接收的提醒，也不影响通话、闹钟、健康同步和流体云。</div>
           </div>
         </div>
       </dialog>
@@ -1803,7 +1895,7 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script defer src="/static/dashboard-glass.js?v=15"></script>
   <script src="/static/body-anatomy.js?v=1"></script>
-  <script src="/static/app.js?v=178"></script>
+  <script src="/static/app.js?v=180"></script>
   <script src="/static/ai-insight.js?v=6"></script>
   <script src="/static/training-plan.js?v=2"></script>
   <script src="/static/health-connect.js?v=2"></script>

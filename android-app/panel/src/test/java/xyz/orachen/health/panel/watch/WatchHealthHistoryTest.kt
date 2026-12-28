@@ -55,15 +55,32 @@ class WatchHealthHistoryTest {
     }
 
     @Test
-    fun backfillResumesIndependentlyOfLiveActivity() {
+    fun backfillMovesFromTheRecentGapTowardOlderDaysAndStopsAtTheFloor() {
         val live = WatchHealthStream.ACTIVITY to now
-        val first = WatchHealthHistory(now, mapOf(live)).activityBackfillRange()!!
-        assertEquals((now / 1000 - 7 * 86400).toInt(), first.first)
-        val partial = first.first + 21600
-        val resumed = WatchHealthHistory(now, mapOf(live, WatchHealthStream.ACTIVITY_BACKFILL to partial * 1000L))
-        assertEquals(partial, resumed.activityBackfillRange()!!.first)
-        assertEquals(null, WatchHealthHistory(now, mapOf(live,
-            WatchHealthStream.ACTIVITY_BACKFILL to now - 7200000L)).activityBackfillRange())
+        val firstRun = WatchHealthHistory(now, mapOf(live))
+        val first = firstRun.activityBackfillRange()!!
+        assertEquals((now / 1000 - 7200).toInt(), first.last)
+        assertEquals(21600, first.last - first.first)
+        firstRun.confirmActivityBackfill(first.first)
+        val marker = WatchHealthStream.ACTIVITY_BACKFILL_OLDEST
+        val resumed = WatchHealthHistory(now + 600_000, firstRun.checkpoints() + live)
+        val next = resumed.activityBackfillRange()!!
+        assertEquals(first.first, next.last)
+        resumed.confirmActivityBackfill(first.last)
+        assertTrue(resumed.checkpoints().isEmpty())
+        resumed.confirmActivityBackfill(next.first)
+        assertEquals(next.first * 1000L, resumed.checkpoints()[marker])
+        assertEquals(null, WatchHealthHistory(now, mapOf(live, marker to now - 7 * 86_400_000L))
+            .activityBackfillRange())
+    }
+
+    @Test
+    fun firstSyncStartsBackfillAtTheOldestConfirmedTailMinute() {
+        val history = WatchHealthHistory(now, zone = zone)
+        val oldest = now - 50 * 60_000L
+        assertEquals(null, history.activityBackfillRange(oldest))
+        history.confirmPageWindow(WatchHealthStream.ACTIVITY, history.endSeconds, true, oldest)
+        assertEquals((oldest / 1000).toInt(), history.activityBackfillRange(oldest)!!.last)
     }
 
     @Test

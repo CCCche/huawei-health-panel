@@ -62,6 +62,8 @@ class PanelActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var database: File
     private var rootContainer: FrameLayout? = null
+    private var bootOverlay: View? = null
+    private val hideBootOverlay = Runnable { PanelBootOverlay.dismiss(bootOverlay) }
     private var lastInsetsPx = intArrayOf(0, 0, 0, 0)
     private var isDarkUi = false
     private var themePreference = "system"
@@ -73,6 +75,7 @@ class PanelActivity : AppCompatActivity() {
     private var inProgress = false
     private var progressDialog: AlertDialog? = null
     private var watchKeepAliveStage: String? = null
+    private var openNotificationAccessAfterWatchPermissions = false
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var ai: AiController
     private lateinit var hc: HealthConnectController
@@ -92,9 +95,11 @@ class PanelActivity : AppCompatActivity() {
         PermissionController.createRequestPermissionResultContract(),
     ) { _ -> if (::hc.isInitialized) hc.onPermissionsResult() }
 
-    private val watchFeaturePermissions = registerForActivityResult(
+    private val watchInteropPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {}
+    ) {
+        finishWatchInteropPermissionRequest()
+    }
 
     private val watchCallPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -118,6 +123,12 @@ class PanelActivity : AppCompatActivity() {
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) inspectSource(uri)
+    }
+
+    private val historyPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !PanelSyncManager.startHistory(applicationContext, document = uri)) {
+            notifyUser("请在互联模式下等待当前同步完成后重试")
+        }
     }
 
     private val watchPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -207,19 +218,12 @@ class PanelActivity : AppCompatActivity() {
         when (watchKeepAliveStage) {
             "battery" -> {
                 WatchKeepAlive.finishRequest(applicationContext)
-                if (WatchKeepAlive.isBatteryOptimizationExempt(applicationContext) &&
-                    WatchPlatformCapabilityDetector.read(applicationContext).colorOs
-                ) {
-                    launchWatchKeepAliveApplicationSettings()
-                } else {
-                    watchKeepAliveStage = null
-                    refreshWatchKeepAliveUi()
-                }
+                watchKeepAliveStage = null
+                refreshWatchKeepAliveUi()
             }
             "application" -> {
                 watchKeepAliveStage = null
                 refreshWatchKeepAliveUi()
-                showWatchKeepAliveGuideUi()
             }
             else -> refreshWatchKeepAliveUi()
         }
@@ -460,6 +464,11 @@ class PanelActivity : AppCompatActivity() {
             addView(web, FrameLayout.LayoutParams(-1, -1))
         }
         rootContainer = root
+        PanelBootOverlay.create(this, isDarkUi).also { overlay ->
+            bootOverlay = overlay
+            root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+            overlay.postDelayed(hideBootOverlay, 8_000L)
+        }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
@@ -561,18 +570,7 @@ class PanelActivity : AppCompatActivity() {
         } catch (_: RuntimeException) {
             watchKeepAliveStage = null
             refreshWatchKeepAliveUi()
-            showWatchKeepAliveGuideUi()
-        }
-    }
-
-    private fun showWatchKeepAliveGuideUi() {
-        WatchDiagnosticLog.info(
-            applicationContext,
-            "keepalive",
-            "background_guide_shown",
-        )
-        if (::web.isInitialized && !isDestroyed) {
-            web.evaluateJavascript("window.__showWatchKeepAliveGuide?.()", null)
+            notifyUser("无法打开应用设置，请在系统设置中手动配置 HP 后台运行")
         }
     }
 
@@ -592,6 +590,7 @@ class PanelActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        bootOverlay?.removeCallbacks(hideBootOverlay)
         watchSync.stop()
         if (::ai.isInitialized) ai.shutdown()
         if (::hc.isInitialized) hc.shutdown()
@@ -756,6 +755,11 @@ class PanelActivity : AppCompatActivity() {
 
     private inner class PanelNativeBridge {
         @JavascriptInterface
+        fun notifyPanelReady() = runOnUiThread {
+            PanelBootOverlay.dismiss(bootOverlay)
+        }
+
+        @JavascriptInterface
         fun beginWatchConnectSync() = runOnUiThread {
             if (!isDestroyed && !isFinishing) watchSync.begin()
         }
@@ -811,8 +815,30 @@ class PanelActivity : AppCompatActivity() {
             WatchFeaturePreferences.read(applicationContext).toString()
 
         @JavascriptInterface
-        fun requestWatchFeaturePermissions() = runOnUiThread {
-            if (!isDestroyed && !isFinishing) requestWatchFeaturePermissionsIfNeeded()
+        fun shouldShowWatchInteropPermissionIntro(): Boolean =
+            WatchInteropPermissionOnboarding.shouldIntroduce(applicationContext)
+
+        @JavascriptInterface
+        fun dismissWatchInteropPermissionIntro() {
+            WatchInteropPermissionOnboarding.markIntroduced(applicationContext)
+        }
+
+        @JavascriptInterface
+        fun requestWatchInteropPermissions() = runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            WatchInteropPermissionOnboarding.markIntroduced(applicationContext)
+            val missing = WatchInteropPermissionOnboarding.missingRuntimePermissions(
+                applicationContext,
+            )
+            openNotificationAccessAfterWatchPermissions =
+                WatchInteropPermissionOnboarding.notificationAccessMissing(
+                    applicationContext,
+                )
+            if (missing.isNotEmpty()) {
+                watchInteropPermissions.launch(missing)
+            } else {
+                finishWatchInteropPermissionRequest()
+            }
         }
 
         @JavascriptInterface
@@ -914,6 +940,20 @@ class PanelActivity : AppCompatActivity() {
             HuaweiHealthControl.stateJson(applicationContext)
 
         @JavascriptInterface
+        fun completeWatchHistory(fromFile: Boolean) {
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (inProgress || PanelSyncManager.currentState(applicationContext).busy) {
+                    notifyUser("请等待当前操作完成")
+                } else if (fromFile) {
+                    historyPicker.launch(arrayOf("*/*"))
+                } else if (!PanelSyncManager.startHistory(applicationContext)) {
+                    notifyUser("请切换到互联模式后重试")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun setHuaweiHealthEnabled(enabled: Boolean): Boolean =
             HuaweiHealthControl.request(applicationContext, enabled)
 
@@ -948,7 +988,7 @@ class PanelActivity : AppCompatActivity() {
             if (WatchKeepAlive.isBatteryOptimizationExempt(applicationContext)) {
                 WatchKeepAlive.finishRequest(applicationContext)
                 runOnUiThread {
-                    launchWatchKeepAliveApplicationSettings()
+                    refreshWatchKeepAliveUi()
                 }
             } else {
                 runOnUiThread {
@@ -1783,18 +1823,6 @@ class PanelActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestWatchFeaturePermissionsIfNeeded() {
-        val wanted = buildList {
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        val missing = wanted.filter {
-            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            watchFeaturePermissions.launch(missing.toTypedArray())
-        }
-    }
-
     private fun requestWatchCallPermissionsIfNeeded(openListenerIfReady: Boolean) {
         val wanted = listOf(
             Manifest.permission.READ_PHONE_STATE,
@@ -1810,9 +1838,28 @@ class PanelActivity : AppCompatActivity() {
             return
         }
         if (openListenerIfReady && !WatchNotificationListener.isAccessGranted(applicationContext)) {
-            runCatching {
-                startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            openWatchNotificationAccessSettings()
+        }
+    }
+
+    private fun finishWatchInteropPermissionRequest() {
+        if (openNotificationAccessAfterWatchPermissions) {
+            openNotificationAccessAfterWatchPermissions = false
+            if (WatchInteropPermissionOnboarding.notificationAccessMissing(applicationContext)) {
+                openWatchNotificationAccessSettings()
             }
+        }
+        if (::web.isInitialized && !isDestroyed) {
+            web.evaluateJavascript(
+                "window.__onWatchInteropPermissionsResult?.()",
+                null,
+            )
+        }
+    }
+
+    private fun openWatchNotificationAccessSettings() {
+        runCatching {
+            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
         }
     }
 

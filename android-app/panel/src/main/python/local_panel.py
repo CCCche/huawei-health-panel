@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
+import tempfile
 from threading import RLock
 from urllib.parse import parse_qs
 
@@ -15,7 +16,7 @@ from dashboard_api import (
     export_workout_gpx, get_day_detail, get_metric_detail, get_overview, get_pro_insights,
     get_workout_detail_full, get_workouts_list,
 )
-from db import ECG_COLS, open_health_db, upsert_batch
+from db import ECG_COLS, SUMMARY_METRICS, open_health_db, refresh_vital_summary, upsert_batch
 from workout_tcx_export import export_workouts_tcx_zip as _export_workouts_tcx_zip
 from watch_ecg import MAX_FILE_BYTES, SOURCE_META, parse_watch_ecg
 from watch_health import import_watch_health as _import_watch_health
@@ -325,6 +326,95 @@ def import_snapshot(
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+
+def merge_watch_history(source_path, database_path, offset_minutes):
+    """Normalize away from the live database. Only merge health rows, never device cursors."""
+    source = Path(source_path).resolve()
+    if source == Path(database_path).resolve():
+        raise ValueError("不能将当前面板作为补全来源")
+    with tempfile.TemporaryDirectory(dir=source.parent) as stage:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+            src.execute("PRAGMA trusted_schema=OFF")
+            tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if _normalized_tables <= tables:
+                if src.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                    raise ValueError("数据库完整性检查失败")
+            else:
+                normalized = Path(stage) / "history.sqlite"
+                import_snapshot(source, normalized, offset_minutes, allow_incremental=False)
+                source = normalized
+        with _import_lock, _db_lock, closing(open_health_db(database_path)) as con:
+            con.execute("PRAGMA trusted_schema=OFF")
+            con.execute("ATTACH DATABASE ? AS history", (str(source),))
+            with con:
+                con.execute("BEGIN IMMEDIATE")
+                result = _merge_history_rows(con)
+        return json.dumps(result, separators=(",", ":"))
+
+
+def _merge_history_rows(con):
+    tables = {r[0] for r in con.execute("SELECT name FROM history.sqlite_master WHERE type='table'")}
+    cumulative = {"steps", "calories_kcal", "distance_m", "active_duration_s",
+                  "active_hours", "moderate_high_min"}
+    changed = 0
+    heart = 0
+    for table in ("daily_summary", "sleep_sessions", "workouts", "vitals_points",
+                  "body_composition", "sleep_apnea_results", "glance_reports", "pulse_arrhythmia",
+                  "pulse_arrhythmia_local", "ecg_records"):
+        if table not in tables:
+            continue
+        incoming = {r[1] for r in con.execute(f"PRAGMA history.table_info({table})")}
+        # Only identifiers from our own schema enter SQL, including for older HP exports.
+        schema = con.execute(f"PRAGMA main.table_info({table})").fetchall()
+        columns = [r[1] for r in schema if r[1] in incoming]
+        keys = [r[1] for r in schema if r[5]]
+        if not set(keys).issubset(columns):
+            raise ValueError("历史数据缺少主键")
+        if table == "vitals_points":
+            heart = con.execute("""
+                SELECT count(*) FROM history.vitals_points h WHERE h.metric='heart_rate'
+                  AND NOT EXISTS (SELECT 1 FROM main.vitals_points v
+                                  WHERE v.metric=h.metric AND v.ts_ms=h.ts_ms)
+            """).fetchone()[0]
+        updates, differences = [], []
+        for name in columns:
+            if name in keys or name == "updated_at_ms" or table == "vitals_points":
+                continue
+            old, new = f"{table}.{name}", f"excluded.{name}"
+            expr = f"coalesce({old}, {new})"
+            if table == "daily_summary" and name in cumulative:
+                expr = f"CASE WHEN {new} > {old} THEN {new} ELSE {expr} END"
+            updates.append(f"{name}={expr}")
+            differences.append(f"{old} IS NOT ({expr})")
+        action = "NOTHING" if not updates else (
+            "UPDATE SET " + ", ".join(updates) + " WHERE " + " OR ".join(differences)
+        )
+        names = ", ".join(columns)
+        changed += con.execute(
+            f"INSERT INTO main.{table} ({names}) SELECT {names} FROM history.{table} WHERE 1 "
+            f"ON CONFLICT({', '.join(keys)}) DO {action}"
+        ).rowcount
+    # An incremental sync can deliver yesterday's points after its daily window has
+    # moved on. Repair gaps even when this file only contains duplicate points.
+    missing_hr = con.execute("""
+        SELECT v.date, max(v.updated_at_ms) FROM main.vitals_points v
+        LEFT JOIN main.daily_summary d ON d.date=v.date
+        WHERE v.metric='heart_rate' AND
+              (d.hr_min IS NULL OR d.hr_max IS NULL OR d.hr_avg IS NULL OR d.hr_last IS NULL)
+        GROUP BY v.date
+    """).fetchall()
+    for day, updated in missing_hr:
+        con.execute("INSERT OR IGNORE INTO daily_summary(date,updated_at_ms) VALUES (?,?)", (day, updated))
+        refresh_vital_summary(con, day, "heart_rate")
+    # Recalculate shared days from the union, including the watch's most recent point.
+    if changed:
+        con.execute("""INSERT OR IGNORE INTO daily_summary(date, updated_at_ms)
+                       SELECT date, max(updated_at_ms) FROM history.vitals_points GROUP BY date""")
+        for date, metric in con.execute("SELECT DISTINCT date, metric FROM history.vitals_points"):
+            if metric in SUMMARY_METRICS:
+                refresh_vital_summary(con, date, metric)
+    return {"changed": changed + len(missing_hr), "heart_rate": heart}
 
 
 def import_watch_ecg(source_path, database_path, offset_minutes):

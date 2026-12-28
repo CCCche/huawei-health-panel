@@ -6,7 +6,7 @@ import java.time.ZoneId
 
 internal enum class WatchHealthStream(val key: String, val initialDays: Int, val overlapDays: Long) {
     ACTIVITY("activity", 7, 0),
-    ACTIVITY_BACKFILL("activity_backfill", 7, 0),
+    ACTIVITY_BACKFILL_OLDEST("activity_backfill_oldest_v2", 7, 0),
     BASIC_SLEEP("basic_sleep", 30, 1),
     TRUE_SLEEP("true_sleep", 30, 1),
     TRUE_SLEEP_DETAILS("true_sleep_details_v2", 30, 1),
@@ -132,16 +132,32 @@ internal class WatchHealthHistory(
     fun checkedThroughMs(stream: WatchHealthStream): Long? =
         previous[stream]?.takeIf { it in startMs(stream)..endMs }
 
-    // The live cursor can cover only the newest pages. Keep an independent
-    // cursor for older windows, including devices synced before this fix.
-    fun activityBackfillRange(): IntRange? {
-        val live = checkedThroughMs(WatchHealthStream.ACTIVITY) ?: return null
-        val floor = endSeconds - 7 * 86400
-        val saved = previous[WatchHealthStream.ACTIVITY_BACKFILL]?.div(1000)?.toInt()
-        val start = maxOf(floor, saved ?: floor)
-        val end = minOf(live.div(1000).toInt(), endSeconds - 7200)
-        if (end - start < 3600) return null
-        return start..minOf(start + 86400, end)
+    // This cursor moves backward. The old activity_backfill timestamp pointed in the
+    // other direction, so it must not be reused as proof of coverage.
+    fun activityBackfillRange(cappedTailOldestMs: Long? = null): IntRange? {
+        val live = checkedThroughMs(WatchHealthStream.ACTIVITY)?.div(1000)?.toInt()
+            ?: confirmed[WatchHealthStream.ACTIVITY]?.div(1000)?.toInt()
+            ?: return null
+        val floor = activityBackfillFloor()
+        val saved = previous[WatchHealthStream.ACTIVITY_BACKFILL_OLDEST]?.div(1000)?.toInt()
+        val seam = minOf(live, endSeconds - 7200) / 60 * 60
+        val oldestTail = cappedTailOldestMs?.div(1000)?.toInt()?.takeIf { it in floor..live }
+        // Keep the initial seam inside recent coverage, including after a capped first sync.
+        val end = saved ?: maxOf(seam, oldestTail ?: seam)
+        if (end <= floor) return null
+        return maxOf(floor, end - 6 * 3600)..end
+    }
+
+    private fun activityBackfillFloor(): Int =
+        ((endSeconds - WatchHealthStream.ACTIVITY.initialDays * 86400).coerceAtLeast(60) / 60) * 60
+
+    fun confirmActivityBackfill(startSeconds: Int) {
+        val stream = WatchHealthStream.ACTIVITY_BACKFILL_OLDEST
+        val before = startSeconds * 1000L
+        val prior = confirmed[stream] ?: previous[stream]
+        if (startSeconds in activityBackfillFloor() until endSeconds && (prior == null || before < prior)) {
+            confirmed[stream] = before
+        }
     }
 
     fun confirmPageWindow(stream: WatchHealthStream, endSeconds: Int, capped: Boolean, oldestMs: Long?) {
