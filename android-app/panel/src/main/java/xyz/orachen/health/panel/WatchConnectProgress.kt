@@ -33,7 +33,7 @@ internal object WatchConnectProgress {
             ?.coerceIn(0.0, 1.0)
 
         val target = when {
-            text.contains("经典蓝牙已连接") -> 27
+            text.contains("蓝牙已连接") -> 27
             text.contains("通信参数") -> 29
             text.contains("等待设备确认配对") || text.contains("新的配对") ->
                 inRange(32, 37, fraction)

@@ -9,7 +9,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,7 +21,6 @@ import android.os.SystemClock
 import xyz.orachen.health.panel.watch.WatchCallAction
 import xyz.orachen.health.panel.watch.WatchCallProtocol
 import xyz.orachen.health.panel.watch.WatchMusicProtocol
-import xyz.orachen.health.panel.watch.WatchProtocolConstants
 import xyz.orachen.health.panel.watch.WatchSleepProtocol
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import java.io.IOException
@@ -439,7 +437,7 @@ class WatchAutoSyncService : Service() {
     private var stopped = false
 
     @Volatile
-    private var socket: BluetoothSocket? = null
+    private var activeTransport: WatchTransport? = null
 
     @Volatile
     private var realtimeListening = false
@@ -596,7 +594,7 @@ class WatchAutoSyncService : Service() {
                     routineRetryAt = failedAt + WatchBackgroundSyncPolicy.failureDelayMs(consecutiveFailures)
                 }
                 try {
-                    // A new alarm or notification can try the socket before the background
+                    // A new alarm or notification can try the link before the background
                     // health retry, but it must not start another health transfer.
                     var interactiveWake = false
                     while (!stopped) {
@@ -871,7 +869,7 @@ class WatchAutoSyncService : Service() {
                         transport = session,
                         onRejectRequested = { WatchCallMonitor.rejectActiveCall(app) },
                         onDispatch = ::record,
-                        onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                        onHeartbeat = { activeTransport?.let { armWatchdog(it, 60_000L) } },
                     )?.let(messages::add)
                 }
             } catch (error: WatchProtocolException) {
@@ -894,7 +892,7 @@ class WatchAutoSyncService : Service() {
                     session,
                     name,
                     ::record,
-                    onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                    onHeartbeat = { activeTransport?.let { armWatchdog(it, 60_000L) } },
                 )?.let(messages::add)
             } catch (error: WatchProtocolException) {
                 reminderFailed = true
@@ -915,7 +913,7 @@ class WatchAutoSyncService : Service() {
             updateStatus("另一个设备同步正在进行，稍后重试")
             return false
         }
-        var opened: BluetoothSocket? = null
+        var opened: WatchTransport? = null
         val syncWakeLock = runCatching {
             getSystemService(PowerManager::class.java)
                 ?.newWakeLock(
@@ -930,11 +928,11 @@ class WatchAutoSyncService : Service() {
         val connectionStartedMonotonicMs = SystemClock.elapsedRealtime()
         return try {
             updateStatus("正在后台连接 ${saved.name}")
-            opened = device.createRfcommSocketToServiceRecord(
-                WatchProtocolConstants.HUAWEI_RFCOMM_UUID,
-            )
-            socket = opened
-            armWatchdog(opened, 15_000L)
+            opened = createWatchTransport(app, device)
+            activeTransport = opened
+            // Service shutdown can race with allocating the link.
+            if (stopped) return false
+            armWatchdog(opened, opened.connectTimeoutMs)
             opened.connect()
             armWatchdog(opened, 60_000L)
             updateStatus(
@@ -951,8 +949,7 @@ class WatchAutoSyncService : Service() {
             val outcome = WatchSyncRunner.run(
                 app,
                 saved.address,
-                opened.inputStream,
-                opened.outputStream,
+                opened,
                 progress = { stage ->
                     android.util.Log.i("WatchAutoSync", stage)
                     updateStatus(stage)
@@ -1153,7 +1150,11 @@ class WatchAutoSyncService : Service() {
                 updateStatus("正在切换设备会话")
                 false
             } else {
-                failAttempt("经典蓝牙通道暂不可用，稍后重试", error)
+                failAttempt(
+                    if (error is WatchTransportException) "${error.message}，稍后重试"
+                    else "${opened?.kind?.label ?: "设备蓝牙"}通道暂不可用，稍后重试",
+                    error,
+                )
                 false
             }
         } finally {
@@ -1163,7 +1164,7 @@ class WatchAutoSyncService : Service() {
             realtimeListening = false
             realtimeListenerWakeRequested = false
             runCatching { opened?.close() }
-            socket = null
+            activeTransport = null
             WatchSyncGate.release()
             if (syncWakeLock?.isHeld == true) {
                 runCatching { syncWakeLock.release() }
@@ -1193,17 +1194,17 @@ class WatchAutoSyncService : Service() {
         updateStatus(message)
     }
 
-    private fun armWatchdog(target: BluetoothSocket, timeoutMs: Long) {
+    private fun armWatchdog(target: WatchTransport, timeoutMs: Long) {
         watchdogTask?.cancel(false)
         watchdogTask = watchdog.schedule(
             {
-                if (socket === target) {
-                    runCatching { target.close() }
+                if (activeTransport === target) {
+                    runCatching { target.abort(WatchTransportException("session_timeout", "设备同步等待超时")) }
                     WatchDiagnosticLog.warn(
                         applicationContext,
                         "sync",
                         "watchdog_timeout",
-                        mapOf("code" to "socket_timeout"),
+                        mapOf("code" to "transport_timeout", "transport" to target.kind.code),
                     )
                 }
             },
@@ -1216,7 +1217,7 @@ class WatchAutoSyncService : Service() {
         if (!realtimeListening) return
         realtimeListenerWakeRequested = true
         immediateRetry = true
-        runCatching { socket?.close() }
+        runCatching { activeTransport?.close() }
     }
 
     private fun listenForRealtimeEvents(
@@ -1225,17 +1226,17 @@ class WatchAutoSyncService : Service() {
         listenSleep: Boolean,
         listenMusic: Boolean,
     ): String {
-        val activeSocket = socket ?: return "实时监听无法取得当前蓝牙会话"
+        val link = activeTransport ?: return "实时监听无法取得当前蓝牙会话"
         cancelWatchdog()
         realtimeListenerWakeRequested = false
         realtimeListening = true
         listenRotationTask?.cancel(false)
         listenRotationTask = watchdog.schedule(
             {
-                if (socket === activeSocket && realtimeListening) {
+                if (activeTransport === link && realtimeListening) {
                     realtimeListenerWakeRequested = true
                     immediateRetry = true
-                    runCatching { activeSocket.close() }
+                    runCatching { link.close() }
                 }
             },
             SLEEP_LISTEN_ROTATE_MS,
@@ -1421,8 +1422,8 @@ class WatchAutoSyncService : Service() {
         listenRotationTask?.cancel(false)
         listenRotationTask = null
         sleepInterruptor = null
-        runCatching { socket?.close() }
-        socket = null
+        runCatching { activeTransport?.close() }
+        activeTransport = null
         wake.release()
         worker.shutdownNow()
         watchdog.shutdownNow()

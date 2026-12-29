@@ -42,7 +42,7 @@ internal data class WatchSyncOutcome(
     val interactionFailure: String,
 )
 
-/** Counts application payload bytes read from and written to the RFCOMM socket. */
+/** Counts application payload bytes read from and written to the Bluetooth link. */
 internal class WatchTrafficCounter {
     private val sent = AtomicLong()
     private val received = AtomicLong()
@@ -84,8 +84,7 @@ internal object WatchSyncRunner {
     fun run(
         context: Context,
         address: String,
-        input: InputStream,
-        output: OutputStream,
+        link: WatchTransport,
         progress: (String) -> Unit,
         pullHealth: Boolean = true,
         interact: ((WatchSession) -> String)? = null,
@@ -95,36 +94,51 @@ internal object WatchSyncRunner {
         createNewBinding: Boolean = false,
         pulseResumeOnly: Boolean = false,
         manualRefresh: Boolean = false,
+        operation: WatchSyncOperation = WatchSyncOperation.BACKGROUND,
         connectionStartedMonotonicMs: Long = SystemClock.elapsedRealtime(),
     ): WatchSyncOutcome {
         val traffic = WatchTrafficCounter()
         var batteryPercent: Int? = null
         var sessionCompleted = false
+        var healthResult = if (pullHealth) "failed" else "not_requested"
+        val diagnostics = WatchSyncDiagnostics(operation, link.kind) {
+            WatchDiagnosticLog.warn(context.applicationContext, "sync", "sync_stage_failed", it)
+        }
         try {
-            val outcome = runTracked(
-                context = context,
-                address = address,
-                input = traffic.trackInput(input),
-                output = traffic.trackOutput(output),
-                progress = progress,
-                pullHealth = pullHealth,
-                interact = interact,
-                onHealthBoundary = onHealthBoundary,
-                afterHealth = afterHealth,
-                allowNewBinding = allowNewBinding,
-                createNewBinding = createNewBinding,
-                pulseResumeOnly = pulseResumeOnly,
-                manualRefresh = manualRefresh,
-                batteryObserved = { batteryPercent = it },
-            )
+            val outcome = diagnostics.at {
+                runTracked(
+                    context = context,
+                    address = address,
+                    input = traffic.trackInput(link.inputStream),
+                    output = traffic.trackOutput(link.outputStream),
+                    maxFrameBytes = link.maxFrameBytes,
+                    transportKind = link.kind,
+                    diagnostics = diagnostics,
+                    progress = progress,
+                    pullHealth = pullHealth,
+                    interact = interact,
+                    onHealthBoundary = onHealthBoundary,
+                    afterHealth = afterHealth,
+                    allowNewBinding = allowNewBinding,
+                    createNewBinding = createNewBinding,
+                    pulseResumeOnly = pulseResumeOnly,
+                    manualRefresh = manualRefresh,
+                    batteryObserved = { batteryPercent = it },
+                    healthStored = { healthResult = "completed" },
+                )
+            }
             batteryPercent = outcome.batteryPercent
             sessionCompleted = true
+            healthResult = WatchBackgroundSyncPolicy.healthResult(pullHealth, outcome.healthCompleted)
             return outcome
         } finally {
             val durationMs =
                 (SystemClock.elapsedRealtime() - connectionStartedMonotonicMs).coerceAtLeast(0L)
             val details = linkedMapOf<String, Any>(
                 "success" to sessionCompleted,
+                "transport" to link.kind.code,
+                "operation" to operation.code,
+                "health_result" to healthResult,
                 "duration_ms" to durationMs,
                 "bytes_sent" to traffic.bytesSent,
                 "bytes_received" to traffic.bytesReceived,
@@ -146,6 +160,9 @@ internal object WatchSyncRunner {
         address: String,
         input: InputStream,
         output: OutputStream,
+        maxFrameBytes: Int,
+        transportKind: WatchTransportKind,
+        diagnostics: WatchSyncDiagnostics,
         progress: (String) -> Unit,
         pullHealth: Boolean,
         interact: ((WatchSession) -> String)?,
@@ -156,31 +173,38 @@ internal object WatchSyncRunner {
         pulseResumeOnly: Boolean,
         manualRefresh: Boolean,
         batteryObserved: (Int) -> Unit,
+        healthStored: () -> Unit,
     ): WatchSyncOutcome {
-        val identity = WatchBindingStore(context.applicationContext, address)
-        if (createNewBinding) {
-            progress("正在清除本应用保存的旧绑定，随后请在设备上确认新的配对请求")
-            identity.clearForRebind()
-        } else if (!allowNewBinding && identity.binding() == null) {
-            throw WatchProtocolException(
-                "本应用还没有保存的设备绑定，或旧绑定已被清除。请在本应用中点击“重新绑定并同步”",
-            )
+        val identity = diagnostics.at("binding", WatchSyncStage.AUTH) {
+            WatchBindingStore(context.applicationContext, address).also {
+                if (createNewBinding) {
+                    progress("正在清除本应用保存的旧绑定，随后请在设备上确认新的配对请求")
+                    it.clearForRebind()
+                } else if (!allowNewBinding && it.binding() == null) {
+                    throw WatchProtocolException(
+                        "本应用还没有保存的设备绑定，或旧绑定已被清除。请在本应用中点击“重新绑定并同步”",
+                    )
+                }
+            }
         }
         val session = WatchSession(
             input = input,
             output = output,
+            maxFrameBytes = maxFrameBytes,
+            diagnostics = diagnostics,
             appVersion = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt(),
             progress = progress,
             accountId = WatchDevicePreferences.accountId(context.applicationContext),
             report = { feature, result, count ->
                 WatchDiagnosticLog.info(context.applicationContext, "sync", "health_stream",
-                    mapOf("feature" to feature, "result" to result, "count" to count))
+                    mapOf("feature" to feature, "result" to result, "count" to count,
+                        "operation" to diagnostics.operationCode, "transport" to transportKind.code))
             },
         )
-        val summary = session.authenticateAndInspect(
-            identity,
-            Build.MODEL.orEmpty(),
-        )
+        val summary = diagnostics.at("binding", WatchSyncStage.AUTH) {
+            session.authenticateAndInspect(identity, Build.MODEL.orEmpty())
+        }
+        WatchDevicePreferences.confirmTransport(context, address, transportKind)
         batteryObserved(summary.battery.percent)
         WatchDevicePreferences.recordCompatibility(
             context.applicationContext,
@@ -189,7 +213,7 @@ internal object WatchSyncRunner {
         var notificationCompleted = interact == null
         val notificationMessage = if (interact != null) {
             try {
-                val result = interact(session)
+                val result = diagnostics.at("notifications", WatchSyncStage.INTERACTION) { interact(session) }
                 notificationCompleted = true
                 result
             } catch (error: WatchProtocolException) {
@@ -207,28 +231,31 @@ internal object WatchSyncRunner {
                     WatchHealthImport.pulseArrhythmiaSyncHint(context.applicationContext, address)
                 }.getOrNull()
                 val history = runCatching {
-                    WatchHealthImport.healthHistory(
-                        context.applicationContext,
-                        address,
-                        lookbackMs = if (manualRefresh) {
-                            xyz.orachen.health.panel.watch.WatchHealthHistory.DEFAULT_LOOKBACK_MS
-                        } else {
-                            xyz.orachen.health.panel.watch.WatchHealthHistory
-                                .BACKGROUND_INCREMENTAL_LOOKBACK_MS
-                        },
-                    )
+                    diagnostics.at("health", WatchSyncStage.CURSOR) {
+                        WatchHealthImport.healthHistory(
+                            context.applicationContext,
+                            address,
+                            lookbackMs = if (manualRefresh) WatchHealthHistory.DEFAULT_LOOKBACK_MS
+                            else WatchHealthHistory.BACKGROUND_INCREMENTAL_LOOKBACK_MS,
+                        )
+                    }
                 }.getOrElse { WatchHealthHistory(System.currentTimeMillis()) }
-                val data = session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
-                    session.pullFitnessData(
-                        pulseArrhythmiaHint = pulseArrhythmiaHint,
-                        pulseOnly = pulseResumeOnly,
-                        manualRefresh = manualRefresh,
-                        history = history,
-                    )
+                val data = diagnostics.at("health", WatchSyncStage.SYNC) {
+                    session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
+                        session.pullFitnessData(
+                            pulseArrhythmiaHint = pulseArrhythmiaHint,
+                            pulseOnly = pulseResumeOnly,
+                            manualRefresh = manualRefresh,
+                            history = history,
+                        )
+                    }
                 }
                 healthFollowUp = data.pulseArrhythmiaProgress?.historyComplete == false
-                val message = WatchHealthImport.intoPanel(context.applicationContext, address, data)
+                val message = diagnostics.at("health", WatchSyncStage.IMPORT) {
+                    WatchHealthImport.intoPanel(context.applicationContext, address, data)
+                }
                 healthCompleted = true
+                healthStored()
                 message
             } catch (error: WatchProtocolException) {
                 "基础健康同步未完成：${error.message ?: "设备返回了无法识别的数据"}"
@@ -246,7 +273,7 @@ internal object WatchSyncRunner {
         if (pullHealth && healthCompleted && onHealthBoundary != null) {
             try {
                 // An alarm may have arrived during the last completed file or during import.
-                onHealthBoundary(session)
+                diagnostics.at("notifications", WatchSyncStage.INTERACTION) { onHealthBoundary(session) }
             } catch (error: IOException) {
                 Log.w("WatchNotify", "watch interaction after health failed", error)
                 notificationCompleted = false
@@ -255,7 +282,9 @@ internal object WatchSyncRunner {
         }
         if (pullHealth && healthCompleted && !pulseResumeOnly) {
             session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
-                WatchWeatherSync.sync(context.applicationContext, session, address, manualRefresh)
+                diagnostics.at("weather", WatchSyncStage.QUERY) {
+                    WatchWeatherSync.sync(context.applicationContext, session, address, manualRefresh)
+                }
             }
         }
         val afterHealthMessage = if (afterHealth != null) {

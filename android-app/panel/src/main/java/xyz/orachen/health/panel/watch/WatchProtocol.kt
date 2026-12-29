@@ -16,6 +16,7 @@ internal open class WatchProtocolException(
 
 /** Authentication failed because HP's stored watch binding is invalid or no longer accepted. */
 internal class WatchAuthenticationException(message: String) : WatchProtocolException(message)
+internal class WatchFrameException(message: String) : WatchProtocolException(message)
 
 /**
  * A tagged field list used by the Huawei watch link.
@@ -197,9 +198,9 @@ internal object WatchWire {
             } catch (error: EOFException) {
                 throw error
             }
-            if (marker != HEADER) throw WatchProtocolException("未知的蓝牙帧头：$marker")
+            if (marker != HEADER) throw WatchFrameException("未知的蓝牙帧头：$marker")
             val bodyLength = input.readUnsignedShort()
-            if (bodyLength < 3) throw WatchProtocolException("蓝牙帧长度无效：$bodyLength")
+            if (bodyLength < 3) throw WatchFrameException("蓝牙帧长度无效：$bodyLength")
             val frame = ByteBuffer.allocate(bodyLength + 3)
                 .put(HEADER.toByte())
                 .putShort(bodyLength.toShort())
@@ -207,29 +208,29 @@ internal object WatchWire {
             input.readFully(frame, 3, bodyLength)
             val suppliedCrc = input.readUnsignedShort()
             if (crc16(frame) != suppliedCrc) {
-                throw WatchProtocolException("蓝牙帧 CRC 校验失败")
+                throw WatchFrameException("蓝牙帧 CRC 校验失败")
             }
             val flag = frame[3].toInt() and 0xff
             if (expectedSequence == 0) {
-                if (flag > 1) throw WatchProtocolException("蓝牙帧的首片标记无效")
+                if (flag > 1) throw WatchFrameException("蓝牙帧的首片标记无效")
             } else if (flag != 2 && flag != 3) {
-                throw WatchProtocolException("蓝牙分片顺序无效")
+                throw WatchFrameException("蓝牙分片顺序无效")
             }
             if (flag != 0) {
                 val sequence = frame[4].toInt() and 0xff
                 if (sequence != expectedSequence) {
-                    throw WatchProtocolException("蓝牙分片序号不连续")
+                    throw WatchFrameException("蓝牙分片序号不连续")
                 }
             }
             val dataOffset = if (flag == 0) 4 else 5
             val dataLength = bodyLength - (if (flag == 0) 1 else 2)
             if (dataLength < 0 || message.size() + dataLength > 65536) {
-                throw WatchProtocolException("蓝牙报文超过安全长度")
+                throw WatchFrameException("蓝牙报文超过安全长度")
             }
             message.write(frame, dataOffset, dataLength)
             if (flag == 0 || flag == 3) return message.toByteArray()
         }
-        throw WatchProtocolException("蓝牙分片数量超过上限")
+        throw WatchFrameException("蓝牙分片数量超过上限")
     }
 
     fun records(bytes: ByteArray): List<WatchRecord> {

@@ -12,6 +12,8 @@ internal object WatchDevicePreferences {
     private const val PREFERENCES = "watch_device_prefs"
     private const val KEY_ADDRESS = "address"
     private const val KEY_NAME = "name"
+    private const val KEY_TRANSPORT_ADDRESS = "confirmed_transport_address"
+    private const val KEY_TRANSPORT = "confirmed_transport"
     private const val KEY_HEALTH_AT = "health_attempt_ms"
     private const val KEY_HEALTH_MESSAGE = "health_message"
     private const val KEY_HEALTH_SUCCESS = "health_success"
@@ -36,6 +38,21 @@ internal object WatchDevicePreferences {
             name = preferences.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
                 ?: "华为穿戴设备",
         )
+    }
+
+    fun confirmedTransport(context: Context, address: String): WatchTransportKind? {
+        val prefs = preferences(context)
+        if (!address.equals(prefs.getString(KEY_TRANSPORT_ADDRESS, null), ignoreCase = true)) return null
+        val code = prefs.getString(KEY_TRANSPORT, null)
+        return WatchTransportKind.entries.firstOrNull { it.code == code }
+    }
+
+    fun confirmTransport(context: Context, address: String, kind: WatchTransportKind) {
+        if (!BluetoothAddress.isValid(address) || confirmedTransport(context, address) == kind) return
+        preferences(context).edit()
+            .putString(KEY_TRANSPORT_ADDRESS, address)
+            .putString(KEY_TRANSPORT, kind.code)
+            .apply()
     }
 
     fun remember(context: Context, address: String, name: String?) {

@@ -6,7 +6,6 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothProfile
-import android.bluetooth.BluetoothSocket
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -29,7 +28,7 @@ internal data class WatchConnectResult(
     val requiresRebind: Boolean = false,
 )
 
-/** A foreground, read-only check of standard services on a system-bonded device. */
+/** Foreground connection and optional standard-service diagnostics for a system-bonded device. */
 internal class WatchConnectionCheck(private val context: Context) {
     private companion object {
         fun standard(id: String): UUID = UUID.fromString("0000$id-0000-1000-8000-00805f9b34fb")
@@ -47,7 +46,7 @@ internal class WatchConnectionCheck(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val app = context.applicationContext
     private var gatt: BluetoothGatt? = null
-    private var socket: BluetoothSocket? = null
+    @Volatile private var activeTransport: WatchTransport? = null
     private var receiver: BroadcastReceiver? = null
     private var immediateTimeout: Runnable? = null
     private var deliver: ((WatchConnectResult) -> Unit)? = null
@@ -215,13 +214,9 @@ internal class WatchConnectionCheck(private val context: Context) {
         summary = null
         leConnected = false
         closeGatt()
-        val classicSocket = socket
-        socket = null
-        try {
-            classicSocket?.close()
-        } catch (_: IOException) {
-            // A cancelled RFCOMM probe may already have closed its socket.
-        }
+        val link = activeTransport
+        activeTransport = null
+        runCatching { link?.close() }
         if (ownsGate) {
             ownsGate = false
             WatchSyncGate.release()
@@ -229,8 +224,10 @@ internal class WatchConnectionCheck(private val context: Context) {
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun startClassic(
+    fun startSync(
         device: BluetoothDevice,
+        knownName: String,
+        operation: WatchSyncOperation,
         createNewBinding: Boolean = false,
         progress: (String) -> Unit = {},
         result: (WatchConnectResult) -> Unit,
@@ -252,52 +249,50 @@ internal class WatchConnectionCheck(private val context: Context) {
             finish("设备已不在系统配对列表中。")
             return
         }
-        val classicSocket = try {
-            device.createRfcommSocketToServiceRecord(huaweiSdp)
+        val link = try {
+            createWatchTransport(app, device, operation)
         } catch (_: SecurityException) {
             finish("附近设备权限不可用。")
             return
-        } catch (_: IOException) {
-            finish("无法创建经典蓝牙通道。")
-            return
         }
-        socket = classicSocket
+        activeTransport = link
         val sessionTimeoutMs = if (createNewBinding) 90_000L else 45_000L
-        scheduleTimeout(15_000) { finish("经典蓝牙 RFCOMM 连接超时。") }
+        val onSessionTimeout = {
+            val message = "设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。"
+            runCatching { link.abort(WatchTransportException("session_timeout", message)) }
+            finish(message)
+        }
+        scheduleTimeout(link.connectTimeoutMs) { finish("${link.kind.label}连接超时。") }
         Thread({
             var connected = false
             val connectionStartedMonotonicMs = SystemClock.elapsedRealtime()
             try {
-                classicSocket.connect()
+                link.connect()
                 connected = true
                 main.post {
-                    if (socket === classicSocket) {
-                        scheduleTimeout(sessionTimeoutMs) {
-                            finish("设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。")
-                        }
-                        progress("经典蓝牙已连接，正在完成本应用与设备的认证")
+                    if (activeTransport === link) {
+                        scheduleTimeout(sessionTimeoutMs, onSessionTimeout)
+                        progress("${link.kind.label}已连接，正在完成本应用与设备的认证")
                     }
                 }
                 val outcome = WatchSyncRunner.run(
                     app,
                     device.address,
-                    classicSocket.inputStream,
-                    classicSocket.outputStream,
+                    link,
                     manualRefresh = true,
+                    operation = operation,
                     progress = { stage ->
                         android.util.Log.d("WatchSync", stage)
                         main.post {
-                            if (socket === classicSocket) {
-                                scheduleTimeout(sessionTimeoutMs) {
-                                    finish("设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。")
-                                }
+                            if (activeTransport === link) {
+                                scheduleTimeout(sessionTimeoutMs, onSessionTimeout)
                                 progress(stage)
                             }
                         }
                     },
                     onHealthBoundary = { session ->
                         if (WatchReminderQueue.hasSendWork()) {
-                            val name = device.name ?: WatchDevicePreferences.device(app)?.name
+                            val name = device.name ?: knownName
                             try {
                                 var dispatch = WatchReminderQueue.deliver(session, name)
                                 WatchReminderQueue.openActionWait(
@@ -306,13 +301,8 @@ internal class WatchConnectionCheck(private val context: Context) {
                                     onDispatch = { dispatch = it },
                                     onHeartbeat = {
                                         main.post {
-                                            if (socket === classicSocket) {
-                                                scheduleTimeout(sessionTimeoutMs) {
-                                                    finish(
-                                                        "设备连接等待超时。请保持手机亮屏，" +
-                                                            "并确认设备靠近手机后重试。",
-                                                    )
-                                                }
+                                            if (activeTransport === link) {
+                                                scheduleTimeout(sessionTimeoutMs, onSessionTimeout)
                                             }
                                         }
                                     },
@@ -327,7 +317,9 @@ internal class WatchConnectionCheck(private val context: Context) {
                     createNewBinding = createNewBinding,
                     connectionStartedMonotonicMs = connectionStartedMonotonicMs,
                 )
-                WatchDevicePreferences.remember(app, device.address, device.name)
+                if (activeTransport !== link) return@Thread
+                val deviceName = device.name ?: knownName
+                WatchDevicePreferences.remember(app, device.address, deviceName)
                 if (outcome.healthCompleted) {
                     WatchAutoSyncService.recordHealthSyncSuccess(device.address)
                 }
@@ -352,7 +344,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                 WatchDevicePreferences.recordConnection(app, success = true, battery = outcome.batteryPercent)
                 val savedDevice = SavedWatchDevice(
                     device.address,
-                    device.name ?: WatchDevicePreferences.device(app)?.name ?: "华为穿戴设备",
+                    deviceName,
                 )
                 WatchDeviceSpacePublisher.publishConnected(
                     app,
@@ -362,7 +354,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                 )
                 HuaweiHealthDeviceImageResolver.refreshAsync(app, savedDevice)
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish(
                             displayMessage,
                             success = outcome.healthCompleted,
@@ -371,7 +363,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                 }
             } catch (error: WatchAuthenticationException) {
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish(
                             error.message ?: "设备拒绝了本应用保存的旧绑定。",
                             success = false,
@@ -381,33 +373,33 @@ internal class WatchConnectionCheck(private val context: Context) {
                 }
             } catch (error: WatchProtocolException) {
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish(
                             error.message ?: "本应用的设备连接检查失败。",
                             success = false,
                         )
                     }
                 }
-            } catch (_: IOException) {
-                val message = if (connected) {
-                    "设备连接已中断：设备已断开或未完成认证。"
-                } else {
-                    "经典蓝牙 RFCOMM 未连接：通道可能正被华为运动健康占用，或设备已断开。"
+            } catch (error: IOException) {
+                val message = when {
+                    error is WatchTransportException -> error.message.orEmpty()
+                    connected -> "同步期间蓝牙连接中断，请确认穿戴设备靠近手机后重试。"
+                    else -> "无法打开经典蓝牙 RFCOMM 通道。请确认设备在附近，且支持经典蓝牙互联。"
                 }
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish(message, success = false)
                     }
                 }
             } catch (_: SecurityException) {
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish("附近设备权限不可用。", success = false)
                     }
                 }
             } catch (_: Exception) {
                 main.post {
-                    if (socket === classicSocket) {
+                    if (activeTransport === link) {
                         finish(
                             "本应用的设备连接初始化失败，请确认系统存储和蓝牙状态正常。",
                             success = false,
@@ -415,7 +407,7 @@ internal class WatchConnectionCheck(private val context: Context) {
                     }
                 }
             }
-        }, "HP-watch-rfcomm").apply {
+        }, "HP-watch-connect").apply {
             isDaemon = true
             start()
         }

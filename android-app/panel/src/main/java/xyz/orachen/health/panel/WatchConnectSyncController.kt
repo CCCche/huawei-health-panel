@@ -22,6 +22,12 @@ internal data class WatchSyncTargetResolution(
 )
 
 internal object WatchSyncTargetResolver {
+    // Only a device-picker alias; transport selection never uses the advertised name.
+    private val shortBandName = Regex(
+        """^(?:HUAWEI\s*B\d+|Band\s*9)(?:$|[\s_-])""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun resolve(
         savedAddress: String?,
         bonded: List<WatchSyncCandidate>,
@@ -38,14 +44,12 @@ internal object WatchSyncTargetResolver {
             it.address.equals(savedAddress?.trim(), ignoreCase = true)
         }?.let { return WatchSyncTargetResolution(start = it) }
 
-        val huaweiDevices = normalized.filter {
-            it.name.contains("HUAWEI", ignoreCase = true) || it.name.contains("华为")
-        }
-        val wearables = huaweiDevices.filter {
-            it.name.contains("WATCH", ignoreCase = true) ||
-                it.name.contains("BAND", ignoreCase = true) ||
-                it.name.contains("手表") ||
-                it.name.contains("手环")
+        val wearables = normalized.filter { (_, name) ->
+            val huawei = name.contains("HUAWEI", ignoreCase = true) || name.contains("华为")
+            val wearable = name.contains("WATCH", ignoreCase = true) ||
+                name.contains("BAND", ignoreCase = true) ||
+                name.contains("手表") || name.contains("手环")
+            shortBandName.containsMatchIn(name) || (huawei && wearable)
         }
         if (wearables.size == 1) {
             return WatchSyncTargetResolution(start = wearables.single())
@@ -368,8 +372,14 @@ internal class WatchConnectSyncController(
             },
             progress = current.progress.coerceAtLeast(WatchConnectProgress.CONNECTING),
         )
-        connection.startClassic(
+        connection.startSync(
             target.device,
+            target.candidate.name,
+            operation = when (operation) {
+                "rebind" -> WatchSyncOperation.REBIND
+                "pull" -> WatchSyncOperation.PULL
+                else -> WatchSyncOperation.MANUAL
+            },
             createNewBinding = createNewBinding,
             progress = { stage ->
                 if (token == generation) {
@@ -382,7 +392,7 @@ internal class WatchConnectSyncController(
                 }
             },
         ) { result ->
-            if (token != generation) return@startClassic
+            if (token != generation) return@startSync
             if (result.retryable && retryCount < MAX_BUSY_RETRIES) {
                 publish(
                     PHASE_CONNECTING,
@@ -394,7 +404,7 @@ internal class WatchConnectSyncController(
                     { attempt(target, token, retryCount + 1, createNewBinding) },
                     250L,
                 )
-                return@startClassic
+                return@startSync
             }
             restartBackgroundIfNeeded()
             WatchDiagnosticLog.info(

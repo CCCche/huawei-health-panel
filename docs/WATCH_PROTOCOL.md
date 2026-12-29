@@ -1,12 +1,13 @@
-# 手表经典蓝牙会话的兼容范围
+# 华为穿戴设备蓝牙会话的兼容范围
 
 HP 的独立手表功能只使用标准 Android 蓝牙 API，不加载 WatchLink、华为运动健康或 OPPO
 健康的进程、数据库密钥和已保存绑定。`xyz.orachen.health.panel.watch` 包中的 Kotlin
 实现使用 HP 自己的偏好文件 `health_panel_watch_bindings` 与 AndroidKeyStore 别名
 `HealthPanel.Watch.Binding.v1`。
 
-当前接入的是华为穿戴设备通用的经典蓝牙 RFCOMM 服务
-`82ff3820-8411-400c-b85a-55bdb32cf060`，包括：
+支持经典蓝牙 RFCOMM 服务 `82ff3820-8411-400c-b85a-55bdb32cf060` 和低功耗蓝牙的
+华为 GATT 服务 `FE86`。BLE 从 `FE02` 的通知或指示读取，在 `FE01` 逐帧写入；
+发送帧以 ATT MTU 和设备协商的大小中较小者为上限。两种传输共享同一套会话，包括：
 
 - TLV 字段、CRC16 与分片帧的编解码；
 - 通信参数、连接状态和认证方式协商；
@@ -171,7 +172,7 @@ WATCH Air 会设置扩展能力位 307，并在服务 `0x37/5` 上发送 `dataSe
 为 HP 的微伏差分压缩格式后幂等写入；无效记录跳过，结构错误会拒绝完成确认。
 
 后台自动同步使用 HP 自己保存的 `watch_device_prefs` 地址与 `watch_feature_prefs`
-开关。`WatchAutoSyncService` 是 connected-device 前台服务，复用同一套 RFCOMM、
+开关。`WatchAutoSyncService` 是 connected-device 前台服务，复用手动同步的蓝牙传输层、
 WatchSession 和导入器；健康同步按约 10 分钟检查一次，失败后 1 分钟重试。打开 HP 时若
 距离上次成功健康同步已超过 2 分钟会立即补检；通知、提醒、电量、实况窗、Wi-Fi 和设备
 空间操作按事件触发，事件处理不会把已经到期的健康同步再推迟一整轮。它不读取或启动华为
