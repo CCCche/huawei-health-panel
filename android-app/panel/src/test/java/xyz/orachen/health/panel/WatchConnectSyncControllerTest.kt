@@ -86,6 +86,7 @@ class WatchConnectSyncControllerTest {
             phase = "error",
             headline = "设备拒绝了本应用当前绑定",
             detail = "会话认证失败",
+            progress = 43,
             devices = emptyList(),
             canRebind = true,
             version = 7,
@@ -93,5 +94,41 @@ class WatchConnectSyncControllerTest {
 
         assertTrue(state.toJson().getBoolean("can_rebind"))
         assertEquals("error", state.toJson().getString("phase"))
+        assertEquals(43, state.toJson().getInt("progress"))
+    }
+
+    @Test
+    fun connectionStagesAdvanceAndNeverRewind() {
+        var progress = WatchConnectProgress.CONNECTING
+        val stages = listOf(
+            "经典蓝牙已连接，正在完成本应用与设备的认证",
+            "本应用已完成设备认证（HiChain）",
+            "同步步数、心率与血氧 1/4",
+            "同步基础睡眠 1/2",
+            "同步运动摘要 2/3",
+            "同步运动 GPS 轨迹",
+            "同步真睡眠文件 40%",
+            "同步体征字典 1/2",
+            "下载自动心电图文件 50%",
+            "下载脉搏波心律失常 60%",
+        )
+        for (stage in stages) {
+            val next = WatchConnectProgress.forStage(stage, progress)
+            assertTrue("$stage regressed from $progress to $next", next >= progress)
+            progress = next
+        }
+        assertTrue(progress in 88..WatchConnectProgress.RUNNING_MAX)
+
+        assertEquals(
+            progress,
+            WatchConnectProgress.forStage("同步步数、心率与血氧 1/20", progress),
+        )
+    }
+
+    @Test
+    fun runningProgressCannotClaimCompletionBeforeSuccess() {
+        val progress = WatchConnectProgress.forStage("下载脉搏波心律失常 100%", 95)
+        assertEquals(95, progress)
+        assertTrue(progress < 100)
     }
 }

@@ -9,23 +9,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.widget.RemoteViews
 import xyz.orachen.health.panel.watch.WatchCallAction
 import xyz.orachen.health.panel.watch.WatchCallProtocol
 import xyz.orachen.health.panel.watch.WatchMusicProtocol
-import xyz.orachen.health.panel.watch.WatchProtocolConstants
 import xyz.orachen.health.panel.watch.WatchSleepProtocol
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import java.io.IOException
@@ -37,18 +32,13 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 internal object WatchAutoSyncNotificationPolicy {
-    const val COLLAPSED_TITLE = "Health Panel"
-    const val COLLAPSED_TEXT = "保活服务运行中"
-    const val COLLAPSED_FAILURE_TEXT = "同步失败"
-    const val CONTENT_HORIZONTAL_INSET_DP = 108f
-
     fun title(deviceName: String?): String {
         val clean = deviceName
             ?.replace(Regex("\\s+"), " ")
             ?.trim()
             ?.take(48)
             .orEmpty()
-        return clean.ifEmpty { "Health Panel · 穿戴设备后台服务" }
+        return clean.ifEmpty { "Health Panel" }
     }
 
     fun content(
@@ -66,9 +56,6 @@ internal object WatchAutoSyncNotificationPolicy {
             ?: "尚未同步"
         return "上次同步 $lastSync"
     }
-
-    fun collapsedText(syncFailed: Boolean): String =
-        if (syncFailed) COLLAPSED_FAILURE_TEXT else COLLAPSED_TEXT
 
     private fun conciseFailureReason(value: String?): String {
         val lines = value
@@ -93,16 +80,6 @@ internal object WatchAutoSyncNotificationPolicy {
         return (lines.firstOrNull { line -> markers.any(line::contains) } ?: lines.first())
             .take(180)
     }
-
-    fun availableContentWidthPx(screenWidthPx: Int, density: Float): Float =
-        (screenWidthPx - CONTENT_HORIZONTAL_INSET_DP * density).coerceAtLeast(0f)
-
-    fun fitsInline(
-        deviceWidthPx: Float,
-        detailWidthPx: Float,
-        gapPx: Float,
-        availableWidthPx: Float,
-    ): Boolean = deviceWidthPx + detailWidthPx + gapPx <= availableWidthPx
 }
 
 internal object WatchBackgroundSyncPolicy {
@@ -241,7 +218,7 @@ class WatchAutoSyncService : Service() {
             private set
 
         @Volatile
-        var statusText: String = "后台同步尚未启动"
+        var statusText: String = "后台同步暂停"
             private set
 
         @Volatile
@@ -272,7 +249,7 @@ class WatchAutoSyncService : Service() {
                 return
             }
             if (WatchDevicePreferences.device(app) == null) {
-                statusText = "等待完成一次手动设备同步"
+                statusText = ""
                 WatchDiagnosticLog.warn(
                     app,
                     "sync",
@@ -460,7 +437,7 @@ class WatchAutoSyncService : Service() {
     private var stopped = false
 
     @Volatile
-    private var socket: BluetoothSocket? = null
+    private var activeTransport: WatchTransport? = null
 
     @Volatile
     private var realtimeListening = false
@@ -522,7 +499,7 @@ class WatchAutoSyncService : Service() {
         if (intent?.action == ACTION_STOP) {
             cancelWakeup()
             WatchFeaturePreferences.set(applicationContext, "background_sync", false)
-            statusText = "后台同步已停止"
+            statusText = "后台同步暂停"
             stopSelf()
             return START_NOT_STICKY
         }
@@ -617,7 +594,7 @@ class WatchAutoSyncService : Service() {
                     routineRetryAt = failedAt + WatchBackgroundSyncPolicy.failureDelayMs(consecutiveFailures)
                 }
                 try {
-                    // A new alarm or notification can try the socket before the background
+                    // A new alarm or notification can try the link before the background
                     // health retry, but it must not start another health transfer.
                     var interactiveWake = false
                     while (!stopped) {
@@ -721,7 +698,7 @@ class WatchAutoSyncService : Service() {
                     WatchSleepLinkPreferences.read(applicationContext).anyEnabled
                 if (!keepWaiting) {
                     cancelWakeup()
-                    updateStatus("后台同步已停止")
+                    updateStatus("后台同步暂停")
                     stopSelf()
                     break
                 }
@@ -847,7 +824,7 @@ class WatchAutoSyncService : Service() {
         )
         val saved = WatchDevicePreferences.device(app)
         if (saved == null) {
-            updateStatus("等待完成一次手动设备同步")
+            updateStatus("")
             return false
         }
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
@@ -892,7 +869,7 @@ class WatchAutoSyncService : Service() {
                         transport = session,
                         onRejectRequested = { WatchCallMonitor.rejectActiveCall(app) },
                         onDispatch = ::record,
-                        onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                        onHeartbeat = { activeTransport?.let { armWatchdog(it, 60_000L) } },
                     )?.let(messages::add)
                 }
             } catch (error: WatchProtocolException) {
@@ -915,7 +892,7 @@ class WatchAutoSyncService : Service() {
                     session,
                     name,
                     ::record,
-                    onHeartbeat = { socket?.let { armWatchdog(it, 60_000L) } },
+                    onHeartbeat = { activeTransport?.let { armWatchdog(it, 60_000L) } },
                 )?.let(messages::add)
             } catch (error: WatchProtocolException) {
                 reminderFailed = true
@@ -936,7 +913,7 @@ class WatchAutoSyncService : Service() {
             updateStatus("另一个设备同步正在进行，稍后重试")
             return false
         }
-        var opened: BluetoothSocket? = null
+        var opened: WatchTransport? = null
         val syncWakeLock = runCatching {
             getSystemService(PowerManager::class.java)
                 ?.newWakeLock(
@@ -951,11 +928,11 @@ class WatchAutoSyncService : Service() {
         val connectionStartedMonotonicMs = SystemClock.elapsedRealtime()
         return try {
             updateStatus("正在后台连接 ${saved.name}")
-            opened = device.createRfcommSocketToServiceRecord(
-                WatchProtocolConstants.HUAWEI_RFCOMM_UUID,
-            )
-            socket = opened
-            armWatchdog(opened, 15_000L)
+            opened = createWatchTransport(app, device)
+            activeTransport = opened
+            // Service shutdown can race with allocating the link.
+            if (stopped) return false
+            armWatchdog(opened, opened.connectTimeoutMs)
             opened.connect()
             armWatchdog(opened, 60_000L)
             updateStatus(
@@ -972,8 +949,7 @@ class WatchAutoSyncService : Service() {
             val outcome = WatchSyncRunner.run(
                 app,
                 saved.address,
-                opened.inputStream,
-                opened.outputStream,
+                opened,
                 progress = { stage ->
                     android.util.Log.i("WatchAutoSync", stage)
                     updateStatus(stage)
@@ -1174,7 +1150,11 @@ class WatchAutoSyncService : Service() {
                 updateStatus("正在切换设备会话")
                 false
             } else {
-                failAttempt("经典蓝牙通道暂不可用，稍后重试", error)
+                failAttempt(
+                    if (error is WatchTransportException) "${error.message}，稍后重试"
+                    else "${opened?.kind?.label ?: "设备蓝牙"}通道暂不可用，稍后重试",
+                    error,
+                )
                 false
             }
         } finally {
@@ -1184,7 +1164,7 @@ class WatchAutoSyncService : Service() {
             realtimeListening = false
             realtimeListenerWakeRequested = false
             runCatching { opened?.close() }
-            socket = null
+            activeTransport = null
             WatchSyncGate.release()
             if (syncWakeLock?.isHeld == true) {
                 runCatching { syncWakeLock.release() }
@@ -1214,17 +1194,17 @@ class WatchAutoSyncService : Service() {
         updateStatus(message)
     }
 
-    private fun armWatchdog(target: BluetoothSocket, timeoutMs: Long) {
+    private fun armWatchdog(target: WatchTransport, timeoutMs: Long) {
         watchdogTask?.cancel(false)
         watchdogTask = watchdog.schedule(
             {
-                if (socket === target) {
-                    runCatching { target.close() }
+                if (activeTransport === target) {
+                    runCatching { target.abort(WatchTransportException("session_timeout", "设备同步等待超时")) }
                     WatchDiagnosticLog.warn(
                         applicationContext,
                         "sync",
                         "watchdog_timeout",
-                        mapOf("code" to "socket_timeout"),
+                        mapOf("code" to "transport_timeout", "transport" to target.kind.code),
                     )
                 }
             },
@@ -1237,7 +1217,7 @@ class WatchAutoSyncService : Service() {
         if (!realtimeListening) return
         realtimeListenerWakeRequested = true
         immediateRetry = true
-        runCatching { socket?.close() }
+        runCatching { activeTransport?.close() }
     }
 
     private fun listenForRealtimeEvents(
@@ -1246,17 +1226,17 @@ class WatchAutoSyncService : Service() {
         listenSleep: Boolean,
         listenMusic: Boolean,
     ): String {
-        val activeSocket = socket ?: return "实时监听无法取得当前蓝牙会话"
+        val link = activeTransport ?: return "实时监听无法取得当前蓝牙会话"
         cancelWatchdog()
         realtimeListenerWakeRequested = false
         realtimeListening = true
         listenRotationTask?.cancel(false)
         listenRotationTask = watchdog.schedule(
             {
-                if (socket === activeSocket && realtimeListening) {
+                if (activeTransport === link && realtimeListening) {
                     realtimeListenerWakeRequested = true
                     immediateRetry = true
-                    runCatching { activeSocket.close() }
+                    runCatching { link.close() }
                 }
             },
             SLEEP_LISTEN_ROTATE_MS,
@@ -1413,22 +1393,14 @@ class WatchAutoSyncService : Service() {
             lastSyncLabel,
             if (syncFailed) WatchDevicePreferences.lastSyncMessage(this) else null,
         )
-        val collapsedText = WatchAutoSyncNotificationPolicy.collapsedText(syncFailed)
-        val expandedTitle = WatchAutoSyncNotificationPolicy.title(device?.name)
-        val collapsedView = RemoteViews(
-            packageName,
-            R.layout.notification_watch_collapsed,
-        ).apply {
-            setTextViewText(R.id.watch_notification_status, collapsedText)
-        }
-        val expandedView = buildExpandedNotificationView(expandedTitle, content)
+        val title = WatchAutoSyncNotificationPolicy.title(device?.name)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_health)
-            .setContentTitle(WatchAutoSyncNotificationPolicy.COLLAPSED_TITLE)
-            .setContentText(collapsedText)
-            .setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(collapsedView)
-            .setCustomBigContentView(expandedView)
+            // Keep the resident notification intentionally single-level. ColorOS folds
+            // low-importance ongoing notifications and hides the expand affordance, so
+            // device and sync details must already be visible without expanding.
+            .setContentTitle(title)
+            .setContentText(content)
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -1436,34 +1408,6 @@ class WatchAutoSyncService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
-    }
-
-    private fun buildExpandedNotificationView(title: String, detail: String): RemoteViews {
-        val metrics = resources.displayMetrics
-        val measurementPaint = Paint().apply {
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-            textSize = resources.getDimension(R.dimen.watch_notification_text_size)
-        }
-        val gapPx = resources.getDimension(R.dimen.watch_notification_inline_gap)
-        val availableWidthPx = WatchAutoSyncNotificationPolicy.availableContentWidthPx(
-            metrics.widthPixels,
-            metrics.density,
-        )
-        val useInlineLayout = WatchAutoSyncNotificationPolicy.fitsInline(
-            deviceWidthPx = measurementPaint.measureText(title),
-            detailWidthPx = measurementPaint.measureText(detail),
-            gapPx = gapPx,
-            availableWidthPx = availableWidthPx,
-        )
-        val layoutId = if (useInlineLayout) {
-            R.layout.notification_watch_expanded_inline
-        } else {
-            R.layout.notification_watch_expanded
-        }
-        return RemoteViews(packageName, layoutId).apply {
-            setTextViewText(R.id.watch_notification_device, title)
-            setTextViewText(R.id.watch_notification_detail, detail)
-        }
     }
 
     override fun onDestroy() {
@@ -1478,13 +1422,13 @@ class WatchAutoSyncService : Service() {
         listenRotationTask?.cancel(false)
         listenRotationTask = null
         sleepInterruptor = null
-        runCatching { socket?.close() }
-        socket = null
+        runCatching { activeTransport?.close() }
+        activeTransport = null
         wake.release()
         worker.shutdownNow()
         watchdog.shutdownNow()
         running = false
-        statusText = "后台同步已停止"
+        statusText = "后台同步暂停"
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

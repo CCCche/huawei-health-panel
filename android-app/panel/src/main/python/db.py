@@ -443,6 +443,37 @@ def _build_upsert_sql(
     )
 
 
+SUMMARY_METRICS = {
+    "heart_rate": ("hr", "", 1), "spo2": ("spo2", "", 1), "stress": ("stress", "", 1),
+    "hrv_rmssd": ("hrv", "", 1), "body_temperature": ("temp", "", 2),
+    "altitude": ("altitude", "_m", 1),
+}
+
+
+def refresh_vital_summary(con, date, metric):
+    if metric not in SUMMARY_METRICS:
+        return
+    prefix, suffix, digits = SUMMARY_METRICS[metric]
+    summary = con.execute(
+        """SELECT min(value), round(avg(value), ?), max(value), count(*),
+                  (SELECT value FROM vitals_points WHERE date = ? AND metric = ?
+                   ORDER BY ts_ms DESC LIMIT 1)
+           FROM vitals_points WHERE date = ? AND metric = ?""",
+        (digits, date, metric, date, metric),
+    ).fetchone()
+    if not summary[3]:
+        return
+    count_column = ", stress_count = ?" if metric == "stress" else ""
+    values = [summary[0], summary[1], summary[2], summary[4]]
+    if metric == "stress":
+        values.append(summary[3])
+    con.execute(
+        f"""UPDATE daily_summary SET {prefix}_min{suffix} = ?, {prefix}_avg{suffix} = ?,
+           {prefix}_max{suffix} = ?, {prefix}_last{suffix} = ?{count_column} WHERE date = ?""",
+        (*values, date),
+    )
+
+
 def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, int]:
     """Idempotently upsert a sync payload into normalized tables in one transaction."""
     counts = {
@@ -596,11 +627,6 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
 
         # Incremental payloads contain only the new or revised samples. Recompute touched
         # summaries from all saved points; traffic from an unrelated stream cannot zero a day.
-        watch_metrics = {
-            "heart_rate": ("hr", "", 1), "spo2": ("spo2", "", 1), "stress": ("stress", "", 1),
-            "hrv_rmssd": ("hrv", "", 1), "body_temperature": ("temp", "", 2),
-            "altitude": ("altitude", "_m", 1),
-        }
         for date, metric in payload.get("refresh_watch_vitals_days") or ():
             ring_column = {"step_goal": "step_goal", "calorie_goal_mcal": "calorie_goal_kcal",
                            "exercise_goal_min": "exercise_goal_min", "active_goal_hours": "active_goal_hours",
@@ -664,27 +690,7 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                         (emo[0], emo[1] or 0, emo[2] or 0, emo[3] or 0, date),
                     )
                 continue
-            if metric not in watch_metrics:
-                continue
-            prefix, suffix, digits = watch_metrics[metric]
-            summary = con.execute(
-                """SELECT min(value), round(avg(value), ?), max(value), count(*),
-                          (SELECT value FROM vitals_points WHERE date = ? AND metric = ?
-                           ORDER BY ts_ms DESC LIMIT 1)
-                   FROM vitals_points WHERE date = ? AND metric = ?""",
-                (digits, date, metric, date, metric),
-            ).fetchone()
-            if not summary[3]:
-                continue
-            count_column = ", stress_count = ?" if metric == "stress" else ""
-            values = [summary[0], summary[1], summary[2], summary[4]]
-            if metric == "stress":
-                values.append(summary[3])
-            con.execute(
-                f"""UPDATE daily_summary SET {prefix}_min{suffix} = ?, {prefix}_avg{suffix} = ?,
-                   {prefix}_max{suffix} = ?, {prefix}_last{suffix} = ?{count_column} WHERE date = ?""",
-                (*values, date),
-            )
+            refresh_vital_summary(con, date, metric)
 
         for date in {row["date"] for row in sleep_rows}.intersection(payload.get("refresh_watch_sleep_days") or ()):
             summary = con.execute(
@@ -806,7 +812,9 @@ def upsert_batch(con: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
                 """INSERT INTO watch_sync_checkpoints (device_key, stream, checked_through_ms)
                 VALUES (?, ?, ?)
                 ON CONFLICT(device_key, stream) DO UPDATE SET
-                    checked_through_ms = excluded.checked_through_ms""",
+                    checked_through_ms = CASE WHEN excluded.stream = 'activity_backfill_oldest_v2'
+                        THEN min(watch_sync_checkpoints.checked_through_ms, excluded.checked_through_ms)
+                        ELSE excluded.checked_through_ms END""",
                 checkpoints,
             )
         ready_workouts = payload.get("watch_workout_heart_ready") or []

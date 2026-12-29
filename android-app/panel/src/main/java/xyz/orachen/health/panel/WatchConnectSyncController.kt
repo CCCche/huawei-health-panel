@@ -22,6 +22,12 @@ internal data class WatchSyncTargetResolution(
 )
 
 internal object WatchSyncTargetResolver {
+    // Only a device-picker alias; transport selection never uses the advertised name.
+    private val shortBandName = Regex(
+        """^(?:HUAWEI\s*B\d+|Band\s*9)(?:$|[\s_-])""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun resolve(
         savedAddress: String?,
         bonded: List<WatchSyncCandidate>,
@@ -38,14 +44,12 @@ internal object WatchSyncTargetResolver {
             it.address.equals(savedAddress?.trim(), ignoreCase = true)
         }?.let { return WatchSyncTargetResolution(start = it) }
 
-        val huaweiDevices = normalized.filter {
-            it.name.contains("HUAWEI", ignoreCase = true) || it.name.contains("华为")
-        }
-        val wearables = huaweiDevices.filter {
-            it.name.contains("WATCH", ignoreCase = true) ||
-                it.name.contains("BAND", ignoreCase = true) ||
-                it.name.contains("手表") ||
-                it.name.contains("手环")
+        val wearables = normalized.filter { (_, name) ->
+            val huawei = name.contains("HUAWEI", ignoreCase = true) || name.contains("华为")
+            val wearable = name.contains("WATCH", ignoreCase = true) ||
+                name.contains("BAND", ignoreCase = true) ||
+                name.contains("手表") || name.contains("手环")
+            shortBandName.containsMatchIn(name) || (huawei && wearable)
         }
         if (wearables.size == 1) {
             return WatchSyncTargetResolution(start = wearables.single())
@@ -67,6 +71,7 @@ internal data class WatchConnectSyncState(
     val phase: String,
     val headline: String,
     val detail: String,
+    val progress: Int,
     val devices: List<WatchSyncCandidate>,
     val canRebind: Boolean,
     val version: Long,
@@ -75,6 +80,7 @@ internal data class WatchConnectSyncState(
         .put("phase", phase)
         .put("headline", headline)
         .put("detail", detail)
+        .put("progress", progress)
         .put(
             "devices",
             JSONArray().also { array ->
@@ -133,6 +139,7 @@ internal class WatchConnectSyncController(
         phase = PHASE_IDLE,
         headline = "",
         detail = "",
+        progress = 0,
         devices = emptyList(),
         canRebind = false,
         version = 0L,
@@ -181,6 +188,7 @@ internal class WatchConnectSyncController(
                 PHASE_PERMISSION,
                 "需要附近设备权限",
                 "请允许 Health Panel 访问附近设备，授权后会自动继续连接并同步。",
+                progress = WatchConnectProgress.PERMISSION,
             )
             requestBluetoothPermission()
             return
@@ -194,6 +202,7 @@ internal class WatchConnectSyncController(
             fail(
                 "未能访问附近设备",
                 "请先在系统应用权限中允许 Health Panel 使用附近设备，然后重试。",
+                progress = WatchConnectProgress.PERMISSION,
             )
             return
         }
@@ -213,7 +222,7 @@ internal class WatchConnectSyncController(
         pendingTargets.clear()
         pendingRebind = false
         restartBackgroundIfNeeded()
-        publish(PHASE_IDLE, "", "")
+        publish(PHASE_IDLE, "", "", progress = 0)
     }
 
     fun stop() {
@@ -239,7 +248,7 @@ internal class WatchConnectSyncController(
         pendingTargets.clear()
         pendingRebind = false
         backgroundWasPaused = false
-        publish(PHASE_IDLE, "", "")
+        publish(PHASE_IDLE, "", "", progress = 0)
         WatchDiagnosticLog.info(app, "connect", "connect_cancelled", mapOf("result" to "cancelled"))
     }
 
@@ -297,6 +306,7 @@ internal class WatchConnectSyncController(
                     "选择要连接的设备",
                     "选择后会立即连接并自动同步健康数据。",
                     resolution.choices,
+                    progress = WatchConnectProgress.CHOOSE,
                 )
             }
             else -> fail(
@@ -324,6 +334,7 @@ internal class WatchConnectSyncController(
             } else {
                 "正在为 ${target.candidate.name} 释放后台蓝牙通道。"
             },
+            progress = WatchConnectProgress.PREPARING,
         )
         WatchDiagnosticLog.info(
             app,
@@ -359,9 +370,16 @@ internal class WatchConnectSyncController(
                 createNewBinding -> "正在连接设备，请准备在设备上确认新的配对请求…"
                 else -> "正在建立与本应用的设备连接…"
             },
+            progress = current.progress.coerceAtLeast(WatchConnectProgress.CONNECTING),
         )
-        connection.startClassic(
+        connection.startSync(
             target.device,
+            target.candidate.name,
+            operation = when (operation) {
+                "rebind" -> WatchSyncOperation.REBIND
+                "pull" -> WatchSyncOperation.PULL
+                else -> WatchSyncOperation.MANUAL
+            },
             createNewBinding = createNewBinding,
             progress = { stage ->
                 if (token == generation) {
@@ -369,22 +387,24 @@ internal class WatchConnectSyncController(
                         PHASE_CONNECTING,
                         if (createNewBinding) "正在重新绑定并同步" else "正在连接并同步",
                         stage,
+                        progress = WatchConnectProgress.forStage(stage, current.progress),
                     )
                 }
             },
         ) { result ->
-            if (token != generation) return@startClassic
+            if (token != generation) return@startSync
             if (result.retryable && retryCount < MAX_BUSY_RETRIES) {
                 publish(
                     PHASE_CONNECTING,
                     if (createNewBinding) "正在重新绑定并同步" else "正在连接并同步",
                     "正在等待后台同步结束…",
+                    progress = current.progress,
                 )
                 main.postDelayed(
                     { attempt(target, token, retryCount + 1, createNewBinding) },
                     250L,
                 )
-                return@startClassic
+                return@startSync
             }
             restartBackgroundIfNeeded()
             WatchDiagnosticLog.info(
@@ -405,10 +425,16 @@ internal class WatchConnectSyncController(
                 ),
             )
             if (result.success) {
+                val backfillStarted = WatchHistoryBackfill.afterFirstSync(app)
                 publish(
                     PHASE_SUCCESS,
                     "连接和同步完成",
-                    result.message,
+                    if (backfillStarted) {
+                        "${result.message}\n已启动历史数据补全，进度和结果可在「更多」中查看。"
+                    } else {
+                        result.message
+                    },
+                    progress = 100,
                 )
             } else {
                 publish(
@@ -420,6 +446,7 @@ internal class WatchConnectSyncController(
                     },
                     result.message,
                     canRebind = result.requiresRebind,
+                    progress = current.progress.coerceAtMost(WatchConnectProgress.RUNNING_MAX),
                 )
             }
         }
@@ -431,13 +458,13 @@ internal class WatchConnectSyncController(
         WatchAutoSyncService.start(app)
     }
 
-    private fun fail(headline: String, detail: String) {
+    private fun fail(headline: String, detail: String, progress: Int = 0) {
         WatchDiagnosticLog.warn(
             app, "connect", "connect_precheck_failed", mapOf("operation" to operation),
         )
         WatchDevicePreferences.recordHealthSync(app, detail, success = false)
         WatchAutoSyncService.refreshNotification(app, detail)
-        publish(PHASE_ERROR, headline, detail)
+        publish(PHASE_ERROR, headline, detail, progress = progress)
     }
 
     private fun publish(
@@ -446,6 +473,7 @@ internal class WatchConnectSyncController(
         detail: String,
         devices: List<WatchSyncCandidate> = emptyList(),
         canRebind: Boolean = false,
+        progress: Int = 0,
     ) {
         current = synchronized(lock) {
             version++
@@ -453,6 +481,7 @@ internal class WatchConnectSyncController(
                 phase = phase,
                 headline = headline.take(120),
                 detail = detail.take(1_600),
+                progress = progress.coerceIn(0, 100),
                 devices = devices,
                 canRebind = canRebind,
                 version = version,

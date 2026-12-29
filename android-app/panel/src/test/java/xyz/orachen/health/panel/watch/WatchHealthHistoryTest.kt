@@ -30,6 +30,53 @@ class WatchHealthHistoryTest {
     }
 
     @Test
+    fun backgroundIncrementalSyncContinuesExactlyFromTheSavedCursor() {
+        val prior = now - 600_000L
+        val previous = mapOf(
+            WatchHealthStream.ACTIVITY to prior,
+            WatchHealthStream.FITNESS_FIELDS to prior,
+            WatchHealthStream.BASIC_SLEEP to prior,
+            WatchHealthStream.TRUE_SLEEP to prior,
+            WatchHealthStream.TRUE_SLEEP_DETAILS to prior,
+            WatchHealthStream.SKIN to prior,
+            WatchHealthStream.WORKOUT to prior,
+            WatchHealthStream.WORKOUT_DETAILS to prior,
+            WatchHealthStream.GLANCE to prior,
+            WatchHealthStream.GLANCE_DETAILS to prior,
+            WatchHealthStream.RINGS to prior,
+            WatchHealthStream.HRV to prior,
+        )
+        val history = WatchHealthHistory(
+            now,
+            previous,
+            lookbackMs = WatchHealthHistory.BACKGROUND_INCREMENTAL_LOOKBACK_MS,
+            zone = zone,
+        )
+
+        for (stream in previous.keys) {
+            assertEquals("$stream should resume at its checkpoint", prior, history.startMs(stream))
+        }
+        assertEquals(null, history.activityBackfillRange())
+    }
+
+    @Test
+    fun foregroundRefreshKeepsTheBoundedLookbackAndBackfill() {
+        val prior = now - 600_000L
+        val history = WatchHealthHistory(
+            now,
+            mapOf(
+                WatchHealthStream.ACTIVITY to prior,
+                WatchHealthStream.FITNESS_FIELDS to prior,
+            ),
+            lookbackMs = WatchHealthHistory.DEFAULT_LOOKBACK_MS,
+            zone = zone,
+        )
+
+        assertEquals(prior - WatchHealthHistory.DEFAULT_LOOKBACK_MS, history.startMs(WatchHealthStream.ACTIVITY))
+        assertTrue(history.activityBackfillRange() != null)
+    }
+
+    @Test
     fun newFieldsAndEmotionUseOnlyTheLastDayOnUpgrade() {
         val history = WatchHealthHistory(now, mapOf(WatchHealthStream.ACTIVITY to now - 600_000L), zone = zone)
         for (stream in listOf(WatchHealthStream.ACTIVITY, WatchHealthStream.EMOTION, WatchHealthStream.RINGS)) {
@@ -55,15 +102,32 @@ class WatchHealthHistoryTest {
     }
 
     @Test
-    fun backfillResumesIndependentlyOfLiveActivity() {
+    fun backfillMovesFromTheRecentGapTowardOlderDaysAndStopsAtTheFloor() {
         val live = WatchHealthStream.ACTIVITY to now
-        val first = WatchHealthHistory(now, mapOf(live)).activityBackfillRange()!!
-        assertEquals((now / 1000 - 7 * 86400).toInt(), first.first)
-        val partial = first.first + 21600
-        val resumed = WatchHealthHistory(now, mapOf(live, WatchHealthStream.ACTIVITY_BACKFILL to partial * 1000L))
-        assertEquals(partial, resumed.activityBackfillRange()!!.first)
-        assertEquals(null, WatchHealthHistory(now, mapOf(live,
-            WatchHealthStream.ACTIVITY_BACKFILL to now - 7200000L)).activityBackfillRange())
+        val firstRun = WatchHealthHistory(now, mapOf(live))
+        val first = firstRun.activityBackfillRange()!!
+        assertEquals((now / 1000 - 7200).toInt(), first.last)
+        assertEquals(21600, first.last - first.first)
+        firstRun.confirmActivityBackfill(first.first)
+        val marker = WatchHealthStream.ACTIVITY_BACKFILL_OLDEST
+        val resumed = WatchHealthHistory(now + 600_000, firstRun.checkpoints() + live)
+        val next = resumed.activityBackfillRange()!!
+        assertEquals(first.first, next.last)
+        resumed.confirmActivityBackfill(first.last)
+        assertTrue(resumed.checkpoints().isEmpty())
+        resumed.confirmActivityBackfill(next.first)
+        assertEquals(next.first * 1000L, resumed.checkpoints()[marker])
+        assertEquals(null, WatchHealthHistory(now, mapOf(live, marker to now - 7 * 86_400_000L))
+            .activityBackfillRange())
+    }
+
+    @Test
+    fun firstSyncStartsBackfillAtTheOldestConfirmedTailMinute() {
+        val history = WatchHealthHistory(now, zone = zone)
+        val oldest = now - 50 * 60_000L
+        assertEquals(null, history.activityBackfillRange(oldest))
+        history.confirmPageWindow(WatchHealthStream.ACTIVITY, history.endSeconds, true, oldest)
+        assertEquals((oldest / 1000).toInt(), history.activityBackfillRange(oldest)!!.last)
     }
 
     @Test

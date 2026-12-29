@@ -2,14 +2,12 @@ package xyz.orachen.health.panel
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WatchAutoSyncNotificationPolicyTest {
     @Test
     fun keepAliveNotificationShowsDeviceNameAndLastSyncTimeOnly() {
-        assertEquals("Health Panel", WatchAutoSyncNotificationPolicy.COLLAPSED_TITLE)
-        assertEquals("保活服务运行中", WatchAutoSyncNotificationPolicy.COLLAPSED_TEXT)
+        assertEquals("Health Panel", WatchAutoSyncNotificationPolicy.title(null))
         assertEquals(
             "HUAWEI WATCH Sample-1A2B",
             WatchAutoSyncNotificationPolicy.title("HUAWEI WATCH Sample-1A2B"),
@@ -28,7 +26,7 @@ class WatchAutoSyncNotificationPolicyTest {
     }
 
     @Test
-    fun expandedNotificationNeverShowsBackgroundServiceStatusText() {
+    fun residentNotificationNeverShowsBackgroundServiceStatusText() {
         val content = WatchAutoSyncNotificationPolicy.content(
             "HUAWEI WATCH Sample-1A2B",
             "12-20 20:04",
@@ -40,15 +38,7 @@ class WatchAutoSyncNotificationPolicyTest {
     }
 
     @Test
-    fun failedSyncChangesCollapsedTextAndShowsReasonWhenExpanded() {
-        assertEquals(
-            "保活服务运行中",
-            WatchAutoSyncNotificationPolicy.collapsedText(syncFailed = false),
-        )
-        assertEquals(
-            "同步失败",
-            WatchAutoSyncNotificationPolicy.collapsedText(syncFailed = true),
-        )
+    fun failedSyncShowsReasonDirectlyInResidentNotification() {
         assertEquals(
             "同步失败：设备连接等待超时。请保持手机亮屏，并确认设备靠近手机后重试。",
             WatchAutoSyncNotificationPolicy.content(
@@ -80,36 +70,4 @@ class WatchAutoSyncNotificationPolicyTest {
         )
     }
 
-    @Test
-    fun expandedLayoutStaysInlineUntilMeasuredContentExceedsAvailableWidth() {
-        val availableWidthPx = WatchAutoSyncNotificationPolicy.availableContentWidthPx(
-            screenWidthPx = 1440,
-            density = 3.5f,
-        )
-        assertEquals(1062f, availableWidthPx, 0.01f)
-        assertTrue(
-            WatchAutoSyncNotificationPolicy.fitsInline(
-                deviceWidthPx = 235f,
-                detailWidthPx = 375f,
-                gapPx = 42f,
-                availableWidthPx = availableWidthPx,
-            ),
-        )
-        assertTrue(
-            WatchAutoSyncNotificationPolicy.fitsInline(
-                deviceWidthPx = 620f,
-                detailWidthPx = 400f,
-                gapPx = 42f,
-                availableWidthPx = availableWidthPx,
-            ),
-        )
-        assertFalse(
-            WatchAutoSyncNotificationPolicy.fitsInline(
-                deviceWidthPx = 621f,
-                detailWidthPx = 400f,
-                gapPx = 42f,
-                availableWidthPx = availableWidthPx,
-            ),
-        )
-    }
 }

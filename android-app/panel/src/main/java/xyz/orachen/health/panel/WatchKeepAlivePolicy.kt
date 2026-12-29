@@ -27,19 +27,19 @@ internal object WatchKeepAlivePolicy {
             return when (status.lastRequest) {
                 "requested" -> WatchKeepAlivePresentation(
                     phase = "requesting",
-                    message = "请在系统对话框中允许 Health Panel 在后台运行",
+                    message = "请在系统提示中允许 Health Panel 后台运行",
                     actionLabel = "等待确认",
                     actionable = false,
                 )
                 "denied" -> WatchKeepAlivePresentation(
                     phase = "denied",
-                    message = "系统尚未允许后台保活；可重新申请并在系统对话框中允许 Health Panel",
+                    message = "系统尚未允许后台运行，请重新申请并在提示中允许 Health Panel",
                     actionLabel = "重新申请",
                     actionable = true,
                 )
                 else -> WatchKeepAlivePresentation(
                     phase = "ready",
-                    message = "申请后加入系统电池优化白名单，并保持后台同步服务运行",
+                    message = "加入系统电池优化白名单，减少后台同步被系统中断",
                     actionLabel = "申请保活",
                     actionable = true,
                 )
@@ -48,7 +48,7 @@ internal object WatchKeepAlivePolicy {
         if (!status.watchLinked) {
             return WatchKeepAlivePresentation(
                 phase = "waiting_binding",
-                message = "系统保活已生效；完成一次手表连接并同步后，后台同步服务会自动运行",
+                message = "系统设置已完成；完成一次手表连接并同步后，后台服务会自动启动",
                 actionLabel = "已生效",
                 actionable = false,
             )
@@ -56,7 +56,7 @@ internal object WatchKeepAlivePolicy {
         if (!status.backgroundSyncEnabled) {
             return WatchKeepAlivePresentation(
                 phase = "background_off",
-                message = "系统保活已生效，但后台自动同步已关闭；点击重新启用",
+                message = "后台自动同步已关闭，点击「重新启用」恢复",
                 actionLabel = "重新启用",
                 actionable = true,
             )
@@ -64,14 +64,14 @@ internal object WatchKeepAlivePolicy {
         if (!status.serviceRunning) {
             return WatchKeepAlivePresentation(
                 phase = "starting",
-                message = "系统保活已生效，后台同步服务尚未运行；点击重新启动",
+                message = "后台同步服务尚未运行，点击「重新启动」",
                 actionLabel = "重新启动",
                 actionable = true,
             )
         }
         return WatchKeepAlivePresentation(
             phase = "active",
-            message = "同步保活已生效，后台同步服务正在运行",
+            message = "后台同步保活运行中",
             actionLabel = "已生效",
             actionable = false,
         )

@@ -2,10 +2,34 @@ package xyz.orachen.health.panel
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HuaweiHealthControlTest {
+    @Test
+    fun historyRestoresOnlyTheAppItTemporarilyEnabledEvenOnFailure() {
+        val events = mutableListOf<String>()
+        fun attempt(temporarilyEnable: Boolean, enabled: Boolean, fail: Boolean) = withHistoryPackageState(
+            temporarilyEnable, enabled,
+            rememberDisabled = { events.add("remember") },
+            enable = { events.add("enable") },
+            restore = { events.add("restore") },
+        ) {
+            events.add("read")
+            if (fail) throw ImportError("invalid source")
+        }
+        assertThrows(ImportError::class.java) { attempt(true, false, true) }
+        assertEquals(listOf("remember", "enable", "read", "restore"), events)
+        events.clear()
+        attempt(true, false, false)
+        assertEquals(listOf("remember", "enable", "read", "restore"), events)
+        events.clear()
+        attempt(true, true, false)
+        attempt(false, false, false)
+        assertEquals(listOf("read", "read"), events)
+    }
+
     @Test
     fun usesOnlyCurrentUserPackageEnableCommands() {
         assertEquals(

@@ -1,7 +1,12 @@
 package xyz.orachen.health.panel.watch
 
+import xyz.orachen.health.panel.WatchSyncDiagnostics
+import xyz.orachen.health.panel.WatchSyncPhase
+import xyz.orachen.health.panel.WatchSyncStage
+
 import java.io.DataInputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
@@ -82,7 +87,7 @@ internal data class WatchSessionSummary(
 }
 
 /**
- * One foreground authentication and inspection session over the Huawei RFCOMM channel.
+ * One authentication and inspection session over a Huawei Bluetooth transport.
  *
  * This class only exchanges session control data. Health-file transfer and continuous background
  * syncing are layered on top once the session and its independent binding have been verified.
@@ -96,7 +101,16 @@ internal class WatchSession(
     private val accountId: String? = null,
     private val appVersion: Int = 0,
     private val report: (String, String, Int) -> Unit = { _, _, _ -> },
+    private val maxFrameBytes: Int = 65_535,
+    private val diagnostics: WatchSyncDiagnostics? = null,
 ) : WatchExchange, WatchReminderTransport, WatchCallTransport {
+    private fun <T> traced(
+        feature: String? = null,
+        stage: WatchSyncStage? = null,
+        phase: WatchSyncPhase? = null,
+        work: () -> T,
+    ): T = if (diagnostics == null) work() else diagnostics.at(feature, stage, phase, work)
+
     private val input = DataInputStream(input)
     private var fragmentSize = 244
     private var deviceType = 0
@@ -138,7 +152,7 @@ internal class WatchSession(
         // Reminder I/O runs on this same worker and must not re-enter the callback.
         healthBoundary = null
         try {
-            callback()
+            traced("notifications", WatchSyncStage.INTERACTION) { callback() }
         } finally {
             healthBoundary = callback
         }
@@ -357,13 +371,14 @@ internal class WatchSession(
         extendedCapabilities = capabilities
         var healthCapabilities: WatchHealthCapabilities.Report? = null
         try {
-            healthCapabilities = WatchHealthCapabilities.parse(
-                request(
+            healthCapabilities = traced("health", WatchSyncStage.CAPABILITIES) {
+                val reply = request(
                     3,
                     WatchHealthCapabilities.query(),
                     "查询健康服务能力",
-                ),
-            )
+                )
+                traced(phase = WatchSyncPhase.PARSE) { WatchHealthCapabilities.parse(reply) }
+            }
             if (healthCapabilities == null) {
                 progress("设备未确认健康服务能力，继续读取电量")
             } else {
@@ -372,14 +387,10 @@ internal class WatchSession(
         } catch (_: WatchProtocolException) {
             progress("健康服务能力查询未确认，继续读取电量")
         }
-        val batteryReply = clear(
-            call(
-                8,
-                encrypted(WatchFields().put(1)),
-                "读取设备电量",
-            ),
-        )
-        val battery = parseBattery(batteryReply)
+        val battery = traced("battery", WatchSyncStage.QUERY) {
+            val reply = request(8, WatchFields().put(1), "读取设备电量")
+            traced(phase = WatchSyncPhase.PARSE) { parseBattery(reply) }
+        }
         return WatchSessionSummary(
             authenticationProtocol = authenticationProtocol,
             protocolVersion = protocolVersion,
@@ -455,31 +466,45 @@ internal class WatchSession(
                 history,
                 WatchHealthStream.ACTIVITY,
                 WatchFitnessProtocol.STEP_COUNT,
-                14,
+                WatchActivityBackfill.PAGE_LIMIT,
                 "读取步数、心率与血氧页数",
             )
-            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(window.count, 14)
+            val pageIndexes = WatchFitnessProtocol.latestPageIndexes(window.count, WatchActivityBackfill.PAGE_LIMIT)
+            val capped = window.count > WatchActivityBackfill.PAGE_LIMIT
+            report("activity_live", if (capped) "pages_capped" else "page_count", window.count)
             for ((offset, page) in pageIndexes.withIndex()) {
                 progress("同步步数、心率与血氧 ${offset + 1}/${pageIndexes.size}")
-                samples += WatchFitnessProtocol.stepPage(
-                    readFitnessPage(
+                samples += traced("activity", WatchSyncStage.PAGE_DATA) {
+                    val reply = readFitnessPage(
                         WatchFitnessProtocol.SERVICE,
                         WatchFitnessProtocol.STEP_DATA,
                         pageRequest(page),
                         "同步步数分页 ${page + 1}",
-                    ),
-                )
+                    )
+                    traced(phase = WatchSyncPhase.PARSE) { WatchFitnessProtocol.stepPage(reply) }
+                }
             }
             history.confirm(WatchHealthStream.FITNESS_FIELDS)
-            history.confirmPageWindow(
-                WatchHealthStream.ACTIVITY, window.end, window.count > 14,
-                samples.minOfOrNull { it.startMs },
-            )
-            history.activityBackfillRange()?.let { range ->
+            val oldest = samples.minOfOrNull { it.startMs }
+            if (window.count == 0 || oldest != null) {
+                history.confirmPageWindow(WatchHealthStream.ACTIVITY, window.end, capped, oldest)
+            }
+            report("activity_live", "heart_rate_samples", samples.count { it.heartRate != null })
+            history.activityBackfillRange(oldest.takeIf { capped })?.let { range ->
                 try {
-                    val older = readActivityBackfill(range, history)
-                    samples.addAll(0, older)
-                } catch (error: WatchProtocolException) {
+                    val older = traced("activity_backfill", WatchSyncStage.SYNC) {
+                        readActivityBackfill(range)
+                    }
+                    if (older != null) {
+                        samples.addAll(0, older.rows)
+                        history.confirmActivityBackfill(older.range.first)
+                        report("activity_backfill", "complete_window_minutes", (older.range.last - older.range.first) / 60)
+                        report("activity_backfill", "heart_rate_samples", older.rows.count { it.heartRate != null })
+                    }
+                } catch (error: WatchSessionRestartRequiredException) {
+                    throw error
+                } catch (_: IOException) {
+                    report("activity_backfill", "read_failed", 0)
                     progress("历史活动补读未完成，下次重试")
                 }
             }
@@ -501,14 +526,15 @@ internal class WatchSession(
             val pageIndexes = WatchFitnessProtocol.latestPageIndexes(window.count, 28)
             for ((offset, page) in pageIndexes.withIndex()) {
                 progress("同步基础睡眠 ${offset + 1}/${pageIndexes.size}")
-                sleep += WatchFitnessProtocol.sleepPage(
-                    readFitnessPage(
+                sleep += traced("basic_sleep", WatchSyncStage.PAGE_DATA) {
+                    val reply = readFitnessPage(
                         WatchFitnessProtocol.SERVICE,
                         WatchFitnessProtocol.SLEEP_DATA,
                         pageRequest(page),
                         "同步睡眠分页 ${page + 1}",
-                    ),
-                )
+                    )
+                    traced(phase = WatchSyncPhase.PARSE) { WatchFitnessProtocol.sleepPage(reply) }
+                }
             }
             history.confirmPageWindow(
                 WatchHealthStream.BASIC_SLEEP, window.end, window.count > 28,
@@ -521,14 +547,15 @@ internal class WatchSession(
         var totals: WatchDailyTotals? = null
         if (capabilities?.supports(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.TOTALS) != false) {
             totals = try {
-                WatchFitnessProtocol.totals(
-                    requestService(
+                traced("daily_totals", WatchSyncStage.QUERY) {
+                    val reply = requestService(
                         WatchFitnessProtocol.SERVICE,
                         WatchFitnessProtocol.TOTALS,
                         WatchFields().put(1),
                         "读取当日活动汇总",
-                    ),
-                )
+                    )
+                    traced(phase = WatchSyncPhase.PARSE) { WatchFitnessProtocol.totals(reply) }
+                }
             } catch (_: WatchProtocolException) {
                 progress("当日活动汇总未确认，已保留分页数据")
                 null
@@ -536,7 +563,9 @@ internal class WatchSession(
         }
         val stress = if (capabilities?.supports(0x20, 0x09) == true) {
             try {
-                pullStressFile(history).also { history.confirm(WatchHealthStream.STRESS) }
+                traced("stress", WatchSyncStage.SYNC) {
+                    pullStressFile(history).also { history.confirm(WatchHealthStream.STRESS) }
+                }
             } catch (error: WatchProtocolException) {
                 progress("自动压力文件未完成：${error.message ?: "格式无法识别"}")
                 emptyList()
@@ -547,7 +576,7 @@ internal class WatchSession(
         }
         val workouts = if (capabilities?.supports(WatchWorkoutProtocol.SERVICE, 0x01) == true) {
             try {
-                pullWorkoutSummaries(history)
+                traced("workout", WatchSyncStage.SYNC) { pullWorkoutSummaries(history) }
             } catch (error: WatchProtocolException) {
                 progress("运动记录未完成：${error.message ?: "格式无法识别"}")
                 emptyList()
@@ -560,7 +589,9 @@ internal class WatchSession(
             capabilities?.supports(WatchFitnessProtocol.SERVICE, 0x16) == true
         ) {
             try {
-                pullTrueSleepFile(history).also { history.confirm(WatchHealthStream.TRUE_SLEEP) }
+                traced("true_sleep", WatchSyncStage.SYNC) {
+                    pullTrueSleepFile(history).also { history.confirm(WatchHealthStream.TRUE_SLEEP) }
+                }
             } catch (error: WatchProtocolException) {
                 progress("真睡眠文件未完成：${error.message ?: "格式无法识别"}")
                 emptyList()
@@ -573,7 +604,9 @@ internal class WatchSession(
             extendedCapabilities?.supports(WatchDictionaryMetric.HRV.capabilityBit) == true
         ) {
             try {
-                pullRawDaytimeHrv(history).also { history.confirm(WatchHealthStream.RRI) }
+                traced("rri", WatchSyncStage.SYNC) {
+                    pullRawDaytimeHrv(history).also { history.confirm(WatchHealthStream.RRI) }
+                }
             } catch (error: WatchProtocolException) {
                 progress(
                     "日间 HRV 原始心搏间期未完成：${error.message ?: "格式无法识别"}",
@@ -624,7 +657,9 @@ internal class WatchSession(
                 )
             }
             try {
-                pullCompactDictionaryData(compactSupported, history, manualRefresh)
+                traced("dictionary", WatchSyncStage.QUERY) {
+                    pullCompactDictionaryData(compactSupported, history, manualRefresh)
+                }
             } catch (error: WatchProtocolException) {
                 progress("紧凑体征字典未完成：${error.message ?: "设备未返回有效数据"}")
                 emptyList()
@@ -700,11 +735,11 @@ internal class WatchSession(
                 )
             }
             try {
-                pullDictionaryData(
+                traced("dictionary", WatchSyncStage.QUERY) { pullDictionaryData(
                     supported,
                     history,
                     forceTemperature = manualRefresh,
-                )
+                ) }
             } catch (error: WatchProtocolException) {
                 report("dictionary", "protocol_error", 0)
                 progress("体征字典未完成：${error.message ?: "设备未返回有效数据"}")
@@ -720,12 +755,12 @@ internal class WatchSession(
             history.confirm(WatchHealthStream.GLANCE_RECHECK)
             try {
                 var parsed = WatchGlanceReport()
-                val file = downloadHealthFileWindow(
+                val file = traced(WatchHealthStream.GLANCE.key, WatchSyncStage.SYNC) { downloadHealthFileWindow(
                     "sequence_data", FILE_SEQUENCE_DATA, history.startSeconds(WatchHealthStream.GLANCE),
                     history.endSeconds, WatchGlanceProtocol.DICTIONARY, "微体检报告",
                     MAX_HEALTH_FILE_BYTES, completeEmpty = false, allowEmptyResultCodes = EMPTY_PULSE_RESULTS,
                     beforeComplete = { parsed = WatchGlanceProtocol.parse(it, history.nowMs) },
-                )
+                ) }
                 if (file != null) history.confirm(WatchHealthStream.GLANCE)
                 history.confirm(WatchHealthStream.GLANCE_DETAILS)
                 fun record(metric: String, count: Int) {
@@ -809,8 +844,10 @@ internal class WatchSession(
             extendedCapabilities?.supports(226) == true
         ) {
             try {
-                pullEcgFile(ecgStartSeconds ?: history.startSeconds(WatchHealthStream.ECG))
-                    .also { history.confirm(WatchHealthStream.ECG) }
+                traced("ecg", WatchSyncStage.SYNC) {
+                    pullEcgFile(ecgStartSeconds ?: history.startSeconds(WatchHealthStream.ECG))
+                        .also { history.confirm(WatchHealthStream.ECG) }
+                }
             } catch (error: WatchProtocolException) {
                 progress("自动心电图文件未完成：${error.message ?: "格式无法识别"}")
                 emptyList()
@@ -822,7 +859,8 @@ internal class WatchSession(
         report("exercise_intensity", "samples", samples.count { it.exerciseIntensity != null })
         if (hasIntervals) {
             val minutes = try {
-                pullIntensityMinutes(history).also { report("exercise_intervals", "minutes", it.size) }
+                traced("intensity", WatchSyncStage.SYNC) { pullIntensityMinutes(history) }
+                    .also { report("exercise_intervals", "minutes", it.size) }
             } catch (_: WatchProtocolException) {
                 report("exercise_intervals", "unconfirmed", 0)
                 null
@@ -977,7 +1015,7 @@ internal class WatchSession(
             return WatchPulseArrhythmiaPull(emptyList(), null)
         }
         return try {
-            runFileExchange { pullPulseArrhythmiaFile(hint) }
+            traced("pulse", WatchSyncStage.SYNC) { runFileExchange { pullPulseArrhythmiaFile(hint) } }
         } catch (error: Exception) {
             progress("脉搏波心律失常未完成：${error.message ?: "无法读取设备文件"}")
             WatchPulseArrhythmiaPull(
@@ -1365,14 +1403,15 @@ internal class WatchSession(
         var end = history.endSeconds
         var start = history.startSeconds(WatchHealthStream.WORKOUT)
         val checkpoint = history.checkedThroughMs(WatchHealthStream.WORKOUT)?.div(1000)?.toInt()
-        fun listing(): List<WatchWorkoutProtocol.WorkoutId> = WatchWorkoutProtocol.count(
-            requestService(
+        fun listing(): List<WatchWorkoutProtocol.WorkoutId> = traced(stage = WatchSyncStage.PAGE_COUNT) {
+            val reply = requestService(
                 WatchWorkoutProtocol.SERVICE,
                 WatchWorkoutProtocol.COUNT,
                 WatchWorkoutProtocol.countRequest(start, end),
                 "读取运动记录列表",
-            ),
-        )
+            )
+            traced(phase = WatchSyncPhase.PARSE) { WatchWorkoutProtocol.count(reply) }
+        }
         val listed = try {
             var list = listing()
             if (list.size > 32 && checkpoint != null && checkpoint in (start + 1) until end) {
@@ -1415,15 +1454,15 @@ internal class WatchSession(
         for ((index, workout) in ids.withIndex()) {
             progress("同步运动摘要 ${index + 1}/${ids.size}")
             try {
-                val summary = WatchWorkoutProtocol.totals(
-                    requestService(
+                val summary = traced(stage = WatchSyncStage.PAGE_DATA) {
+                    val reply = requestService(
                         WatchWorkoutProtocol.SERVICE,
                         WatchWorkoutProtocol.TOTALS,
                         WatchWorkoutProtocol.totalsRequest(workout.number),
                         "读取运动摘要 ${workout.number}",
-                    ),
-                    workout.number,
-                )
+                    )
+                    traced(phase = WatchSyncPhase.PARSE) { WatchWorkoutProtocol.totals(reply, workout.number) }
+                }
                 val workoutWindow = WatchWorkoutWindow(summary.startMs, summary.endMs)
                 val due = dueTasks[workout.number]
                 if (due != null && due.window != workoutWindow) {
@@ -1473,17 +1512,17 @@ internal class WatchSession(
                                 "同步运动心率明细 ${index + 1}/${ids.size} " +
                                     "第 ${page + 1}/${workout.dataCount} 页",
                             )
-                            val detailPage = WatchWorkoutProtocol.detailPage(
-                                requestService(
+                            val detailPage = traced("workout_heart_rate", WatchSyncStage.PAGE_DATA) {
+                                val reply = requestService(
                                     WatchWorkoutProtocol.SERVICE,
                                     WatchWorkoutProtocol.DATA,
                                     WatchWorkoutProtocol.dataRequest(workout.number, page),
                                     "读取运动心率明细 ${workout.number}/$page",
-                                ),
-                                workout.number,
-                                page,
-                                summary,
-                            )
+                                )
+                                traced(phase = WatchSyncPhase.PARSE) {
+                                    WatchWorkoutProtocol.detailPage(reply, workout.number, page, summary)
+                                }
+                            }
                             if (
                                 detailSamples + maxOf(
                                     heartRates.size + detailPage.heartRates.size,
@@ -1609,13 +1648,15 @@ internal class WatchSession(
                     throw WatchProtocolException("配速分页已到本轮时限")
                 }
                 dispatchHealthBoundary()
-                val response = requestService(
+                val response = traced("workout_pace", WatchSyncStage.PAGE_DATA) { requestService(
                     WatchWorkoutProtocol.SERVICE,
                     WatchWorkoutProtocol.PACE,
                     WatchWorkoutProtocol.paceRequest(workout.number, page),
                     "读取运动配速",
-                )
-                splits += WatchWorkoutProtocol.pacePage(response, workout.number, page)
+                ) }
+                splits += traced("workout_pace", WatchSyncStage.PAGE_DATA, WatchSyncPhase.PARSE) {
+                    WatchWorkoutProtocol.pacePage(response, workout.number, page)
+                }
                 if (splits.size > 512) throw WatchProtocolException("配速分段过多")
             }
             report("workout_pace", "parsed", splits.size)
@@ -1664,9 +1705,13 @@ internal class WatchSession(
             attempted += WatchWorkoutWindow(summary.startMs, summary.endMs)
             progress("同步运动 GPS 轨迹")
             try {
-                val file = downloadWorkoutGpsFile(id.number, "运动 GPS 轨迹")
+                val file = traced("workout_gps", WatchSyncStage.SYNC) {
+                    downloadWorkoutGpsFile(id.number, "运动 GPS 轨迹")
+                }
                 if (file == null) continue
-                val route = WatchWorkoutGps.parse(file, summary)
+                val route = traced("workout_gps", WatchSyncStage.FILE_BLOCK, WatchSyncPhase.PARSE) {
+                    WatchWorkoutGps.parse(file, summary)
+                }
                 if (route.size < 2) {
                     progress("运动 GPS 文件没有有效轨迹点，已保留摘要")
                     continue
@@ -1713,25 +1758,31 @@ internal class WatchSession(
                 dispatchHealthBoundary()
                 pages++
                 progress("同步${metric.label}（紧凑字典）$pages")
-                writePacket(
-                    WatchCompactDictionaryWire.SERVICE,
-                    WatchCompactDictionaryWire.COMMAND,
-                    encrypted(WatchCompactDictionaryWire.read(metric, from, until)),
-                )
                 val payload = try {
-                    receiveResponseBytes(
-                        WatchCompactDictionaryWire.SERVICE,
-                        WatchCompactDictionaryWire.COMMAND,
-                        firstByteTimeoutMs = DICTIONARY_REPLY_TIMEOUT_MS,
-                    )
+                    traced(stream.key, WatchSyncStage.PAGE_DATA) {
+                        writePacket(
+                            WatchCompactDictionaryWire.SERVICE,
+                            WatchCompactDictionaryWire.COMMAND,
+                            encrypted(WatchCompactDictionaryWire.read(metric, from, until)),
+                        )
+                        receiveResponseBytes(
+                            WatchCompactDictionaryWire.SERVICE,
+                            WatchCompactDictionaryWire.COMMAND,
+                            firstByteTimeoutMs = DICTIONARY_REPLY_TIMEOUT_MS,
+                        )
+                    }
                 } catch (_: SocketTimeoutException) {
                     runCatching {
                         android.util.Log.w("WatchAutoSync", "dict_compact_timeout metric=${metric.kind} page=$pages")
                     }
                     break
                 }
-                val clear = clear(WatchFields.parse(payload))
-                val page = WatchCompactDictionaryParser.read(clear, metric, from, until)
+                val clear = traced(stream.key, WatchSyncStage.PAGE_DATA, WatchSyncPhase.DECODE) {
+                    clear(WatchFields.parse(payload))
+                }
+                val page = traced(stream.key, WatchSyncStage.PAGE_DATA, WatchSyncPhase.PARSE) {
+                    WatchCompactDictionaryParser.read(clear, metric, from, until)
+                }
                 runCatching {
                     android.util.Log.i(
                         "WatchAutoSync",
@@ -1819,26 +1870,28 @@ internal class WatchSession(
                 pages++
                 val sequence = ++dictionarySequence
                 progress("同步${metric.label} $pages")
-                writePacket(
-                    WatchDictionaryWire.SERVICE,
-                    WatchDictionaryWire.COMMAND,
-                    encrypted(WatchDictionaryWire.read(sequence, metric, from, until)),
-                )
-                val page = awaitDictionaryPage(sequence, metric, from, until) { payload ->
-                    if (metric == WatchDictionaryMetric.EMOTION) {
-                        val parsed = WatchDictionaryParser.readEmotion(payload, from, until)
-                        WatchDictionaryPageData(
-                            emotions = parsed.samples,
-                            watermark = parsed.watermark,
-                            entries = parsed.entries,
-                        )
-                    } else {
-                        val parsed = WatchDictionaryParser.read(payload, metric, from, until)
-                        WatchDictionaryPageData(
-                            samples = parsed.samples,
-                            watermark = parsed.watermark,
-                            entries = parsed.entries,
-                        )
+                val page = traced(stream.key, WatchSyncStage.PAGE_DATA) {
+                    writePacket(
+                        WatchDictionaryWire.SERVICE,
+                        WatchDictionaryWire.COMMAND,
+                        encrypted(WatchDictionaryWire.read(sequence, metric, from, until)),
+                    )
+                    awaitDictionaryPage(sequence, metric, from, until) { payload ->
+                        if (metric == WatchDictionaryMetric.EMOTION) {
+                            val parsed = WatchDictionaryParser.readEmotion(payload, from, until)
+                            WatchDictionaryPageData(
+                                emotions = parsed.samples,
+                                watermark = parsed.watermark,
+                                entries = parsed.entries,
+                            )
+                        } else {
+                            val parsed = WatchDictionaryParser.read(payload, metric, from, until)
+                            WatchDictionaryPageData(
+                                samples = parsed.samples,
+                                watermark = parsed.watermark,
+                                entries = parsed.entries,
+                            )
+                        }
                     }
                 }
                 if (page == null) {
@@ -2017,7 +2070,10 @@ internal class WatchSession(
         while (frames < maxFrames) {
             frames++
             val remaining = (deadline - System.nanoTime()) / 1_000_000L
-            if (asynchronous && remaining <= 0) return missing()
+            if (asynchronous && remaining <= 0) {
+                traced(phase = WatchSyncPhase.RECEIVE) { diagnostics?.record(SocketTimeoutException()) }
+                return missing()
+            }
             val pending = if (asynchronous) {
                 pendingAsyncPages.firstOrNull { asyncMetricFor(it) == metric }
                     ?.also(pendingAsyncPages::remove)
@@ -2063,7 +2119,7 @@ internal class WatchSession(
                 reason = "other_page"
                 continue
             }
-            val page = parse(reply.payload)
+            val page = traced(phase = WatchSyncPhase.PARSE) { parse(reply.payload) }
             acknowledgeDictionaryPage(reply)
             return page
         }
@@ -2099,7 +2155,7 @@ internal class WatchSession(
             WatchDictionaryWire.COMMAND,
             firstByteTimeoutMs = timeoutMs,
         )
-        val clear = clear(WatchFields.parse(payload))
+        val clear = traced(phase = WatchSyncPhase.DECODE) { clear(WatchFields.parse(payload)) }
         if (clear.has(127) && clear.resultCode() != 100000) {
             throw WatchProtocolException("设备未接受体征字典请求（${clear.resultCode()}）")
         }
@@ -2123,7 +2179,9 @@ internal class WatchSession(
             dictionaryClass = 0,
             label = "自动压力",
         ) ?: return emptyList()
-        return WatchStressFileParser.parse(file).also {
+        return traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.PARSE) {
+            WatchStressFileParser.parse(file)
+        }.also {
             progress("自动压力文件解析完成：${it.size} 条")
         }
     }
@@ -2138,10 +2196,12 @@ internal class WatchSession(
             label = "真睡眠",
         ) ?: return emptyList()
         progress("解析真睡眠分期与摘要")
-        return WatchTrueSleepParser.parse(
-            file,
-            supportsBedTime = extendedCapabilities?.supports(199) == true,
-        ).also {
+        return traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.PARSE) {
+            WatchTrueSleepParser.parse(
+                file,
+                supportsBedTime = extendedCapabilities?.supports(199) == true,
+            )
+        }.also {
             history.confirm(WatchHealthStream.TRUE_SLEEP_DETAILS)
             progress("真睡眠解析完成：${it.size} 晚")
         }
@@ -2449,7 +2509,9 @@ internal class WatchSession(
             )
         }
         val records = try {
-            WatchPulseArrhythmiaProtocol.parse(bytes)
+            traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.PARSE) {
+                WatchPulseArrhythmiaProtocol.parse(bytes)
+            }
         } catch (error: WatchProtocolException) {
             return WatchPulseFileRead.Failed(
                 error.message ?: "文件格式无法识别",
@@ -2526,7 +2588,9 @@ internal class WatchSession(
                             FILE_BLOCK_RESPONSE,
                             PULSE_BLOCK_RESPONSE_TIMEOUT_MS,
                         )
-                        val block = decodeFileBlock(payload)
+                        val block = traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.DECODE) {
+                            decodeFileBlock(payload)
+                        }
                         val data = block.bytesOrEmpty(4)
                         if (block.unsigned(1, -1) != fileId) {
                             throw WatchProtocolException("文件分片编号不匹配")
@@ -2681,16 +2745,16 @@ internal class WatchSession(
                 progress("设备暂无可下载的${label}文件")
                 return null
             }
-            throw WatchProtocolException("${label}文件初始化未确认（设备返回码 $resultCode）")
+            fileFailure(WatchSyncStage.FILE_INIT, "${label}文件初始化未确认（设备返回码 $resultCode）")
         }
         val returnedName = String(initial.requireBytes(1), Charsets.UTF_8)
         if (returnedName != name || initial.unsigned(2, -1) != fileType) {
-            throw WatchProtocolException("${label}文件类型或名称不匹配")
+            fileFailure(WatchSyncStage.FILE_INIT, "${label}文件类型或名称不匹配", WatchSyncPhase.DECODE)
         }
         val fileId = initial.unsigned(3, -1)
         val fileSize = initial.intValue(4, -1)
         if (fileId < 0 || fileSize < 0 || fileSize > maxBytes) {
-            throw WatchProtocolException("${label}文件编号或大小无效")
+            fileFailure(WatchSyncStage.FILE_INIT, "${label}文件编号或大小无效", WatchSyncPhase.DECODE)
         }
         if (fileSize == 0) {
             if (completeEmpty) {
@@ -2703,7 +2767,7 @@ internal class WatchSession(
                     "确认空的${label}文件",
                 )
                 if (complete.has(127) && complete.resultCode() != 100000) {
-                    throw WatchProtocolException("${label}空文件完成确认失败")
+                    fileFailure(WatchSyncStage.FILE_COMPLETE, "${label}空文件完成确认失败")
                 }
             }
             progress("设备暂无可下载的${label}文件")
@@ -2723,10 +2787,10 @@ internal class WatchSession(
             "读取${label}文件参数",
         )
         if (info.has(127) && info.resultCode() != 100000) {
-            throw WatchProtocolException("${label}文件参数未确认")
+            fileFailure(WatchSyncStage.FILE_INFO, "${label}文件参数未确认")
         }
         if (info.unsigned(1, -1) != fileId) {
-            throw WatchProtocolException("${label}文件编号不匹配")
+            fileFailure(WatchSyncStage.FILE_INFO, "${label}文件编号不匹配", WatchSyncPhase.DECODE)
         }
         val timeout = info.unsigned(2, -1)
         val maxBlock = info.intValue(4, -1)
@@ -2735,7 +2799,7 @@ internal class WatchSession(
             maxBlock !in 1..(1024 * 1024) ||
             encryptionFlag.size != 1
         ) {
-            throw WatchProtocolException("${label}文件参数无效")
+            fileFailure(WatchSyncStage.FILE_INFO, "${label}文件参数无效", WatchSyncPhase.DECODE)
         }
         val noEncrypt = (encryptionFlag[0].toInt() and 0xff) == 1
         val file = ByteArray(fileSize)
@@ -2757,7 +2821,9 @@ internal class WatchSession(
                 // that response stream until the requested range is complete before asking
                 // for the next range; requesting early leaves stale fragments in the stream.
                 val payload = receiveResponseBytes(FILE_SERVICE, FILE_BLOCK_RESPONSE)
-                val block = decodeFileBlock(payload)
+                val block = traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.DECODE) {
+                    decodeFileBlock(payload)
+                }
                 val blockId = block.unsigned(1, -1)
                 val blockOffset = block.intValue(2, -1)
                 val data = block.bytesOrEmpty(4)
@@ -2766,7 +2832,7 @@ internal class WatchSession(
                     data.isEmpty() ||
                     offset + data.size > fileSize
                 ) {
-                    throw WatchProtocolException("${label}文件分片不连续")
+                    fileFailure(WatchSyncStage.FILE_BLOCK, "${label}文件分片不连续", WatchSyncPhase.DECODE)
                 }
                 data.copyInto(file, offset)
                 offset += data.size
@@ -2774,7 +2840,7 @@ internal class WatchSession(
         }
         if (beforeComplete != null) {
             try {
-                beforeComplete(file)
+                traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.PARSE) { beforeComplete(file) }
             } catch (error: WatchProtocolException) {
                 runCatching {
                     requestService(
@@ -2798,10 +2864,13 @@ internal class WatchSession(
             "确认${label}文件下载完成",
         )
         if (complete.has(127) && complete.resultCode() != 100000) {
-            throw WatchProtocolException("${label}文件完成确认失败")
+            fileFailure(WatchSyncStage.FILE_COMPLETE, "${label}文件完成确认失败")
         }
         return file
     }
+
+    private fun fileFailure(stage: WatchSyncStage, message: String, phase: WatchSyncPhase? = null): Nothing =
+        traced(stage = stage, phase = phase) { throw WatchProtocolException(message) }
 
     private fun decodeFileBlock(payload: ByteArray): WatchFields {
         val raw = if (
@@ -2832,46 +2901,48 @@ internal class WatchSession(
         val range = WatchFields()
             .integer(3, startSeconds)
             .integer(4, endSeconds)
-        val reply = requestService(
-            service,
-            command,
-            WatchFields().put(0x81, range.encode()),
-            stage,
-        )
-        if (reply.has(127) && reply.resultCode() != 100000) {
-            throw WatchProtocolException("$stage 未确认（返回码 ${reply.resultCode()}）")
+        return traced(
+            feature = if (command == WatchFitnessProtocol.STEP_COUNT) "activity" else "basic_sleep",
+            stage = WatchSyncStage.PAGE_COUNT,
+        ) {
+            val reply = requestService(service, command, WatchFields().put(0x81, range.encode()), stage)
+            if (reply.has(127) && reply.resultCode() != 100000) {
+                throw WatchProtocolException("$stage 未确认（返回码 ${reply.resultCode()}）")
+            }
+            traced(phase = WatchSyncPhase.PARSE) { WatchFitnessProtocol.pageCount(reply) }
         }
-        return WatchFitnessProtocol.pageCount(reply)
     }
 
     private data class FitnessPageWindow(val count: Int, val end: Int)
 
-    private fun readActivityBackfill(range: IntRange, history: WatchHealthHistory): List<WatchFitnessSample> {
-        var end = range.last
-        // Never acknowledge a truncated window. Narrow the time range before
-        // fetching pages so a busy day can be resumed over several syncs.
-        while (end > range.first) {
-            val count = pageCount(WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT,
-                range.first, end, "查询历史活动页数")
-            if (count > 14) {
-                if (end - range.first <= 900) return emptyList()
-                end = range.first + (end - range.first) / 2
-                continue
-            }
-            val rows = mutableListOf<WatchFitnessSample>()
-            for (page in 0 until count) {
+    private fun readActivityBackfill(range: IntRange): WatchActivityBackfill.Window? {
+        val deadline = System.nanoTime() + 4_000_000_000L
+        return WatchActivityBackfill.read(
+            requested = range,
+            canRead = { System.nanoTime() < deadline },
+            countPages = { window ->
+                val filter = WatchFields().integer(3, window.first).integer(4, window.last)
+                val reply = traced(stage = WatchSyncStage.PAGE_COUNT) { requestService(
+                    WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_COUNT,
+                    WatchFields().put(0x81, filter.encode()), "查询历史活动页数",
+                    firstByteTimeoutMs = 2_000,
+                ) }
+                // A success ACK without the count TLV cannot prove that the interval is empty.
+                if (!reply.has(0x81) || (reply.has(127) && reply.resultCode() != 100000)) null
+                else WatchFields.parse(reply.requireBytes(0x81)).unsigned(2, -1).takeIf { it >= 0 }
+            },
+            readPage = { page, count ->
                 progress("补读历史步数、心率与血氧 ${page + 1}/$count")
-                val batch = WatchFitnessProtocol.stepPage(readFitnessPage(
+                val reply = traced(stage = WatchSyncStage.PAGE_DATA) { requestService(
                     WatchFitnessProtocol.SERVICE, WatchFitnessProtocol.STEP_DATA,
-                    pageRequest(page), "补读历史活动",
-                ))
-                if (batch.isEmpty()) return emptyList()
-                rows += batch
-            }
-            history.confirm(WatchHealthStream.ACTIVITY_BACKFILL, end * 1000L)
-            return rows
-        }
-        return emptyList()
+                    pageRequest(page), "补读历史活动", firstByteTimeoutMs = 2_000,
+                ) }
+                traced(stage = WatchSyncStage.PAGE_DATA, phase = WatchSyncPhase.PARSE) {
+                    WatchFitnessProtocol.stepPage(reply)
+                }
+            },
+            report = { result, value -> report("activity_backfill", result, value) },
+        )
     }
 
     private fun fitnessPageWindow(
@@ -2922,9 +2993,12 @@ internal class WatchSession(
         fields: WatchFields,
         stage: String,
         firstByteTimeoutMs: Int = 0,
-    ): WatchFields = WatchFields.parse(
-        exchangeBytes(service, command, command, fields, stage, firstByteTimeoutMs),
-    )
+    ): WatchFields {
+        val raw = exchangeBytes(service, command, command, fields, stage, firstByteTimeoutMs)
+        return traced(stage = fileStage(service, command), phase = WatchSyncPhase.DECODE) {
+            WatchFields.parse(raw)
+        }
+    }
 
     private fun exchangeBytes(
         service: Int,
@@ -2949,7 +3023,9 @@ internal class WatchSession(
                 ),
                 fields.encode(),
             )
-            WatchWire.write(output, fragmentSize, packet)
+            traced(stage = fileStage(service, command), phase = WatchSyncPhase.SEND) {
+                WatchWire.write(output, minOf(fragmentSize, maxFrameBytes), packet)
+            }
         }
     }
 
@@ -2959,7 +3035,9 @@ internal class WatchSession(
         firstByteTimeoutMs: Int = 0,
     ): ByteArray {
         repeat(128) {
-            val reply = WatchWire.read(input, firstByteTimeoutMs)
+            val reply = traced(stage = fileStage(service, command), phase = WatchSyncPhase.RECEIVE) {
+                WatchWire.read(input, firstByteTimeoutMs)
+            }
             if (reply.size < 2) throw WatchProtocolException("蓝牙应答缺少服务与指令编号")
             val replyService = reply[0].toInt() and 0xff
             val replyCommand = reply[1].toInt() and 0xff
@@ -3138,7 +3216,9 @@ internal class WatchSession(
             dictionaryClass = WatchRriHrvParser.DICTIONARY_CLASS,
             label = "原始心搏间期",
         ) ?: return emptyList()
-        return WatchRriHrvParser.parse(file).also {
+        return traced(stage = WatchSyncStage.FILE_BLOCK, phase = WatchSyncPhase.PARSE) {
+            WatchRriHrvParser.parse(file)
+        }.also {
             progress("日间 HRV 解析完成：${it.size} 条 RMSSD")
         }
     }
@@ -3152,7 +3232,19 @@ internal class WatchSession(
         data: WatchFields,
         stage: String,
         firstByteTimeoutMs: Int = 0,
-    ): WatchFields = clear(exchange(service, command, encrypted(data), stage, firstByteTimeoutMs))
+    ): WatchFields {
+        val reply = exchange(service, command, encrypted(data), stage, firstByteTimeoutMs)
+        return traced(stage = fileStage(service, command), phase = WatchSyncPhase.DECODE) { clear(reply) }
+    }
+
+    private fun fileStage(service: Int, command: Int): WatchSyncStage? =
+        if (service != FILE_SERVICE) null else when (command) {
+            FILE_INIT -> WatchSyncStage.FILE_INIT
+            FILE_INFO -> WatchSyncStage.FILE_INFO
+            FILE_BLOCK, FILE_BLOCK_RESPONSE -> WatchSyncStage.FILE_BLOCK
+            FILE_COMPLETE -> WatchSyncStage.FILE_COMPLETE
+            else -> null
+        }
 
     companion object {
         private const val FILE_SERVICE = 0x2c

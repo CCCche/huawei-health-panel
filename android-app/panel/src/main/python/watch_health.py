@@ -34,7 +34,8 @@ MAX_GLANCE_REPORTS = 4096
 MAX_PAYLOAD_BYTES = 8_000_000
 ACTIVITY_METRICS = {"light", "deep", "rem", "awake", "nap"}
 CHECKPOINT_STREAMS = {
-    "activity", "activity_backfill", "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
+    "activity", "activity_backfill", "activity_backfill_oldest_v2",
+    "basic_sleep", "true_sleep", "stress", "rri", "ecg", "hrv",
     "skin_temperature", "body_temperature", "altitude", "emotion_pages", "osa", "workout",
     "hrv_recheck", "skin_recheck", "body_recheck", "altitude_recheck", "osa_recheck",
     "glance_report", "glance_report_recheck", "emotion_config", "activity_rings",

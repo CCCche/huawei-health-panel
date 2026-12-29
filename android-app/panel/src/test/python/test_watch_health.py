@@ -612,6 +612,27 @@ class WatchHealthImportTest(unittest.TestCase):
         state = json.loads(watch_health_sync_state(self.database, "1" * 64, self.captured))
         self.assertEqual(self.day_0505, state["checks"]["activity_backfill"])
 
+    def test_backfill_cursor_is_saved_with_history_and_cannot_move_forward(self):
+        key = "a" * 64
+        stream = "activity_backfill_oldest_v2"
+        def sync(start, heart_rate):
+            import_watch_health(self.database, json.dumps({
+                "source": "watch_independent_v1",
+                "captured_at_ms": self.captured,
+                "watch_checkpoint_key": key,
+                "watch_history_checks": {stream: start},
+                "activity_samples": [{"start_ms": start, "heart_rate": heart_rate}],
+            }))
+        sync(self.day_0506, 70)
+        sync(self.day_0505, 69)
+        sync(self.day_0506, 70)
+        state = json.loads(watch_health_sync_state(self.database, key, self.captured))
+        self.assertEqual(self.day_0505, state["checks"][stream])
+        with closing(sqlite3.connect(self.database)) as con:
+            self.assertEqual([(69.0,), (70.0,)], con.execute(
+                "SELECT value FROM vitals_points WHERE metric='heart_rate' ORDER BY ts_ms"
+            ).fetchall())
+
     def test_incremental_minutes_and_vitals_update_without_erasing_the_day(self):
         key = "1" * 64
         base = {

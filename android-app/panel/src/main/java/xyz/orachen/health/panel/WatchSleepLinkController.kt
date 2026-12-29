@@ -23,10 +23,32 @@ internal object WatchSleepLinkController {
         val settings = WatchSleepLinkPreferences.read(app)
         if (!settings.anyEnabled) return
         watchLog(app, "sleep-action:${event.name.lowercase()}")
+        val nowMs = System.currentTimeMillis()
+        if (event == WatchSleepEvent.FALL_ASLEEP) {
+            WatchSleepLinkPreferences.recordSleepStarted(app, nowMs)
+        }
+        val sleepStartedAtMs = if (event == WatchSleepEvent.WAKE_UP) {
+            WatchSleepLinkPreferences.consumeSleepStartedAtMs(app)
+        } else {
+            0L
+        }
         applyDnd(app, settings, event)
-        if (event != WatchSleepEvent.FALL_ASLEEP) return
+        if (event == WatchSleepEvent.WAKE_UP) {
+            if (settings.wakeUpNotifyDuration) {
+                applyWakeNotification(app, sleepStartedAtMs, nowMs)
+            }
+            return
+        }
         applyVideoStop(app, settings)
         applyMediaPause(app, settings)
+    }
+
+    private fun applyWakeNotification(app: Context, startedAtMs: Long, endedAtMs: Long) {
+        val shown = WatchSleepWakeNotification.show(app, startedAtMs, endedAtMs)
+        watchLog(
+            app,
+            if (shown) "wake-notification:shown" else "wake-notification:failed",
+        )
     }
 
     private fun applyDnd(

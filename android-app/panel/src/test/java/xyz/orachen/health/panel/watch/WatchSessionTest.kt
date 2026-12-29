@@ -81,8 +81,9 @@ class WatchSessionTest {
             server.serveReconnect(savedBinding, includeFitness = true)
         }
         val data = requireNotNull(run.fitness)
-        assertEquals(1, data.samples.size)
-        val sample = data.samples.single()
+        assertEquals(listOf(68, 70), data.samples.map { it.heartRate })
+        assertTrue(WatchHealthStream.ACTIVITY_BACKFILL_OLDEST in data.historyCheckpoints)
+        val sample = data.samples.last()
         assertEquals(100, sample.steps)
         assertEquals(70, sample.heartRate)
         assertEquals(98, sample.oxygen)
@@ -658,10 +659,25 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, stepNested)),
             )
 
-            decryptRequest(expect(7, 0x0c), expectedCounter = 9)
+            val filter = WatchFields.parse(decryptRequest(expect(7, 0x0a), expectedCounter = 9).requireBytes(0x81))
+            val historyStart = filter.intValue(3, -1)
+            val historyEnd = filter.intValue(4, -1)
+            assertEquals(6 * 3600, historyEnd - historyStart)
+            assertTrue(historyEnd < baseSeconds)
+            rawReply(7, 0x0a, encryptedReply(pageCountReply(1)))
+            val historyPage = decryptRequest(expect(7, 0x0b), expectedCounter = 10)
+            assertEquals(0, WatchFields.parse(historyPage.requireBytes(0x81)).unsigned(2, -1))
+            val prior = stepBytes.copyOf().apply { this[8] = 68 }
+            val olderPage = ByteArrayOutputStream().also {
+                record(it, 0x03, ByteBuffer.allocate(4).putInt(historyStart).array())
+                record(it, 0x84, WatchFields().number(5, 5).put(6, prior).encode())
+            }.toByteArray()
+            rawReply(7, 0x0b, encryptedReply(WatchFields().put(0x81, olderPage)))
+
+            decryptRequest(expect(7, 0x0c), expectedCounter = 11)
             rawReply(7, 0x0c, encryptedReply(pageCountReply(1)))
 
-            decryptRequest(expect(7, 0x0d), expectedCounter = 10)
+            decryptRequest(expect(7, 0x0d), expectedCounter = 12)
             val stamp = ByteBuffer.allocate(6).putInt(baseSeconds - 1800).putShort(30).array()
             val sleepRow = WatchFields().number(4, 7).put(5, stamp).encode()
             val sleepNested = ByteArrayOutputStream().also {
@@ -673,7 +689,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, sleepNested)),
             )
 
-            decryptRequest(expect(7, 0x03), expectedCounter = 11)
+            decryptRequest(expect(7, 0x03), expectedCounter = 13)
             val totalRow = WatchFields()
                 .put(5, ByteBuffer.allocate(4).putInt(4321).array())
                 .put(6, ByteBuffer.allocate(2).putShort(123).array())
@@ -688,9 +704,9 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, totalNested)),
             )
 
-            serveFile("rrisqi_data.bin", 0x10, stressFile(), firstCounter = 12)
+            serveFile("rrisqi_data.bin", 0x10, stressFile(), firstCounter = 14)
 
-            decryptRequest(expect(0x17, 0x07), expectedCounter = 16)
+            decryptRequest(expect(0x17, 0x07), expectedCounter = 18)
             val workoutList = ByteArrayOutputStream().also {
                 record(
                     it,
@@ -709,7 +725,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutList)),
             )
 
-            decryptRequest(expect(0x17, 0x08), expectedCounter = 17)
+            decryptRequest(expect(0x17, 0x08), expectedCounter = 19)
             val workoutStart = (System.currentTimeMillis() / 1000L - 7200L).toInt()
             val workoutTotals = ByteArrayOutputStream().also {
                 record(it, 0x02, ByteBuffer.allocate(2).putShort(1).array())
@@ -727,7 +743,7 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutTotals)),
             )
 
-            decryptRequest(expect(0x17, 0x0a), expectedCounter = 18)
+            decryptRequest(expect(0x17, 0x0a), expectedCounter = 20)
             val workoutDetailHeader = ByteBuffer.allocate(14)
                 .putShort(1)
                 .putShort(0)
@@ -749,12 +765,12 @@ class WatchSessionTest {
                 encryptedReply(WatchFields().put(0x81, workoutDetail)),
             )
 
-            val gpsSettings = decryptRequest(expect(1, 0x31), expectedCounter = 19)
+            val gpsSettings = decryptRequest(expect(1, 0x31), expectedCounter = 21)
             assertTrue(gpsSettings.has(2))
             rawReply(1, 0x31, encryptedReply(WatchFields().number(2, 8)))
 
             val gpsFile = workoutGpsFile(workoutStart)
-            val gpsInit = decryptRequest(expect(0x2c, 0x01), expectedCounter = 20)
+            val gpsInit = decryptRequest(expect(0x2c, 0x01), expectedCounter = 22)
             assertEquals("1_gps.bin", String(gpsInit.requireBytes(1), StandardCharsets.UTF_8))
             assertEquals(WatchWorkoutGps.FILE_TYPE, gpsInit.unsigned(2, -1))
             assertEquals(0, gpsInit.intValue(5, -1))
@@ -770,7 +786,7 @@ class WatchSessionTest {
                         .integer(4, gpsFile.size),
                 ),
             )
-            decryptRequest(expect(0x2c, 0x03), expectedCounter = 21)
+            decryptRequest(expect(0x2c, 0x03), expectedCounter = 23)
             rawReply(
                 0x2c,
                 0x03,
@@ -782,7 +798,7 @@ class WatchSessionTest {
                         .number(5, 0),
                 ),
             )
-            decryptRequest(expect(0x2c, 0x04), expectedCounter = 22)
+            decryptRequest(expect(0x2c, 0x04), expectedCounter = 24)
             val gpsRawBlock = ByteBuffer.allocate(6 + gpsFile.size)
                 .put(2)
                 .putInt(0)
@@ -790,41 +806,41 @@ class WatchSessionTest {
                 .put(gpsFile)
                 .array()
             rawReply(0x2c, 0x05, encryptedRawReply(gpsRawBlock))
-            decryptRequest(expect(0x2c, 0x06), expectedCounter = 23)
+            decryptRequest(expect(0x2c, 0x06), expectedCounter = 25)
             rawReply(
                 0x2c,
                 0x06,
                 encryptedReply(WatchFields().integer(127, 100000)),
             )
 
-            serveFile("sequence_data", 0x16, trueSleepFile(), firstCounter = 24)
+            serveFile("sequence_data", 0x16, trueSleepFile(), firstCounter = 26)
             serveEmptyFile(
                 "sequence_data",
                 0x16,
                 WatchRriHrvParser.DICTIONARY_CLASS,
-                firstCounter = 28,
+                firstCounter = 30,
             )
-            serveDictionary(firstCounter = 29)
+            serveDictionary(firstCounter = 31)
             val ecgStart = (System.currentTimeMillis() / 1000L - 3600L).toInt()
             serveFile(
                 "ecg_analysis_data.bin",
                 WatchEcgFileParser.FILE_TYPE,
                 ecgFile(ecgStart),
-                firstCounter = 47,
+                firstCounter = 49,
                 maxBlock = 65_535,
             )
-            val range = decryptRequest(expect(7, 0x1f), expectedCounter = 51)
+            val range = decryptRequest(expect(7, 0x1f), expectedCounter = 53)
             assertTrue(range.intValue(2, 0) < range.intValue(3, 0))
             rawReply(7, 0x1f, encryptedReply(WatchFields().number(1, 0)))
             // The watch advertises both paths, but the interval service returned zero pages.
-            val ping = serveDictionaryPing(52)
+            val ping = serveDictionaryPing(54)
             for (page in 0..1) {
-                val request = decryptRequest(expect(0x34, 1), expectedCounter = 53 + page * 2)
+                val request = decryptRequest(expect(0x34, 1), expectedCounter = 55 + page * 2)
                 assertEquals(ping.unsigned(2, 0) + 1 + page, request.unsigned(2, 0))
                 assertEquals(300002, WatchDictionaryParser.replyDictionary(request.requireBytes(7)))
                 val reply = dictionaryDataReply(700 + page, WatchDictionaryMetric.RINGS, 17.0, page == 0)
                 rawReply(0x34, 1, encryptedReply(reply))
-                val ack = decryptRequest(expect(0x34, 1), expectedCounter = 54 + page * 2)
+                val ack = decryptRequest(expect(0x34, 1), expectedCounter = 56 + page * 2)
                 assertEquals(700 + page, ack.unsigned(2, 0))
             }
         }
