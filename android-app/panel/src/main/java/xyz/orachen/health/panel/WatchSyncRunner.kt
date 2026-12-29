@@ -207,7 +207,16 @@ internal object WatchSyncRunner {
                     WatchHealthImport.pulseArrhythmiaSyncHint(context.applicationContext, address)
                 }.getOrNull()
                 val history = runCatching {
-                    WatchHealthImport.healthHistory(context.applicationContext, address)
+                    WatchHealthImport.healthHistory(
+                        context.applicationContext,
+                        address,
+                        lookbackMs = if (manualRefresh) {
+                            xyz.orachen.health.panel.watch.WatchHealthHistory.DEFAULT_LOOKBACK_MS
+                        } else {
+                            xyz.orachen.health.panel.watch.WatchHealthHistory
+                                .BACKGROUND_INCREMENTAL_LOOKBACK_MS
+                        },
+                    )
                 }.getOrElse { WatchHealthHistory(System.currentTimeMillis()) }
                 val data = session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
                     session.pullFitnessData(

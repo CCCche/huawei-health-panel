@@ -16,7 +16,11 @@ internal object WatchHealthImport {
         .digest(address.uppercase(Locale.ROOT).toByteArray(Charsets.US_ASCII))
         .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
 
-    fun healthHistory(context: android.content.Context, address: String): WatchHealthHistory {
+    fun healthHistory(
+        context: android.content.Context,
+        address: String,
+        lookbackMs: Long = WatchHealthHistory.DEFAULT_LOOKBACK_MS,
+    ): WatchHealthHistory {
         val now = System.currentTimeMillis()
         val database = File(context.noBackupFilesDir, "panel.sqlite")
         if (!database.isFile) return WatchHealthHistory(now)
@@ -58,6 +62,7 @@ internal object WatchHealthImport {
                     item.optLong("retry_at_ms", 0), item.optInt("failures", 0).coerceIn(0, 8),
                 )
             },
+            lookbackMs = lookbackMs,
         )
     }
 

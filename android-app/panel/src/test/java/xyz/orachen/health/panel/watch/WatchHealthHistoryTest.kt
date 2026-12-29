@@ -30,6 +30,53 @@ class WatchHealthHistoryTest {
     }
 
     @Test
+    fun backgroundIncrementalSyncContinuesExactlyFromTheSavedCursor() {
+        val prior = now - 600_000L
+        val previous = mapOf(
+            WatchHealthStream.ACTIVITY to prior,
+            WatchHealthStream.FITNESS_FIELDS to prior,
+            WatchHealthStream.BASIC_SLEEP to prior,
+            WatchHealthStream.TRUE_SLEEP to prior,
+            WatchHealthStream.TRUE_SLEEP_DETAILS to prior,
+            WatchHealthStream.SKIN to prior,
+            WatchHealthStream.WORKOUT to prior,
+            WatchHealthStream.WORKOUT_DETAILS to prior,
+            WatchHealthStream.GLANCE to prior,
+            WatchHealthStream.GLANCE_DETAILS to prior,
+            WatchHealthStream.RINGS to prior,
+            WatchHealthStream.HRV to prior,
+        )
+        val history = WatchHealthHistory(
+            now,
+            previous,
+            lookbackMs = WatchHealthHistory.BACKGROUND_INCREMENTAL_LOOKBACK_MS,
+            zone = zone,
+        )
+
+        for (stream in previous.keys) {
+            assertEquals("$stream should resume at its checkpoint", prior, history.startMs(stream))
+        }
+        assertEquals(null, history.activityBackfillRange())
+    }
+
+    @Test
+    fun foregroundRefreshKeepsTheBoundedLookbackAndBackfill() {
+        val prior = now - 600_000L
+        val history = WatchHealthHistory(
+            now,
+            mapOf(
+                WatchHealthStream.ACTIVITY to prior,
+                WatchHealthStream.FITNESS_FIELDS to prior,
+            ),
+            lookbackMs = WatchHealthHistory.DEFAULT_LOOKBACK_MS,
+            zone = zone,
+        )
+
+        assertEquals(prior - WatchHealthHistory.DEFAULT_LOOKBACK_MS, history.startMs(WatchHealthStream.ACTIVITY))
+        assertTrue(history.activityBackfillRange() != null)
+    }
+
+    @Test
     fun newFieldsAndEmotionUseOnlyTheLastDayOnUpgrade() {
         val history = WatchHealthHistory(now, mapOf(WatchHealthStream.ACTIVITY to now - 600_000L), zone = zone)
         for (stream in listOf(WatchHealthStream.ACTIVITY, WatchHealthStream.EMOTION, WatchHealthStream.RINGS)) {

@@ -85,8 +85,14 @@ internal class WatchHealthHistory(
     val savedGps: Set<WatchWorkoutWindow> = emptySet(),
     val savedWorkoutHeart: Set<WatchWorkoutWindow> = emptySet(),
     val workoutBacklog: List<WatchWorkoutBacklog> = emptyList(),
+    private val lookbackMs: Long = DEFAULT_LOOKBACK_MS,
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
+    companion object {
+        const val DEFAULT_LOOKBACK_MS = 7_200_000L
+        const val BACKGROUND_INCREMENTAL_LOOKBACK_MS = 0L
+    }
+
     private val confirmed = linkedMapOf<WatchHealthStream, Long>()
     private val workoutUpdates = linkedMapOf<WatchWorkoutWindow, WatchWorkoutBacklog>()
 
@@ -109,11 +115,14 @@ internal class WatchHealthHistory(
             (stream == WatchHealthStream.WORKOUT &&
                 !previous.containsKey(WatchHealthStream.WORKOUT_DETAILS))
         ) return floor
-        val overlap = last - 7_200_000L
+        val overlap = last - lookbackMs.coerceAtLeast(0L)
         // Upgrade once to read the newly supported resting HR and exercise fields.
         if (stream == WatchHealthStream.ACTIVITY && previous.containsKey(WatchHealthStream.ACTIVITY) &&
             !previous.containsKey(WatchHealthStream.FITNESS_FIELDS)
         ) return maxOf(floor, minOf(overlap, endMs - 86_400_000L))
+        // Periodic background syncs continue from the stored cursor exactly. Only foreground
+        // refreshes keep a bounded overlap to pick up data that became visible late.
+        if (lookbackMs <= 0L) return maxOf(floor, last)
         if (stream == WatchHealthStream.RINGS) {
             val midnight = Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()
                 .atStartOfDay(zone).toInstant().toEpochMilli()
@@ -135,6 +144,9 @@ internal class WatchHealthHistory(
     // This cursor moves backward. The old activity_backfill timestamp pointed in the
     // other direction, so it must not be reused as proof of coverage.
     fun activityBackfillRange(cappedTailOldestMs: Long? = null): IntRange? {
+        // Historical catch-up is a foreground activity and must not turn every background
+        // health poll into repeated multi-page reads.
+        if (lookbackMs <= 0L) return null
         val live = checkedThroughMs(WatchHealthStream.ACTIVITY)?.div(1000)?.toInt()
             ?: confirmed[WatchHealthStream.ACTIVITY]?.div(1000)?.toInt()
             ?: return null
