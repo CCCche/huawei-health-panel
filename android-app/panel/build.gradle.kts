@@ -139,8 +139,8 @@ android {
         applicationId = "xyz.orachen.health.panel"
         minSdk = 31
         targetSdk = 36
-        versionCode = 98
-        versionName = "1.7.8"
+        versionCode = 99
+        versionName = "1.7.9"
         ndk { abiFilters += "arm64-v8a" }
     }
     packaging {

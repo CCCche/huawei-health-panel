@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Android-API%2031%2B%20(arm64--v8a)-3DDC84.svg" alt="Android" /></a>
     <a href="#环境要求与构建"><img src="https://img.shields.io/badge/Root-Local%20DB-red.svg" alt="Root Required" /></a>
-    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.8-orange.svg" alt="Version v1.7.8" /></a>
+    <a href="#更新日志"><img src="https://img.shields.io/badge/Version-v1.7.9-orange.svg" alt="Version v1.7.9" /></a>
   </p>
 </div>
 
@@ -156,6 +156,12 @@ cd android-app
 ---
 
 ## 更新日志
+
+### `v1.7.9`（`versionCode = 99`）
+
+- 合入 [PR #13](https://github.com/CCCche/huawei-health-panel/pull/13)，华为穿戴设备独立互联新增 BLE/GATT 通道与自动选路，并优化增量同步游标与连接进度反馈。
+- 新增「从华为运动健康补全」历史数据合并入口，完善首次授权、保活引导、醒来睡眠时长通知与启动遮罩体验。
+- 重构互联菜单分组与设备能力提示，优化诊断日志分类与隐私过滤。
 
 ### `v1.7.8`（`versionCode = 98`）
 
