@@ -1,6 +1,7 @@
 package xyz.orachen.health.panel
 
 import xyz.orachen.health.panel.watch.WatchAuthenticationException
+import xyz.orachen.health.panel.watch.WatchFileInitRejected
 import xyz.orachen.health.panel.watch.WatchFrameException
 import xyz.orachen.health.panel.watch.WatchHealthStream
 import xyz.orachen.health.panel.watch.WatchProtocolException
@@ -30,7 +31,8 @@ internal enum class WatchSyncPhase(val code: String) {
 internal class WatchSyncDiagnostics(
     private val operation: WatchSyncOperation,
     private val transport: WatchTransportKind,
-    private val emit: (Map<String, String>) -> Unit,
+    private val emit: (Map<String, Any>) -> Unit,
+    private val emitFileResult: (Map<String, Any>) -> Unit = {},
 ) {
     val operationCode: String get() = operation.code
     private data class Location(
@@ -73,22 +75,40 @@ internal class WatchSyncDiagnostics(
         val result = classify(error, current.stage, current.phase)
         // User cancellation and deliberate link rotation are not sync failures.
         if (result == "cancelled" || !emitted.add(current to result)) return
-        emitSafely(current, result, transportCode(error))
+        val rejection = chain(error).filterIsInstance<WatchFileInitRejected>().firstOrNull()
+        runCatching { emit(details(current, result, transportCode(error), rejection?.deviceCode)) }
     }
 
-    private fun emitSafely(location: Location, result: String, code: String?) {
+    fun fileEmpty(deviceCode: Int? = null) = fileInitResult("no_new_data", deviceCode)
+
+    fun noDownloadableFile() = fileInitResult("no_downloadable_file")
+
+    fun fileOffered() = fileInitResult("file_offered")
+
+    private fun fileInitResult(result: String, deviceCode: Int? = null) {
+        if (Thread.currentThread() !== owner) return
+        val location = current.copy(stage = WatchSyncStage.FILE_INIT, phase = null)
+        if (!emitted.add(location to result)) return
         runCatching {
-            emit(
-                buildMap {
-                    put("operation", operation.code)
-                    put("transport", transport.code)
-                    put("feature", location.feature)
-                    put("stage", location.stage.code)
-                    location.phase?.let { put("phase", it.code) }
-                    put("result", result)
-                    code?.let { put("code", it) }
-                },
-            )
+            emitFileResult(details(location, result, deviceCode = deviceCode))
+        }
+    }
+
+    private fun details(
+        location: Location,
+        result: String,
+        code: String? = null,
+        deviceCode: Int? = null,
+    ): Map<String, Any> = buildMap {
+        put("operation", operation.code)
+        put("transport", transport.code)
+        put("feature", location.feature)
+        put("stage", location.stage.code)
+        location.phase?.let { put("phase", it.code) }
+        put("result", result)
+        code?.let { put("code", it) }
+        if (location.stage == WatchSyncStage.FILE_INIT) {
+            deviceCode?.takeIf { it >= 0 }?.let { put("device_code", it) }
         }
     }
 

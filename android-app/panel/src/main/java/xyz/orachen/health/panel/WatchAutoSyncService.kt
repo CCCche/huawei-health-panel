@@ -45,10 +45,12 @@ internal object WatchAutoSyncNotificationPolicy {
         deviceName: String?,
         lastSyncLabel: String?,
         failureReason: String? = null,
+        partial: Boolean = false,
     ): String {
         val reason = conciseFailureReason(failureReason)
         if (reason.isNotEmpty()) return "同步失败：$reason"
         if (deviceName.isNullOrBlank()) return "尚未绑定穿戴设备"
+        if (partial) return "上次健康同步部分完成"
         val lastSync = lastSyncLabel
             ?.trim()
             ?.take(24)
@@ -197,7 +199,7 @@ class WatchAutoSyncService : Service() {
         @Volatile
         private var lastHealthSync: HealthSyncStamp? = null
 
-        internal fun recordHealthSyncSuccess(address: String) {
+        internal fun recordHealthSyncStored(address: String) {
             lastHealthSync = HealthSyncStamp(address, SystemClock.elapsedRealtime())
         }
 
@@ -207,7 +209,7 @@ class WatchAutoSyncService : Service() {
                 ?.takeIf { it.address.equals(address, ignoreCase = true) }
                 ?.let { return it.elapsedMs }
             return WatchBackgroundSyncPolicy.persistedElapsedMs(
-                lastSuccessWallMs = WatchDevicePreferences.lastSuccessfulHealthSyncMs(context),
+                lastSuccessWallMs = WatchDevicePreferences.lastStoredHealthSyncMs(context),
                 nowWallMs = System.currentTimeMillis(),
                 nowElapsedMs = SystemClock.elapsedRealtime(),
             )
@@ -1050,7 +1052,7 @@ class WatchAutoSyncService : Service() {
             val workSucceeded =
                 !pendingInteractiveWork &&
                 (!handledInteractiveWork || outcome.notificationCompleted) &&
-                (!pullHealthThisSession || outcome.healthCompleted) &&
+                (!pullHealthThisSession || outcome.healthResult.stored) &&
                 (!hasCallWork || outcome.notificationCompleted) &&
                 (!hasNotificationWork || outcome.notificationCompleted) &&
                 (!hasReminderWork || outcome.notificationCompleted) &&
@@ -1058,13 +1060,8 @@ class WatchAutoSyncService : Service() {
                 (!hasLiveWork || outcome.notificationCompleted) &&
                 (!hasWifiWork || outcome.notificationCompleted)
             val continuingImmediately = pendingInteractiveWork && outcome.notificationCompleted
-            val healthResult = WatchBackgroundSyncPolicy.healthResult(pullHealthThisSession, outcome.healthCompleted)
-            if (healthResult != "not_requested") {
-                WatchDevicePreferences.recordHealthSync(
-                    app, if (outcome.healthCompleted) outcome.message else outcome.healthFailure,
-                    success = outcome.healthCompleted,
-                )
-            }
+            val healthResult = outcome.healthResult
+            WatchDevicePreferences.recordHealthSync(app, outcome.healthMessage, result = healthResult)
             val interactionResult = when {
                 !interactionRequested && !handledInteractiveWork -> "not_requested"
                 reminderFailed -> "failed"
@@ -1077,9 +1074,8 @@ class WatchAutoSyncService : Service() {
             WatchDevicePreferences.recordConnection(app, success = true, battery = outcome.batteryPercent)
             WatchDeviceSpacePublisher.publishConnected(app, saved, outcome.batteryPercent, outcome.batteryCharging)
             HuaweiHealthDeviceImageResolver.refreshAsync(app, saved)
-            val completedHealth = pullHealthThisSession && outcome.healthCompleted
-            lastRunCompletedHealth = completedHealth
-            if (completedHealth) recordHealthSyncSuccess(saved.address)
+            lastRunCompletedHealth = healthResult.stored
+            if (healthResult.stored) recordHealthSyncStored(saved.address)
             val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date())
             WatchDiagnosticLog.info(
@@ -1087,10 +1083,10 @@ class WatchAutoSyncService : Service() {
                 "sync",
                 "sync_finished",
                 mapOf(
-                    "success" to workSucceeded,
+                    "success" to (workSucceeded && healthResult != WatchHealthSyncResult.PARTIAL),
                     "background" to background,
                     "health_pull" to pullHealthThisSession,
-                    "health_result" to healthResult,
+                    "health_result" to healthResult.code,
                     "interaction_result" to interactionResult,
                     "connection_result" to "connected",
                     "history_pending" to outcome.healthFollowUp,
@@ -1120,6 +1116,7 @@ class WatchAutoSyncService : Service() {
                 handledInteractiveWork -> "穿戴设备交互已同步 · $time"
                 batteryOnlyRefresh -> "设备空间电量已刷新 ${saved.name} · $time"
                 !background && deviceSpace -> "设备空间已更新 ${saved.name} · $time"
+                healthResult == WatchHealthSyncResult.PARTIAL -> "健康同步部分完成 · $time"
                 pullHealthThisSession -> "已同步 ${saved.name} · $time · 电量 ${outcome.batteryPercent}%"
                 periodicBatterySampling -> "设备电量已检查 · ${outcome.batteryPercent}% · $time"
                 else -> "通知已镜像到 ${saved.name} · $time"
@@ -1379,9 +1376,8 @@ class WatchAutoSyncService : Service() {
             flags,
         )
         val device = WatchDevicePreferences.device(this)
-        val lastSyncMs = WatchDevicePreferences.lastSyncMs(this)
         val lastSuccessfulMs = WatchDevicePreferences.lastSuccessfulHealthSyncMs(this)
-        val syncFailed = lastSyncMs > 0L && !WatchDevicePreferences.lastSyncSucceeded(this)
+        val result = WatchDevicePreferences.lastHealthResult(this)
         val lastSyncLabel = if (lastSuccessfulMs > 0L) {
             java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(lastSuccessfulMs))
@@ -1391,7 +1387,8 @@ class WatchAutoSyncService : Service() {
         val content = WatchAutoSyncNotificationPolicy.content(
             device?.name,
             lastSyncLabel,
-            if (syncFailed) WatchDevicePreferences.lastSyncMessage(this) else null,
+            if (result == WatchHealthSyncResult.FAILED) WatchDevicePreferences.lastSyncMessage(this) else null,
+            partial = result == WatchHealthSyncResult.PARTIAL,
         )
         val title = WatchAutoSyncNotificationPolicy.title(device?.name)
         return Notification.Builder(this, CHANNEL_ID)

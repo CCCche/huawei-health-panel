@@ -97,7 +97,9 @@ internal object DiagnosticLogCodec {
         "feature",
     )
     private val allowedDetailKeys =
-        booleanKeys + numberKeys + nonNegativeKeys + codeKeys + rowKeys + "battery_percent"
+        booleanKeys + numberKeys + nonNegativeKeys + codeKeys + rowKeys + setOf("battery_percent", "device_code")
+    private val fileInitEvents = setOf("sync_stage_failed", "file_init_result")
+    private val fileOutcomeOnlyFeatures = setOf("stress", "true_sleep", "rri")
 
     fun sanitize(
         timestampMs: Long,
@@ -108,7 +110,9 @@ internal object DiagnosticLogCodec {
         errorType: String? = null,
     ): DiagnosticRecord {
         val cleanDetails = linkedMapOf<String, Any>()
+        val fileInit = module == "sync" && event in fileInitEvents && details["stage"] == "file_init"
         for (key in allowedDetailKeys.sorted()) {
+            if (key == "device_code" && (!fileInit || (details["feature"] as? String) in fileOutcomeOnlyFeatures)) continue
             val value = details[key]?.let { sanitizeValue(key, it) } ?: continue
             cleanDetails[key] = value
         }
@@ -177,6 +181,8 @@ internal object DiagnosticLogCodec {
         key in rowKeys && value is Number -> value.toLong().takeIf { it in 0L..1_000_000L }
         key == "battery_percent" && value is Number ->
             value.toLong().takeIf { it in 0L..100L }
+        key == "device_code" && (value is Int || value is Long) ->
+            (value as Number).toLong().takeIf { it in 0L..Int.MAX_VALUE.toLong() }
         key in nonNegativeKeys && value is Number ->
             value.toLong().takeIf { it in 0L..9_000_000_000_000_000L }
         key in numberKeys && value is Number -> value.toLong()
