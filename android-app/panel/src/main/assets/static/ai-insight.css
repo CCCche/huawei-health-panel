@@ -885,6 +885,12 @@
   background: color-mix(in srgb, var(--apple-red) 14%, transparent);
 }
 
+.watch-sync-status[data-phase="partial"] .watch-sync-indicator {
+  color: #b86500;
+  background: rgba(255, 149, 0, 0.16);
+}
+
+.watch-sync-status[data-phase="partial"] .watch-sync-indicator::before,
 .watch-sync-status[data-phase="error"] .watch-sync-indicator::before {
   content: "!";
   width: auto;
@@ -935,6 +941,14 @@
 
 .watch-sync-status[data-phase="success"] .watch-sync-progress-bar {
   background: #34c759;
+}
+
+.watch-sync-status[data-phase="partial"] .watch-sync-percent {
+  color: #b86500;
+}
+
+.watch-sync-status[data-phase="partial"] .watch-sync-progress-bar {
+  background: #ff9500;
 }
 
 .watch-sync-status[data-phase="error"] .watch-sync-percent {

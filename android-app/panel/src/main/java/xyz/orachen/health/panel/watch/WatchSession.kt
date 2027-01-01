@@ -411,6 +411,7 @@ internal class WatchSession(
         pulseOnly: Boolean = false,
         manualRefresh: Boolean = false,
         history: WatchHealthHistory = WatchHealthHistory(System.currentTimeMillis()),
+        fileSync: WatchHealthFileSync = WatchHealthFileSync(history.nowMs, manualRefresh),
     ): WatchFitnessData {
         if (!authenticated) throw WatchProtocolException("会话尚未认证")
         if (pulseOnly && pulseArrhythmiaHint != null) {
@@ -562,14 +563,7 @@ internal class WatchSession(
             }
         }
         val stress = if (capabilities?.supports(0x20, 0x09) == true) {
-            try {
-                traced("stress", WatchSyncStage.SYNC) {
-                    pullStressFile(history).also { history.confirm(WatchHealthStream.STRESS) }
-                }
-            } catch (error: WatchProtocolException) {
-                progress("自动压力文件未完成：${error.message ?: "格式无法识别"}")
-                emptyList()
-            }
+            readHealthFile(WatchHealthFile.STRESS, history, fileSync) { pullStressFile(history) }.orEmpty()
         } else {
             progress("设备未声明自动压力文件命令，已跳过")
             emptyList()
@@ -588,14 +582,9 @@ internal class WatchSession(
         val trueSleep = if (
             capabilities?.supports(WatchFitnessProtocol.SERVICE, 0x16) == true
         ) {
-            try {
-                traced("true_sleep", WatchSyncStage.SYNC) {
-                    pullTrueSleepFile(history).also { history.confirm(WatchHealthStream.TRUE_SLEEP) }
-                }
-            } catch (error: WatchProtocolException) {
-                progress("真睡眠文件未完成：${error.message ?: "格式无法识别"}")
-                emptyList()
-            }
+            readHealthFile(WatchHealthFile.TRUE_SLEEP, history, fileSync) {
+                pullTrueSleepFile(history).also { history.confirm(WatchHealthStream.TRUE_SLEEP_DETAILS) }
+            }.orEmpty()
         } else {
             progress("设备未声明真睡眠文件命令，已保留基础睡眠")
             emptyList()
@@ -603,16 +592,7 @@ internal class WatchSession(
         val rawDaytimeHrv = if (
             extendedCapabilities?.supports(WatchDictionaryMetric.HRV.capabilityBit) == true
         ) {
-            try {
-                traced("rri", WatchSyncStage.SYNC) {
-                    pullRawDaytimeHrv(history).also { history.confirm(WatchHealthStream.RRI) }
-                }
-            } catch (error: WatchProtocolException) {
-                progress(
-                    "日间 HRV 原始心搏间期未完成：${error.message ?: "格式无法识别"}",
-                )
-                emptyList()
-            }
+            readHealthFile(WatchHealthFile.RRI, history, fileSync) { pullRawDaytimeHrv(history) }.orEmpty()
         } else {
             progress("设备未声明原始日间 HRV 文件命令，已跳过")
             emptyList()
@@ -759,6 +739,7 @@ internal class WatchSession(
                     "sequence_data", FILE_SEQUENCE_DATA, history.startSeconds(WatchHealthStream.GLANCE),
                     history.endSeconds, WatchGlanceProtocol.DICTIONARY, "微体检报告",
                     MAX_HEALTH_FILE_BYTES, completeEmpty = false, allowEmptyResultCodes = EMPTY_PULSE_RESULTS,
+                    allow144001WithFileFields = true,
                     beforeComplete = { parsed = WatchGlanceProtocol.parse(it, history.nowMs) },
                 ) }
                 if (file != null) history.confirm(WatchHealthStream.GLANCE)
@@ -971,6 +952,7 @@ internal class WatchSession(
                     maxBytes = MAX_HEALTH_FILE_BYTES,
                     completeEmpty = false,
                     allowEmptyResultCodes = EMPTY_PULSE_RESULTS,
+                    allow144001WithEmptySize = true,
                 )
                 report(feature, if (file == null) "no_file" else "bytes", file?.size ?: 0)
             } catch (_: WatchProtocolException) {
@@ -2170,6 +2152,19 @@ internal class WatchSession(
         return incoming
     }
 
+    private fun <T> readHealthFile(
+        file: WatchHealthFile,
+        history: WatchHealthHistory,
+        sync: WatchHealthFileSync,
+        fetch: () -> T,
+    ): T? = sync.read(
+        file,
+        history,
+        onFailure = { progress("${file.label}未同步，稍后重试") },
+    ) {
+        traced(file.stream.key, WatchSyncStage.SYNC, work = fetch)
+    }
+
     private fun pullStressFile(history: WatchHealthHistory): List<WatchStressSample> {
         val file = downloadHealthFile(
             name = "rrisqi_data.bin",
@@ -2202,7 +2197,6 @@ internal class WatchSession(
                 supportsBedTime = extendedCapabilities?.supports(199) == true,
             )
         }.also {
-            history.confirm(WatchHealthStream.TRUE_SLEEP_DETAILS)
             progress("真睡眠解析完成：${it.size} 晚")
         }
     }
@@ -2234,7 +2228,8 @@ internal class WatchSession(
             label = "自动心电图",
             maxBytes = WatchEcgFileParser.MAX_FILE_BYTES,
             completeEmpty = true,
-            allowEmptyResultCodes = setOf(144001, 207),
+            allowEmptyResultCodes = WatchFileInitResult.EMPTY_CODES,
+            allow144001WithFileFields = true,
             beforeComplete = { bytes ->
                 parsed = WatchEcgFileParser.parse(bytes)
             },
@@ -2698,6 +2693,7 @@ internal class WatchSession(
             label = label,
             maxBytes = MAX_HEALTH_FILE_BYTES,
             completeEmpty = false,
+            healthFile = true,
         )
     }
 
@@ -2725,6 +2721,9 @@ internal class WatchSession(
         maxBytes: Int,
         completeEmpty: Boolean,
         allowEmptyResultCodes: Set<Int> = emptySet(),
+        allow144001WithFileFields: Boolean = false,
+        healthFile: Boolean = false,
+        allow144001WithEmptySize: Boolean = false,
         beforeComplete: ((ByteArray) -> Unit)? = null,
     ): ByteArray? = runFileExchange {
         val initRequest = WatchFields()
@@ -2739,13 +2738,19 @@ internal class WatchSession(
             initRequest,
             "初始化${label}文件",
         )
-        if (initial.has(127) && initial.resultCode() != 100000) {
-            val resultCode = initial.resultCode()
-            if (resultCode in allowEmptyResultCodes) {
+        val deviceCode = initial.resultCode().takeIf { initial.has(127) }
+        when (WatchFileInitResult.classify(
+            initial, allowEmptyResultCodes, allow144001WithFileFields, healthFile, allow144001WithEmptySize,
+        )) {
+            WatchFileInitResult.ACCEPTED -> Unit
+            WatchFileInitResult.EMPTY -> {
+                if (healthFile) diagnostics?.noDownloadableFile() else diagnostics?.fileEmpty(deviceCode)
                 progress("设备暂无可下载的${label}文件")
                 return null
             }
-            fileFailure(WatchSyncStage.FILE_INIT, "${label}文件初始化未确认（设备返回码 $resultCode）")
+            WatchFileInitResult.REJECTED -> traced(stage = WatchSyncStage.FILE_INIT) {
+                throw WatchFileInitRejected(initial.resultCode())
+            }
         }
         val returnedName = String(initial.requireBytes(1), Charsets.UTF_8)
         if (returnedName != name || initial.unsigned(2, -1) != fileType) {
@@ -2771,9 +2776,11 @@ internal class WatchSession(
                 }
             }
             progress("设备暂无可下载的${label}文件")
+            if (healthFile) diagnostics?.noDownloadableFile() else diagnostics?.fileEmpty(deviceCode)
             return null
         }
-        progress("${label}文件大小：$fileSize 字节")
+        if (healthFile) diagnostics?.fileOffered()
+        progress(if (healthFile) "读取${label}文件" else "${label}文件大小：$fileSize 字节")
 
         val info = requestService(
             FILE_SERVICE,

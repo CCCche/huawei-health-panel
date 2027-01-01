@@ -50,6 +50,14 @@ class WatchAutoSyncNotificationPolicyTest {
     }
 
     @Test
+    fun partialSyncIsNotShownAsFailedOrAsThePreviousFullSuccess() {
+        assertEquals(
+            "上次健康同步部分完成",
+            WatchAutoSyncNotificationPolicy.content("HUAWEI WATCH Sample", "12-20 23:10", partial = true),
+        )
+    }
+
+    @Test
     fun legacyVerboseFailureQuoteKeepsOnlyTheActualReason() {
         val legacy = """
             本应用与手表的独立连接已建立。

@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import xyz.orachen.health.panel.watch.WatchBindingStore
+import xyz.orachen.health.panel.watch.WatchHealthFileSync
 import xyz.orachen.health.panel.watch.WatchHealthHistory
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import xyz.orachen.health.panel.watch.WatchSession
@@ -28,12 +29,17 @@ internal object WatchSyncGate {
     }
 }
 
+internal enum class WatchHealthSyncResult(val code: String, val stored: Boolean = false) {
+    NOT_REQUESTED("not_requested"), COMPLETED("completed", true), PARTIAL("partial", true), FAILED("failed"),
+}
+
 internal data class WatchSyncOutcome(
     val message: String,
     val batteryPercent: Int,
     val batteryCharging: Boolean,
     val wroteHealthData: Boolean,
-    val healthCompleted: Boolean,
+    val healthResult: WatchHealthSyncResult,
+    val healthMessage: String,
     val healthFollowUp: Boolean,
     val deliveredNotifications: Boolean,
     val notificationCompleted: Boolean,
@@ -100,10 +106,13 @@ internal object WatchSyncRunner {
         val traffic = WatchTrafficCounter()
         var batteryPercent: Int? = null
         var sessionCompleted = false
-        var healthResult = if (pullHealth) "failed" else "not_requested"
-        val diagnostics = WatchSyncDiagnostics(operation, link.kind) {
-            WatchDiagnosticLog.warn(context.applicationContext, "sync", "sync_stage_failed", it)
-        }
+        var healthResult = if (pullHealth) WatchHealthSyncResult.FAILED else WatchHealthSyncResult.NOT_REQUESTED
+        val diagnostics = WatchSyncDiagnostics(
+            operation,
+            link.kind,
+            emit = { WatchDiagnosticLog.warn(context.applicationContext, "sync", "sync_stage_failed", it) },
+            emitFileResult = { WatchDiagnosticLog.info(context.applicationContext, "sync", "file_init_result", it) },
+        )
         try {
             val outcome = diagnostics.at {
                 runTracked(
@@ -124,12 +133,12 @@ internal object WatchSyncRunner {
                     pulseResumeOnly = pulseResumeOnly,
                     manualRefresh = manualRefresh,
                     batteryObserved = { batteryPercent = it },
-                    healthStored = { healthResult = "completed" },
+                    onHealthStored = { healthResult = it },
                 )
             }
             batteryPercent = outcome.batteryPercent
             sessionCompleted = true
-            healthResult = WatchBackgroundSyncPolicy.healthResult(pullHealth, outcome.healthCompleted)
+            healthResult = outcome.healthResult
             return outcome
         } finally {
             val durationMs =
@@ -138,7 +147,7 @@ internal object WatchSyncRunner {
                 "success" to sessionCompleted,
                 "transport" to link.kind.code,
                 "operation" to operation.code,
-                "health_result" to healthResult,
+                "health_result" to healthResult.code,
                 "duration_ms" to durationMs,
                 "bytes_sent" to traffic.bytesSent,
                 "bytes_received" to traffic.bytesReceived,
@@ -173,7 +182,7 @@ internal object WatchSyncRunner {
         pulseResumeOnly: Boolean,
         manualRefresh: Boolean,
         batteryObserved: (Int) -> Unit,
-        healthStored: () -> Unit,
+        onHealthStored: (WatchHealthSyncResult) -> Unit,
     ): WatchSyncOutcome {
         val identity = diagnostics.at("binding", WatchSyncStage.AUTH) {
             WatchBindingStore(context.applicationContext, address).also {
@@ -223,7 +232,7 @@ internal object WatchSyncRunner {
         } else {
             ""
         }
-        var healthCompleted = !pullHealth
+        var healthResult = if (pullHealth) WatchHealthSyncResult.FAILED else WatchHealthSyncResult.NOT_REQUESTED
         var healthFollowUp = false
         val healthMessage = if (pullHealth) {
             try {
@@ -239,7 +248,16 @@ internal object WatchSyncRunner {
                             else WatchHealthHistory.BACKGROUND_INCREMENTAL_LOOKBACK_MS,
                         )
                     }
-                }.getOrElse { WatchHealthHistory(System.currentTimeMillis()) }
+                }.getOrElse {
+                    WatchHealthHistory(
+                        System.currentTimeMillis(),
+                        lookbackMs = if (manualRefresh) WatchHealthHistory.DEFAULT_LOOKBACK_MS
+                        else WatchHealthHistory.BACKGROUND_INCREMENTAL_LOOKBACK_MS,
+                    )
+                }
+                val fileSync = WatchHealthFileSync(
+                    history.nowMs, manualRefresh, WatchDevicePreferences.healthFileRetries(context, address),
+                )
                 val data = diagnostics.at("health", WatchSyncStage.SYNC) {
                     session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
                         session.pullFitnessData(
@@ -247,6 +265,7 @@ internal object WatchSyncRunner {
                             pulseOnly = pulseResumeOnly,
                             manualRefresh = manualRefresh,
                             history = history,
+                            fileSync = fileSync,
                         )
                     }
                 }
@@ -254,9 +273,13 @@ internal object WatchSyncRunner {
                 val message = diagnostics.at("health", WatchSyncStage.IMPORT) {
                     WatchHealthImport.intoPanel(context.applicationContext, address, data)
                 }
-                healthCompleted = true
-                healthStored()
-                message
+                WatchDevicePreferences.recordHealthFileRetries(context, address, fileSync.updates())
+                val pending = fileSync.pending
+                healthResult = if (pending.isEmpty()) WatchHealthSyncResult.COMPLETED else WatchHealthSyncResult.PARTIAL
+                onHealthStored(healthResult)
+                if (pending.isEmpty()) message else {
+                    "健康同步部分完成：${pending.joinToString("、") { it.label }}待重试。\n$message"
+                }
             } catch (error: WatchProtocolException) {
                 "基础健康同步未完成：${error.message ?: "设备返回了无法识别的数据"}"
             } catch (error: IOException) {
@@ -270,7 +293,7 @@ internal object WatchSyncRunner {
             ""
         }
         var lateInteractionFailure = ""
-        if (pullHealth && healthCompleted && onHealthBoundary != null) {
+        if (healthResult.stored && onHealthBoundary != null) {
             try {
                 // An alarm may have arrived during the last completed file or during import.
                 diagnostics.at("notifications", WatchSyncStage.INTERACTION) { onHealthBoundary(session) }
@@ -280,7 +303,7 @@ internal object WatchSyncRunner {
                 lateInteractionFailure = "健康数据已保存，但设备提醒连接中断。"
             }
         }
-        if (pullHealth && healthCompleted && !pulseResumeOnly) {
+        if (healthResult.stored && !pulseResumeOnly) {
             session.runHealthWork(onHealthBoundary?.let { handle -> { handle(session) } }) {
                 diagnostics.at("weather", WatchSyncStage.QUERY) {
                     WatchWeatherSync.sync(context.applicationContext, session, address, manualRefresh)
@@ -305,7 +328,7 @@ internal object WatchSyncRunner {
         val interactionFailure = lateInteractionFailure.ifBlank {
             notificationMessage.takeIf { !notificationCompleted }.orEmpty()
         }
-        val healthFailure = healthMessage.takeIf { !healthCompleted }.orEmpty()
+        val healthFailure = healthMessage.takeIf { healthResult == WatchHealthSyncResult.FAILED }.orEmpty()
         val failureMessage = listOfNotNull(
             interactionFailure.takeIf { it.isNotBlank() },
             healthFailure.takeIf { it.isNotBlank() },
@@ -317,8 +340,9 @@ internal object WatchSyncRunner {
             message = summary.message() + if (details.isEmpty()) "" else "\n\n" + details.joinToString("\n"),
             batteryPercent = summary.battery.percent,
             batteryCharging = summary.battery.charging,
-            wroteHealthData = healthMessage.startsWith("已保存到本应用"),
-            healthCompleted = healthCompleted,
+            wroteHealthData = healthMessage.lineSequence().any { it.startsWith("已保存到本应用") },
+            healthResult = healthResult,
+            healthMessage = healthMessage,
             healthFollowUp = healthFollowUp,
             deliveredNotifications = notificationMessage.startsWith("通知与撤回"),
             notificationCompleted = notificationCompleted,

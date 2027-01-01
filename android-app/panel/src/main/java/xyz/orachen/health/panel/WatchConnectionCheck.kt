@@ -26,6 +26,7 @@ internal data class WatchConnectResult(
     val success: Boolean,
     val retryable: Boolean = false,
     val requiresRebind: Boolean = false,
+    val partial: Boolean = false,
 )
 
 /** Foreground connection and optional standard-service diagnostics for a system-bonded device. */
@@ -195,14 +196,15 @@ internal class WatchConnectionCheck(private val context: Context) {
         success: Boolean = false,
         retryable: Boolean = false,
         requiresRebind: Boolean = false,
+        partial: Boolean = false,
     ) {
         val result = deliver
-        if (ownsGate && !success && !retryable) {
+        if (ownsGate && !success && !partial && !retryable) {
             WatchDevicePreferences.recordHealthSync(app, message, success = false)
             WatchDeviceSpacePublisher.publishDisconnected(app)
         }
         cancel()
-        result?.invoke(WatchConnectResult(message, success, retryable, requiresRebind))
+        result?.invoke(WatchConnectResult(message, success, retryable, requiresRebind, partial))
     }
 
     fun cancel() {
@@ -320,8 +322,8 @@ internal class WatchConnectionCheck(private val context: Context) {
                 if (activeTransport !== link) return@Thread
                 val deviceName = device.name ?: knownName
                 WatchDevicePreferences.remember(app, device.address, deviceName)
-                if (outcome.healthCompleted) {
-                    WatchAutoSyncService.recordHealthSyncSuccess(device.address)
+                if (outcome.healthResult.stored) {
+                    WatchAutoSyncService.recordHealthSyncStored(device.address)
                 }
                 if (WatchBatteryAlertPreferences.read(app).watchesNeedSampling) {
                     WatchBatteryAlertEngine.onWatchSample(
@@ -331,15 +333,15 @@ internal class WatchConnectionCheck(private val context: Context) {
                         outcome.batteryCharging,
                     )
                 }
-                val displayMessage = if (outcome.healthCompleted) {
+                val displayMessage = if (outcome.healthResult.stored) {
                     outcome.message
                 } else {
                     outcome.failureMessage
                 }
                 WatchDevicePreferences.recordHealthSync(
                     app,
-                    displayMessage,
-                    success = outcome.healthCompleted,
+                    outcome.healthMessage,
+                    result = outcome.healthResult,
                 )
                 WatchDevicePreferences.recordConnection(app, success = true, battery = outcome.batteryPercent)
                 val savedDevice = SavedWatchDevice(
@@ -357,7 +359,8 @@ internal class WatchConnectionCheck(private val context: Context) {
                     if (activeTransport === link) {
                         finish(
                             displayMessage,
-                            success = outcome.healthCompleted,
+                            success = outcome.healthResult == WatchHealthSyncResult.COMPLETED,
+                            partial = outcome.healthResult == WatchHealthSyncResult.PARTIAL,
                         )
                     }
                 }

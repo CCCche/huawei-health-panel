@@ -2,6 +2,9 @@ package xyz.orachen.health.panel
 
 import android.content.Context
 import org.json.JSONObject
+import xyz.orachen.health.panel.watch.WatchHealthFile
+import xyz.orachen.health.panel.watch.WatchHealthFileRetry
+import xyz.orachen.health.panel.watch.WatchHealthFileSync
 
 internal data class SavedWatchDevice(
     val address: String,
@@ -18,6 +21,10 @@ internal object WatchDevicePreferences {
     private const val KEY_HEALTH_MESSAGE = "health_message"
     private const val KEY_HEALTH_SUCCESS = "health_success"
     private const val KEY_HEALTH_SUCCESS_AT = "health_success_ms"
+    private const val KEY_HEALTH_RESULT = "health_result"
+    private const val KEY_HEALTH_STORED_AT = "health_stored_ms"
+    private const val KEY_FILE_RETRY_ADDRESS = "health_file_retry_address"
+    private const val KEY_FILE_RETRY = "health_file_retry_"
     private const val KEY_CONNECTION_AT = "connection_attempt_ms"
     private const val KEY_CONNECTION_SUCCESS = "connection_success"
     private const val KEY_INTERACTION_AT = "interaction_attempt_ms"
@@ -63,6 +70,7 @@ internal object WatchDevicePreferences {
             .putString(KEY_NAME, name?.takeIf { it.isNotBlank() } ?: "华为穿戴设备")
         if (!address.equals(preferences.getString(KEY_ADDRESS, null), ignoreCase = true)) {
             for (key in listOf(KEY_HEALTH_AT, KEY_HEALTH_MESSAGE, KEY_HEALTH_SUCCESS, KEY_HEALTH_SUCCESS_AT,
+                KEY_HEALTH_RESULT, KEY_HEALTH_STORED_AT,
                 KEY_CONNECTION_AT, KEY_CONNECTION_SUCCESS, KEY_INTERACTION_AT, KEY_INTERACTION_RESULT, KEY_LAST_BATTERY)) {
                 editor.remove(key)
             }
@@ -75,13 +83,62 @@ internal object WatchDevicePreferences {
         message: String,
         success: Boolean,
         timestamp: Long = System.currentTimeMillis(),
+    ) = recordHealthSync(
+        context, message, if (success) WatchHealthSyncResult.COMPLETED else WatchHealthSyncResult.FAILED, timestamp,
+    )
+
+    fun recordHealthSync(
+        context: Context,
+        message: String,
+        result: WatchHealthSyncResult,
+        timestamp: Long = System.currentTimeMillis(),
     ) {
+        if (result == WatchHealthSyncResult.NOT_REQUESTED) return
         val editor = preferences(context).edit()
             .putLong(KEY_HEALTH_AT, timestamp)
             .putString(KEY_HEALTH_MESSAGE, message.take(600))
-            .putBoolean(KEY_HEALTH_SUCCESS, success)
-        if (success) editor.putLong(KEY_HEALTH_SUCCESS_AT, timestamp)
+            .putBoolean(KEY_HEALTH_SUCCESS, result == WatchHealthSyncResult.COMPLETED)
+            .putString(KEY_HEALTH_RESULT, result.code)
+        if (result.stored) editor.putLong(KEY_HEALTH_STORED_AT, timestamp)
+        if (result == WatchHealthSyncResult.COMPLETED) editor.putLong(KEY_HEALTH_SUCCESS_AT, timestamp)
         editor.commit()
+    }
+
+    fun healthFileRetries(context: Context, address: String): Map<WatchHealthFile, WatchHealthFileRetry> {
+        val prefs = preferences(context)
+        if (!address.equals(prefs.getString(KEY_FILE_RETRY_ADDRESS, null), ignoreCase = true)) return emptyMap()
+        return buildMap {
+            for (file in WatchHealthFile.entries) {
+                val key = KEY_FILE_RETRY + file.stream.key
+                val failures = prefs.getInt("${key}_failures", 0)
+                val retryAt = prefs.getLong("${key}_at_ms", 0L)
+                if (failures in 1..WatchHealthFileSync.MAX_FAILURES && retryAt > 0L) {
+                    put(file, WatchHealthFileRetry(failures, retryAt))
+                }
+            }
+        }
+    }
+
+    fun recordHealthFileRetries(
+        context: Context,
+        address: String,
+        updates: Map<WatchHealthFile, WatchHealthFileRetry?>,
+    ) {
+        if (updates.isEmpty() || !BluetoothAddress.isValid(address)) return
+        val prefs = preferences(context)
+        val sameDevice = address.equals(prefs.getString(KEY_FILE_RETRY_ADDRESS, null), ignoreCase = true)
+        val editor = prefs.edit().putString(KEY_FILE_RETRY_ADDRESS, address)
+        for (file in WatchHealthFile.entries) {
+            if (sameDevice && file !in updates) continue
+            val key = KEY_FILE_RETRY + file.stream.key
+            val retry = updates[file]
+            if (retry == null) {
+                editor.remove("${key}_failures").remove("${key}_at_ms")
+            } else {
+                editor.putInt("${key}_failures", retry.failures).putLong("${key}_at_ms", retry.retryAtMs)
+            }
+        }
+        editor.apply()
     }
 
     fun recordConnection(context: Context, success: Boolean, battery: Int? = null) {
@@ -113,6 +170,7 @@ internal object WatchDevicePreferences {
                 preferences.getString(KEY_HEALTH_MESSAGE, null) ?: JSONObject.NULL,
             )
             .put("last_success", preferences.getBoolean(KEY_HEALTH_SUCCESS, false))
+            .put("last_health_result", lastHealthResult(context).code)
             .put("last_connection_ms", preferences.getLong(KEY_CONNECTION_AT, 0L))
             .put("last_connection_success", preferences.getBoolean(KEY_CONNECTION_SUCCESS, false))
             .put("last_interaction_ms", preferences.getLong(KEY_INTERACTION_AT, 0L))
@@ -146,14 +204,21 @@ internal object WatchDevicePreferences {
         }
     }
 
-    fun lastSyncMs(context: Context): Long =
-        preferences(context).getLong(KEY_HEALTH_AT, 0L)
-
     fun lastSuccessfulHealthSyncMs(context: Context): Long =
         preferences(context).getLong(KEY_HEALTH_SUCCESS_AT, 0L)
 
-    fun lastSyncSucceeded(context: Context): Boolean =
-        preferences(context).getBoolean(KEY_HEALTH_SUCCESS, false)
+    fun lastStoredHealthSyncMs(context: Context): Long =
+        preferences(context).getLong(KEY_HEALTH_STORED_AT, lastSuccessfulHealthSyncMs(context))
+
+    fun lastHealthResult(context: Context): WatchHealthSyncResult {
+        val prefs = preferences(context)
+        val code = prefs.getString(KEY_HEALTH_RESULT, null)
+        return WatchHealthSyncResult.entries.firstOrNull { it.code == code } ?: when {
+            prefs.getLong(KEY_HEALTH_AT, 0L) <= 0L -> WatchHealthSyncResult.NOT_REQUESTED
+            prefs.getBoolean(KEY_HEALTH_SUCCESS, false) -> WatchHealthSyncResult.COMPLETED
+            else -> WatchHealthSyncResult.FAILED
+        }
+    }
 
     fun accountId(context: Context): String? {
         val preferences = preferences(context)

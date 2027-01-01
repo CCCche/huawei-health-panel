@@ -118,6 +118,7 @@ internal class WatchConnectSyncController(
         const val PHASE_PREPARING = "preparing"
         const val PHASE_CONNECTING = "connecting"
         const val PHASE_SUCCESS = "success"
+        const val PHASE_PARTIAL = "partial"
         const val PHASE_ERROR = "error"
         const val PHASE_CANCELLED = "cancelled"
         const val MAX_BUSY_RETRIES = 24
@@ -418,17 +419,18 @@ internal class WatchConnectSyncController(
                     "retry_count" to retryCount,
                     "code" to when {
                         result.success -> "completed"
+                        result.partial -> "partial"
                         result.requiresRebind -> "rebind_required"
                         result.retryable -> "transport_busy"
                         else -> "failed"
                     },
                 ),
             )
-            if (result.success) {
+            if (result.success || result.partial) {
                 val backfillStarted = WatchHistoryBackfill.afterFirstSync(app)
                 publish(
-                    PHASE_SUCCESS,
-                    "连接和同步完成",
+                    if (result.partial) PHASE_PARTIAL else PHASE_SUCCESS,
+                    if (result.partial) "健康同步部分完成" else "连接和同步完成",
                     if (backfillStarted) {
                         "${result.message}\n已启动历史数据补全，进度和结果可在「更多」中查看。"
                     } else {

@@ -2199,7 +2199,7 @@
   }
 
   function watchSyncPercent(state, startedAt, now) {
-    if (state.phase === "success") return 100;
+    if (state.phase === "success" || state.phase === "partial") return 100;
     if (Number.isFinite(Number(state.progress))) {
       return Math.max(0, Math.min(96, Math.round(Number(state.progress))));
     }
@@ -2260,14 +2260,15 @@
         silentWatchSyncTimer = setTimeout(poll, 140);
         return;
       }
-      if (state.phase === "success") {
+      if (state.phase === "success" || state.phase === "partial") {
+        const partial = state.phase === "partial";
         ptrController?.setProgress(95, "正在刷新页面数据");
         const result = await refreshDashboardAfterSync();
         if (token !== silentWatchSyncToken) return;
         try { native.recordWatchPullRefresh?.(result); } catch (_) {}
         finishSilentWatchSync(result === "failed"
-          ? { error: true, short_label: "已同步，页面刷新失败" }
-          : { error: false, short_label: "100%" });
+          ? { error: true, short_label: partial ? "同步部分完成，页面刷新失败" : "已同步，页面刷新失败" }
+          : { error: false, short_label: partial ? "部分完成" : "100%" });
         return;
       }
       if (state.phase === "error") {
@@ -2383,6 +2384,7 @@
       "preparing",
       "connecting",
       "success",
+      "partial",
       "error",
       "cancelled",
     ]);
@@ -2458,6 +2460,9 @@
     }
     if (phase === "success") {
       return { headline: "连接和同步完成", detail: "健康数据已保存到本应用。" };
+    }
+    if (phase === "partial") {
+      return { headline: "健康同步部分完成", detail: "已读取的数据已保存，其余项目稍后重试。" };
     }
     if (phase === "error") {
       return {
@@ -2538,8 +2543,9 @@
     const retry = $("watch-connect-sync-retry");
     const rebind = $("watch-connect-sync-rebind");
     const showErrorActions = phase === "error";
-    if (actions) actions.hidden = !showErrorActions;
-    if (retry) retry.hidden = !showErrorActions;
+    const showRetry = showErrorActions || phase === "partial";
+    if (actions) actions.hidden = !showRetry;
+    if (retry) retry.hidden = !showRetry;
     if (rebind) {
       rebind.hidden = !(showErrorActions && state.canRebind);
     }
@@ -2547,7 +2553,7 @@
       "hidden",
       !(showErrorActions && state.canRebind),
     );
-    if (phase === "success") watchConnectSyncReload = true;
+    if (phase === "success" || phase === "partial") watchConnectSyncReload = true;
   }
 
   function scheduleWatchConnectSyncPolling() {
@@ -2565,12 +2571,12 @@
         watchConnectSyncVersion = next.version;
         watchConnectSyncState = next;
         renderWatchConnectSyncState();
-        if (next.phase === "success" || next.phase === "error") {
+        if (["success", "partial", "error"].includes(next.phase)) {
           renderTopSyncStatus();
           renderSummarySyncFailure();
         }
       }
-      if (!["success", "error", "cancelled"].includes(next.phase)) {
+      if (!["success", "partial", "error", "cancelled"].includes(next.phase)) {
         watchConnectSyncTimer = setTimeout(tick, 180);
       }
     };
@@ -2752,7 +2758,7 @@
     if (localSyncState.independent) {
       const background = readWatchBackgroundStatus();
       const lastSyncMs = Number(background?.last_sync_ms || 0);
-      if (lastSyncMs > 0 && background?.last_success === false) {
+      if (lastSyncMs > 0 && background?.last_success === false && background?.last_health_result !== "partial") {
         reason = conciseSyncFailureMessage(background.last_message);
         if (!reason) reason = "未能完成设备连接和健康数据同步。";
       }
@@ -3541,8 +3547,10 @@
       status.hidden = false;
     } else if (background) {
       const backgroundStatus = background.enabled ? "后台同步中" : "后台同步暂停";
+      const healthSyncResult = background.last_health_result === "partial"
+        ? "部分完成" : (background.last_success ? "成功" : "失败");
       const healthSyncStatus = Number(background.last_sync_ms || 0) > 0
-        ? ` · 上次健康同步${background.last_success ? "成功" : "失败"}`
+        ? ` · 上次健康同步${healthSyncResult}`
         : "";
       status.textContent = `${backgroundStatus}${healthSyncStatus}`;
       status.hidden = false;

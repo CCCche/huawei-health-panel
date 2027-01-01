@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.orachen.health.panel.watch.WatchFileInitRejected
 import xyz.orachen.health.panel.watch.WatchFrameException
 import xyz.orachen.health.panel.watch.WatchProtocolException
 import java.io.EOFException
@@ -14,7 +15,7 @@ class WatchSyncDiagnosticsTest {
     @Test
     fun manualAndBackgroundTelemetryRetainTheDeepestFailureWithNoPayloadOrMessage() {
         for (operation in WatchSyncOperation.entries) {
-            val emitted = mutableListOf<Map<String, String>>()
+            val emitted = mutableListOf<Map<String, Any>>()
             val trace = WatchSyncDiagnostics(operation, WatchTransportKind.BLE, emitted::add)
             val message = "private-packet-AB123 heartbeat=72"
             runCatching {
@@ -38,7 +39,7 @@ class WatchSyncDiagnosticsTest {
 
     @Test
     fun aRecoveredOptionalStreamFailureIsStillLoggedAndTheNextStreamHasItsOwnContext() {
-        val emitted = mutableListOf<Map<String, String>>()
+        val emitted = mutableListOf<Map<String, Any>>()
         val trace = WatchSyncDiagnostics(WatchSyncOperation.BACKGROUND, WatchTransportKind.BLE, emitted::add)
         trace.at("health", WatchSyncStage.SYNC) {
             runCatching {
@@ -59,7 +60,7 @@ class WatchSyncDiagnosticsTest {
 
     @Test
     fun watchdogTimeoutIsNotReportedAsDisconnectAndDuplicateRetriesAreSuppressed() {
-        val emitted = mutableListOf<Map<String, String>>()
+        val emitted = mutableListOf<Map<String, Any>>()
         val trace = WatchSyncDiagnostics(WatchSyncOperation.MANUAL, WatchTransportKind.BLE, emitted::add)
         repeat(3) {
             runCatching {
@@ -86,7 +87,7 @@ class WatchSyncDiagnosticsTest {
 
     @Test
     fun arbitraryFeatureAndTransportCodesDoNotEnterTheExport() {
-        val emitted = mutableListOf<Map<String, String>>()
+        val emitted = mutableListOf<Map<String, Any>>()
         val trace = WatchSyncDiagnostics(WatchSyncOperation.PULL, WatchTransportKind.BLE, emitted::add)
         runCatching {
             trace.at("raw_54321", WatchSyncStage.PAGE_DATA) {
@@ -95,6 +96,39 @@ class WatchSyncDiagnosticsTest {
         }
         assertEquals("health", emitted.single()["feature"])
         assertFalse("code" in emitted.single())
-        assertTrue(emitted.single().values.none { it.contains("54321") || it.contains("98765") })
+        assertTrue(emitted.single().values.none { "54321" in it.toString() || "98765" in it.toString() })
+    }
+
+    @Test
+    fun healthFileInitExportsOnlyTheOutcomeAndOtherFilesKeepTypedStatusCodes() {
+        val warnings = mutableListOf<Map<String, Any>>()
+        val info = mutableListOf<Map<String, Any>>()
+        val trace = WatchSyncDiagnostics(WatchSyncOperation.BACKGROUND, WatchTransportKind.RFCOMM, warnings::add, info::add)
+        trace.at("stress", WatchSyncStage.SYNC) { trace.noDownloadableFile() }
+        trace.at("ecg", WatchSyncStage.SYNC) { trace.fileEmpty(207) }
+        runCatching {
+            trace.at("true_sleep", WatchSyncStage.FILE_INIT) {
+                throw WatchFileInitRejected(100004)
+            }
+        }
+        val failure = warnings.single()
+        assertEquals("protocol_error", failure["result"])
+        fun sanitize(event: String, values: Map<String, Any>) =
+            DiagnosticLogCodec.sanitize(1, "INFO", "sync", event, values).details
+        val empty = sanitize("file_init_result", info.first())
+        assertEquals("no_downloadable_file", empty["result"])
+        assertFalse("device_code" in empty)
+        for (feature in listOf("stress", "true_sleep", "rri")) {
+            val clean = sanitize("sync_stage_failed", failure + mapOf(
+                "feature" to feature, "has_file_fields" to true, "file_size" to -1, "raw_packet" to "payload",
+            ))
+            assertEquals(setOf("feature", "operation", "result", "stage", "transport"), clean.keys)
+        }
+        val ecg = info.last()
+        assertEquals(207L, sanitize("file_init_result", ecg)["device_code"])
+        assertFalse("device_code" in sanitize("file_init_result", ecg + ("stage" to "file_block")))
+        assertFalse("device_code" in sanitize("file_init_result", ecg + ("device_code" to "raw-beef")))
+        assertFalse("device_code" in sanitize("file_init_result", ecg + ("device_code" to -1)))
+        assertFalse("device_code" in sanitize("health_import", ecg))
     }
 }
